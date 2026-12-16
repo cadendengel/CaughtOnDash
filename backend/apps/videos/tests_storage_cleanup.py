@@ -84,6 +84,19 @@ class AdminDeleteRemovesStorageTests(_StoragePatched):
         for path in call.kwargs['json']['prefixes']:
             self.assertTrue(path.startswith(f'{VIDEO_ID}/'))
 
+    def test_file_name_with_question_mark_is_deleted_whole(self):
+        self._video(f'{PUBLIC}/{VIDEO_ID}/what?.mp4', f'{PUBLIC}/{VIDEO_ID}/poster.jpg')
+
+        response = self._admin_delete()
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(Video.objects.filter(id=VIDEO_ID).exists())
+        self.requests.delete.assert_called_once()
+        self.assertEqual(
+            self.requests.delete.call_args.kwargs['json'],
+            {'prefixes': [f'{VIDEO_ID}/what?.mp4', f'{VIDEO_ID}/poster.jpg']},
+        )
+
     def test_evidence_objects_are_deleted(self):
         video = self._video()
         self._artifact(video, f'{VIDEO_ID}/run/one.jpg')
@@ -174,11 +187,20 @@ class NoStoredFilesTests(_StoragePatched):
 
 
 class StoragePathsTests(_StoragePatched):
-    def test_parses_public_urls_unquotes_and_drops_query(self):
-        video = self._video(f'{PUBLIC}/{VIDEO_ID}/my%20clip.mp4?token=x', f'{PUBLIC}/{VIDEO_ID}/poster.jpg')
-        public, private = storage_paths_for_video(video)
-        self.assertEqual(public, [f'{VIDEO_ID}/my clip.mp4', f'{VIDEO_ID}/poster.jpg'])
-        self.assertEqual(private, [])
+    def test_parses_raw_stored_names_verbatim(self):
+        # public_object_url stores the uploaded name raw, so '?', '#', '%20' and
+        # spaces are part of the object key and must reach storage unchanged.
+        for name in ('what?.mp4', 'trip #2.mp4', 'a%20b.mp4', 'my clip.mp4'):
+            with self.subTest(name=name):
+                video = self._video(f'{PUBLIC}/{VIDEO_ID}/{name}', f'{PUBLIC}/{VIDEO_ID}/poster.jpg')
+                public, private = storage_paths_for_video(video)
+                self.assertEqual(public, [f'{VIDEO_ID}/{name}', f'{VIDEO_ID}/poster.jpg'])
+                self.assertEqual(private, [])
+                video.delete()
+
+    def test_marker_only_in_query_yields_nothing(self):
+        video = self._video(f'https://stream.local/x.m3u8?next=/storage/v1/object/public/videos/{VIDEO_ID}/clip.mp4')
+        self.assertEqual(storage_paths_for_video(video), ([], []))
 
     def test_foreign_and_other_bucket_urls_yield_nothing(self):
         video = self._video(

@@ -6,8 +6,6 @@ another video's files. Kept out of views.py so a management command can use it.
 """
 from __future__ import annotations
 
-from urllib.parse import unquote, urlsplit
-
 from apps import storage
 from apps.incidents.models import EvidenceArtifact
 
@@ -18,10 +16,18 @@ def _public_path_from_url(url: str | None) -> str:
         return ''
     # Read the bucket at call time: storage reads its settings once at import.
     marker = f'/storage/v1/object/public/{storage.SUPABASE_BUCKET}/'
-    path = urlsplit(str(url)).path
-    if marker not in path:
+    url = str(url)
+    if marker not in url:
         return ''
-    return unquote(path.split(marker, 1)[1])
+    prefix, path = url.split(marker, 1)
+    if '?' in prefix or '#' in prefix:
+        # The marker sits in a query or fragment, not in the URL's path.
+        return ''
+    # storage.public_object_url writes the object path raw (not percent-encoded),
+    # so everything after the marker is the object key as stored. Parsing it as
+    # a URL would cut a name at '?' or '#' and turn a literal '%20' into a space,
+    # deleting nothing while the row (the only record of the path) goes away.
+    return path
 
 
 def storage_paths_for_video(video) -> tuple[list[str], list[str]]:
