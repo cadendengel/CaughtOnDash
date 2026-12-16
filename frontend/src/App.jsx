@@ -583,6 +583,10 @@ function App() {
   const handleCommentsChanged = async (videoId) => {
     if (currentVideo?.id === videoId) {
       await loadVideoDetail(videoId, { skipViewCount: true })
+    } else {
+      // Not the open detail (the Admin list): loadVideoDetail would have
+      // reloaded the thread, so reload it here.
+      await comments.loadComments(videoId)
     }
     await loadFeed()
   }

@@ -1,9 +1,25 @@
-import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 
+import App from '../App'
 import { CommentNode } from '../comments/CommentNode'
 import { useComments } from '../comments/useComments'
 import { COMMENT_STYLES } from '../ui'
+
+// Only App (the Admin-list test at the end) reads Clerk; the hook tests do not.
+vi.mock('@clerk/react', () => {
+  const getToken = async () => 'test-session-token'
+  return {
+    SignIn: () => null,
+    UserButton: () => <div data-testid="userbutton" />,
+    useUser: () => ({
+      isLoaded: true,
+      isSignedIn: true,
+      user: { id: 'test-admin', firstName: 'Test', emailAddresses: [], username: 'admin', imageUrl: '' },
+    }),
+    useAuth: () => ({ getToken }),
+  }
+})
 
 const API = 'http://api.test'
 const identityPayload = {
@@ -240,5 +256,58 @@ describe('useComments', () => {
     await act(() => result.current.loadComments('v1'))
     act(() => result.current.removeVideo('v1'))
     expect(result.current.commentsByPostId.v1).toBeUndefined()
+  })
+})
+
+describe('App: replying from the Admin list', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    window.history.pushState({}, '', '/')
+  })
+
+  it('reloads that video’s comments so the reply appears', async () => {
+    const VIDEO = {
+      id: 'v-1',
+      video_id: 'v-1',
+      title: 'Alpha backroad',
+      state: 'done',
+      state_label: 'Done',
+      created_at: '2026-01-03T00:00:00Z',
+    }
+    const parent = { id: 'c1', text: 'Original comment', username: 'driver', replies: [] }
+    let thread = [parent]
+    const ok = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body })
+    globalThis.fetch = vi.fn((url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/api/auth/me/')) return ok({ is_admin: true })
+      if (target.includes('/api/videos/admin/all/')) return ok({ count: 1, total: 1, items: [VIDEO] })
+      if (target.includes('/api/videos/admin/moderation/')) return ok({ counts: { total: 0 }, groups: {} })
+      if (target.includes('/api/videos/v-1/comments/')) {
+        if (options.method === 'POST') {
+          const body = JSON.parse(options.body)
+          thread = [{ ...parent, replies: [{ id: 'r1', text: body.text, username: 'admin' }] }]
+          return ok({ comment: { id: 'r1' } })
+        }
+        return ok({ items: thread })
+      }
+      if (target.includes('/api/videos/v-1/')) return ok({ video: VIDEO })
+      return ok({ items: [VIDEO] })
+    })
+
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: /^admin$/i }))
+    await screen.findByRole('heading', { name: 'Admin' })
+    await screen.findByText('Original comment')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    fireEvent.change(screen.getByPlaceholderText('Reply to @driver'), { target: { value: 'Admin reply' } })
+    fireEvent.submit(screen.getByPlaceholderText('Reply to @driver').closest('form'))
+
+    // Wait for the composer to close: React mirrors a textarea's value into
+    // its text, so the draft itself would satisfy findByText.
+    await vi.waitFor(() => expect(screen.queryByPlaceholderText('Reply to @driver')).toBeNull())
+    expect(await screen.findByText('Admin reply')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Admin' })).toBeTruthy()
   })
 })
