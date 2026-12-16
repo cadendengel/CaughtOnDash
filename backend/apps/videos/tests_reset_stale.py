@@ -1,4 +1,4 @@
-"""Freeing jobs whose worker died, from the worker itself.
+"""Freeing jobs whose worker died, from the worker itself or by an admin.
 
 A worker that crashes mid-job leaves the video claimed and 'processing'
 forever. Requeue skips that state on purpose -- it must not yank a job from a
@@ -13,11 +13,14 @@ from unittest import mock
 from django.test import Client, TestCase
 from django.utils import timezone
 
+from apps.accounts.models import AdminUser
 from apps.videos.models import Video
 from apps.videos.worker_services import STALE_PROCESSING_MINUTES
 
 WORKER_TOKEN = 'test-worker-token'
 URL = '/api/videos/worker/jobs/reset-stale/'
+ADMIN_URL = '/api/videos/admin/jobs/reset-stale/'
+ADMIN_CLERK_ID = 'user_admin'
 
 
 def _processing(title, last_seen_minutes_ago):
@@ -123,3 +126,66 @@ class WorkerResetStaleTests(TestCase):
     def test_get_is_not_allowed(self):
         self.assertEqual(
             self.client.get(URL, HTTP_AUTHORIZATION=f'Bearer {WORKER_TOKEN}').status_code, 405)
+
+
+class AdminResetStaleTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        AdminUser.objects.create(clerk_user_id=ADMIN_CLERK_ID)
+
+    def _post(self, query='', clerk_user_id=ADMIN_CLERK_ID):
+        return self.client.post(ADMIN_URL + query, HTTP_X_CLERK_USER_ID=clerk_user_id)
+
+    def _assert_refused(self, query, message):
+        # One job a live worker holds, and one stale enough that the default
+        # timeout would free it: a refused call must touch neither.
+        live = _processing('Being worked on right now', 0)
+        stale = _processing('Quiet for an hour', 60)
+
+        response = self._post(query)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {'error': message})
+        for video in (live, stale):
+            video.refresh_from_db()
+            self.assertEqual(video.analysis_status, 'processing')
+            self.assertEqual(video.worker_id, 'dead-worker')
+
+    def test_a_zero_timeout_is_refused(self):
+        self._assert_refused('?timeout_minutes=0', 'timeout_minutes must be at least 1')
+
+    def test_a_negative_timeout_is_refused(self):
+        self._assert_refused('?timeout_minutes=-5', 'timeout_minutes must be at least 1')
+
+    def test_a_nonsense_timeout_is_refused(self):
+        self._assert_refused('?timeout_minutes=soon', 'timeout_minutes must be a whole number')
+
+    def test_no_timeout_frees_a_job_whose_worker_went_quiet(self):
+        video = _processing('Orphaned by a crash', 60)
+
+        response = self._post()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['reset_count'], 1)
+        video.refresh_from_db()
+        self.assertEqual(video.analysis_status, 'pending')
+
+    def test_it_defaults_to_the_shared_staleness_threshold(self):
+        _processing('Just over the line', STALE_PROCESSING_MINUTES + 1)
+
+        self.assertEqual(self._post().json()['reset_count'], 1)
+
+    def test_a_custom_timeout_is_honoured(self):
+        _processing('Quiet for six minutes', 6)
+
+        self.assertEqual(self._post('?timeout_minutes=10').json()['reset_count'], 0)
+        self.assertEqual(self._post('?timeout_minutes=5').json()['reset_count'], 1)
+
+    def test_it_requires_an_admin(self):
+        video = _processing('Orphaned', 60)
+
+        response = self._post(clerk_user_id='user_not_admin')
+
+        self.assertEqual(response.status_code, 403)
+        video.refresh_from_db()
+        self.assertEqual(video.analysis_status, 'processing')
