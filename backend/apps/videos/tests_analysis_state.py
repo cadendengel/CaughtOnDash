@@ -1,7 +1,7 @@
 """The API must report real analysis state, not serializer defaults.
 
 video_detail_view selected its columns with .values() and omitted every
-analysis field, so _serialize_video_row filled in its defaults and each video
+analysis field, so the raw-row serializer filled in its defaults and each video
 reported analysis_status='pending' with empty AI results whatever the database
 said. The feed omitted the fields entirely. Both fed the UI, so the analysis
 badge and the owner Re-analyze button were driven by fabricated data.
