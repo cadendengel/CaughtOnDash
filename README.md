@@ -162,9 +162,14 @@ statement would have reported "ok" for the whole of the 8 August outage.
 Unapplied migrations fail it for the same reason: production once ran a day
 against a schema its code did not match, and every video endpoint 500d.
 
-**Point an uptime monitor at it.** The endpoint alone changes nothing; being
-told is the point. UptimeRobot's free tier polls every five minutes and emails
-on a non-2xx, which is enough.
+**`.github/workflows/uptime.yml` polls it every 10 minutes**, which also keeps
+the free Render instance and Supabase project awake. The "Uptime" workflow can
+be run by hand too, with the "Run workflow" button in the Actions tab. Anything
+but a 200, after three attempts, fails the run, and GitHub emails the person who
+last changed the cron line (their Actions notification setting must be on).
+GitHub may delay scheduled runs, and disables scheduled workflows after 60 days
+without repository activity, so also set up UptimeRobot (free tier: polls every
+five minutes, emails on a non-2xx) as the backup monitor.
 
 For a post-deploy check by hand, `backend/scripts/smoke.sh [base-url]` hits
 health and the WebSocket upgrade and exits non-zero if either fails. It

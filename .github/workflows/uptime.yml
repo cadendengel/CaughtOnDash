@@ -1,0 +1,35 @@
+# Checks production's health endpoint every 10 minutes. Besides monitoring, the
+# request keeps the free Render instance and Supabase project awake.
+#
+# A failed run is emailed by GitHub to the person who last changed the cron
+# line below; their Actions notification setting must be on.
+#
+# This is not enough on its own: GitHub may delay scheduled runs, and it
+# disables scheduled workflows after 60 days without repository activity. A
+# second monitor (UptimeRobot) stays as backup.
+#
+# No push or pull_request trigger: this must never run against production from
+# a pull request.
+
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  health:
+    name: Health check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash .github/scripts/uptime-check.sh https://caughtondash.onrender.com/api/health/
