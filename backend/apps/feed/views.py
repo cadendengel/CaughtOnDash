@@ -26,10 +26,12 @@ def feed_view(request):
     if request.method != 'GET':
         return JsonResponse({'detail': 'Method not allowed.', 'allowed': ['GET']}, status=405)
 
-    # Fetch public, non-deleted videos ordered by creation date (most recent first)
+    # Fetch public, non-deleted videos ordered by creation date (most recent first).
+    # Only 'ready' ones: a pending or failed record has no file to play.
     videos = list(Video.objects.filter(
         visibility='public',
         deleted_at__isnull=True,
+        status='ready',
     ).values(
         'id',
         'owner_clerk_user_id',
