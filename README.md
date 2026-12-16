@@ -77,6 +77,8 @@ Optional transport security (applied only when `DEBUG` is off):
 Frontend:
 - `VITE_API_BASE`
 - `VITE_CLERK_PUBLISHABLE_KEY`
+- `VITE_MAX_UPLOAD_BYTES` (optional): the largest video the upload form accepts, in bytes, default
+  `52428800` (50 MB). It is read at build time and must match the backend's `MAX_UPLOAD_BYTES`.
 - `VITE_DEV_AUTH_USER_ID` (optional, local development only): signs the app in as this id without
   Clerk. It works only under the Vite dev server (`npm run dev`); `vite build` ignores it. It needs
   the local backend with `REQUIRE_CLERK_JWT` off, and the backend's `CORS_ALLOWED_ORIGINS` must

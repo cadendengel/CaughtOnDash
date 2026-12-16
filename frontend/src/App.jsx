@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { SignIn, UserButton } from '@clerk/react'
 import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
+import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
 import {
   ACTION_ROW,
   CARD,
@@ -115,6 +116,10 @@ const UPLOAD_FIELDS =
   '[&_textarea]:w-full [&_textarea]:resize-y [&_textarea]:rounded-control [&_textarea]:border ' +
   '[&_textarea]:border-ink/15 [&_textarea]:bg-white/90 [&_textarea]:px-4 [&_textarea]:py-3 ' +
   '[&_textarea]:font-normal'
+
+// The error for a video over the limit, naming the file's own size.
+const oversizedFileMessage = (file) =>
+  `${tooLargeMessage(MAX_UPLOAD_BYTES)} This one is ${(file.size / 1048576).toFixed(1)} MB.`
 
 // The three visibilities the backend accepts, in the order a poster weighs them.
 const VISIBILITY_OPTIONS = [
@@ -2443,6 +2448,12 @@ const MODERATION_ACCENT = {
       return
     }
 
+    // Before the record is created, so a refused file leaves no empty video.
+    if (uploadFile.size > MAX_UPLOAD_BYTES) {
+      setUploadError(oversizedFileMessage(uploadFile))
+      return
+    }
+
     if (!user?.id) {
       setUploadError('Missing Clerk user id.')
       return
@@ -2492,7 +2503,9 @@ const MODERATION_ACCENT = {
 
         if (!uploadResponse.ok) {
           const failure = await uploadResponse.json().catch(() => ({}))
-          throw new Error(failure.detail || 'Upload failed.')
+          // A proxy's 413 page is not JSON, so the status alone names the cause.
+          const fallback = uploadResponse.status === 413 ? tooLargeMessage(MAX_UPLOAD_BYTES) : 'Upload failed.'
+          throw new Error(failure.detail || fallback)
         }
       } catch (err) {
         // The record has no file, so remove it. Best effort and not awaited:
@@ -2797,8 +2810,13 @@ const MODERATION_ACCENT = {
           <input
             type="file"
             accept="video/*"
-            onChange={(event) => setUploadFile(event.target.files?.[0] || null)}
+            onChange={(event) => {
+              const file = event.target.files?.[0] || null
+              setUploadFile(file)
+              setUploadError(file && file.size > MAX_UPLOAD_BYTES ? oversizedFileMessage(file) : '')
+            }}
           />
+          <span className="font-normal text-muted">Up to {Math.floor(MAX_UPLOAD_BYTES / 1048576)} MB.</span>
         </label>
 
         {uploadError ? <p className={FORM_MESSAGE_ERROR}>{uploadError}</p> : null}
