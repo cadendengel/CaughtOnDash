@@ -361,11 +361,32 @@ def upload_url_view(request):
 
 
 
+def _upload_too_large_response() -> JsonResponse:
+    # Read at call time, so override_settings applies.
+    limit = settings.MAX_UPLOAD_BYTES
+    return JsonResponse({
+        'detail': f'This video is too large. The limit is {limit // (1024 * 1024)} MB.',
+        'max_bytes': limit,
+    }, status=413)
+
+
 @csrf_exempt
 def upload_file_view(request):
     # POST /api/videos/upload/ - accept multipart file upload and store to Supabase
     if request.method != 'POST':
         return _method_not_allowed('POST')
+
+    # Refuse a request that declares itself far too large before anything
+    # reads request.POST or request.FILES, which parses the whole body. The
+    # 5 MiB allowance covers the poster thumbnail and multipart overhead; the
+    # exact check on the file's own size comes after parsing. A missing or
+    # non-numeric length (a chunked request) skips this check.
+    try:
+        declared_length = int(request.META.get('CONTENT_LENGTH') or '')
+    except (TypeError, ValueError):
+        declared_length = None
+    if declared_length is not None and declared_length > settings.MAX_UPLOAD_BYTES + 5 * 1024 * 1024:
+        return _upload_too_large_response()
 
     # Accept either form data or JSON metadata
     video_id = request.POST.get('video_id') or request.headers.get('X-Video-Id')
