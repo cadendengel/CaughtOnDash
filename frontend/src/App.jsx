@@ -29,6 +29,9 @@ const REQUEUEABLE_ANALYSIS_STATUSES = ['complete', 'failed', 'cancelled']
 // owner needs a way to re-queue it.
 const STALE_PROCESSING_MS = 5 * 60 * 1000
 
+// Videos per feed page; Load more fetches the next page of the same size.
+const FEED_PAGE_SIZE = 24
+
 const isStaleProcessing = (post, now) => {
   if (post?.analysis_status !== 'processing') {
     return false
@@ -174,6 +177,14 @@ function App() {
   // most likely looking for.
   const [allVideosSort, setAllVideosSort] = useState({ key: 'created_at', direction: 'desc' })
   const [posts, setPosts] = useState([])
+  // Cursor for the next feed page (null: no more pages). Only a successful
+  // first-page load or a Load more replaces it.
+  const [feedNextCursor, setFeedNextCursor] = useState(null)
+  const [feedLoadingMore, setFeedLoadingMore] = useState(false)
+  const [feedLoadMoreError, setFeedLoadMoreError] = useState('')
+  // Synchronous guard so a double click cannot start two Load more requests
+  // before the disabled state renders.
+  const feedLoadMoreInFlightRef = useRef(false)
   // 'loading' until the first feed fetch resolves, then 'loaded' or 'error'.
   // Without this the empty-state renders while the first load is still in
   // flight (and stays if that load fails), which read as "your feed is empty"
@@ -779,7 +790,7 @@ function App() {
     const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
     let res
     try {
-      res = await authFetch(`${API_BASE}/api/feed/`, { headers })
+      res = await authFetch(`${API_BASE}/api/feed/?limit=${FEED_PAGE_SIZE}`, { headers })
     } catch {
       // Only a thrown fetch means the server could not be reached: treat it as
       // an outage and keep retrying instead of stranding the user on an error card.
@@ -809,6 +820,9 @@ function App() {
       feedRetryTimerRef.current = null
       feedRetryAttemptRef.current = 0
       setPosts(items)
+      // A missing next_cursor (older backends) means there are no more pages.
+      setFeedNextCursor(data.next_cursor || null)
+      setFeedLoadMoreError('')
       setFeedStatus('loaded')
       return items
     } catch {
