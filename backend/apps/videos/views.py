@@ -1,3 +1,4 @@
+import logging
 import math
 import os
 from uuid import UUID
@@ -34,6 +35,8 @@ from apps.store import (
     parse_json_request,
     response_envelope,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _auth_required() -> JsonResponse:
@@ -361,11 +364,32 @@ def upload_url_view(request):
 
 
 
+def _upload_too_large_response() -> JsonResponse:
+    # Read at call time, so override_settings applies.
+    limit = settings.MAX_UPLOAD_BYTES
+    return JsonResponse({
+        'detail': f'This video is too large. The limit is {limit // (1024 * 1024)} MB.',
+        'max_bytes': limit,
+    }, status=413)
+
+
 @csrf_exempt
 def upload_file_view(request):
     # POST /api/videos/upload/ - accept multipart file upload and store to Supabase
     if request.method != 'POST':
         return _method_not_allowed('POST')
+
+    # Refuse a request that declares itself far too large before anything
+    # reads request.POST or request.FILES, which parses the whole body. The
+    # 5 MiB allowance covers the poster thumbnail and multipart overhead; the
+    # exact check on the file's own size comes after parsing. A missing or
+    # non-numeric length (a chunked request) skips this check.
+    try:
+        declared_length = int(request.META.get('CONTENT_LENGTH') or '')
+    except (TypeError, ValueError):
+        declared_length = None
+    if declared_length is not None and declared_length > settings.MAX_UPLOAD_BYTES + 5 * 1024 * 1024:
+        return _upload_too_large_response()
 
     # Accept either form data or JSON metadata
     video_id = request.POST.get('video_id') or request.headers.get('X-Video-Id')
@@ -395,19 +419,27 @@ def upload_file_view(request):
     if upload_file is None:
         return JsonResponse({'detail': 'file field is required.'}, status=400)
 
+    # Checked before read(), so an oversized file is never loaded into memory
+    # or sent to storage. The video stays as it was ('pending').
+    if upload_file.size > settings.MAX_UPLOAD_BYTES:
+        return _upload_too_large_response()
+
     object_path = f"{video.id}/{upload_file.name}"
     content_type = upload_file.content_type if hasattr(upload_file, 'content_type') else None
 
     data = upload_file.read()
     try:
         public_url = upload_bytes_to_supabase(object_path, data, content_type)
-    except Exception as exc:
+    except Exception:
         # Not a 'ready' video: it already has a file, and re-sending one can be
         # refused by storage. Filtered in the UPDATE, so a parallel upload that
         # has just succeeded is not overwritten either.
         Video.objects.filter(id=video.id).exclude(status='ready').update(
             status='failed', updated_at=timezone.now())
-        return JsonResponse({'detail': f'Upload failed: {exc}'}, status=500)
+        # The exception text can carry storage's raw response and project ref:
+        # log it here, and tell the caller only that it failed.
+        logger.exception('Storing the file for video %s failed', video.id)
+        return JsonResponse({'detail': 'Could not store the video. Please try again later.'}, status=500)
 
     # Fingerprinted from the same bytes that were stored, after storage
     # accepted them, so the record never describes a file that is not there.
