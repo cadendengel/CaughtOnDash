@@ -187,6 +187,17 @@ For a post-deploy check by hand, `backend/scripts/smoke.sh [base-url]` hits
 health and the WebSocket upgrade and exits non-zero if either fails. It
 defaults to production.
 
+## Purging deleted videos
+
+Deleting a video as its owner only hides it. Run
+`python manage.py purge_deleted_videos` (from `backend/`) to permanently remove
+videos deleted more than 30 days ago: their stored files, then their rows with
+the comments, likes, evidence and incident records. It cannot be undone. It is
+meant to run daily as a Render cron job, which needs the same environment
+variables as the backend service. `--dry-run` only counts what would be purged,
+and `--older-than-days N` changes the 30 days (minimum 1). A video whose files
+storage will not delete is kept and tried again on the next run.
+
 ## Deployment Notes
 
 - Use the Supabase **Transaction Pooler** URL for `DATABASE_URL` (port 6543).
