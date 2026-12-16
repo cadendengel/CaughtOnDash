@@ -27,8 +27,8 @@ from apps.accounts.auth import admin_required
 from apps.accounts.public_identity import public_profile_fields
 from apps.accounts.views import unique_username, username_conflict_response
 from apps.videos.models import Video, VideoComment, VideoCommentLike, VideoLike
-from apps.videos.classification import dashcam_classification
-from apps.videos.tagging import normalize_video_tags, serialize_video_tags
+from apps.videos.serializers import serialize_video
+from apps.videos.tagging import normalize_video_tags
 from apps.store import (
     current_clerk_user_id as resolve_current_clerk_user_id,
     get_identity,
@@ -119,119 +119,6 @@ def _owner_profile(owner_clerk_user_id: str, profiles_by_clerk_id: dict[str, Pro
     if profiles_by_clerk_id is None:
         return _profile_for_clerk_user_id(owner_clerk_user_id)
     return profiles_by_clerk_id.get(owner_clerk_user_id)
-
-
-def _video_author_payload(video: Video, *, profiles_by_clerk_id: dict[str, Profile] | None = None) -> dict:
-    profile = _owner_profile(video.owner_clerk_user_id, profiles_by_clerk_id)
-    username, display_name, avatar_url = public_profile_fields(video.owner_clerk_user_id, profile)
-    return {
-        'username': username,
-        'display_name': display_name,
-        'avatar_url': avatar_url,
-    }
-
-
-def _video_author_payload_from_owner(owner_clerk_user_id: str) -> dict:
-    profile = _profile_for_clerk_user_id(owner_clerk_user_id)
-    username, display_name, avatar_url = public_profile_fields(owner_clerk_user_id, profile)
-    return {
-        'username': username,
-        'display_name': display_name,
-        'avatar_url': avatar_url,
-    }
-
-
-def _derived_state_fields(approval_status: str, analysis_status: str) -> dict:
-    """The derived state for a raw row, via the model property that defines it."""
-    stand_in = Video(approval_status=approval_status, analysis_status=analysis_status)
-    return {'state': stand_in.state, 'state_label': stand_in.state_label}
-
-
-def _serialize_video_row(
-    row: dict | Video,
-    *,
-    include_defaults: bool = True,
-    liked_video_ids: set[UUID] | None = None,
-    profiles_by_clerk_id: dict[str, Profile] | None = None,
-) -> dict:
-    if isinstance(row, Video):
-        payload = row.to_dict()
-        payload.update(_video_author_payload(row, profiles_by_clerk_id=profiles_by_clerk_id))
-        # Not a getattr default: that would run the count query even when annotated.
-        payload['likes_count'] = row.likes_count if hasattr(row, 'likes_count') else row.likes.count()
-        payload['comments_count'] = row.comments_count if hasattr(row, 'comments_count') else row.comments.count()
-        payload['liked'] = bool(liked_video_ids and row.id in liked_video_ids)
-        return payload
-
-    video_data = {
-        'id': str(row['id']),
-        'owner_clerk_user_id': row['owner_clerk_user_id'],
-        'title': row['title'],
-        'description': row['description'],
-        'visibility': row['visibility'],
-        'status': row['status'],
-        'original_filename': row.get('original_filename', ''),
-        'upload_url': row.get('upload_url', ''),
-        'playback_url': row.get('playback_url', ''),
-        'thumbnail_url': row.get('thumbnail_url', ''),
-        'duration_seconds': row.get('duration_seconds', 0),
-        'views': row.get('views', 0),
-        'tags': serialize_video_tags(row.get('tags', [])),
-        'created_at': row['created_at'].isoformat() if hasattr(row['created_at'], 'isoformat') else row['created_at'],
-        'updated_at': row['updated_at'].isoformat() if hasattr(row['updated_at'], 'isoformat') else row['updated_at'],
-        'deleted_at': row['deleted_at'].isoformat() if hasattr(row['deleted_at'], 'isoformat') else row['deleted_at'],
-        'username': public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[0],
-        'display_name': public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[1],
-        'avatar_url': public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[2],
-        'likes_count': row.get('likes_count', 0),
-        'comments_count': row.get('comments_count', 0),
-        'liked': bool(liked_video_ids and str(row['id']) in liked_video_ids),
-    }
-
-    if include_defaults:
-        video_data.update(
-            {
-                'analysis_status': row.get('analysis_status', 'pending') or 'pending',
-                'analysis_stage': row.get('analysis_stage', 'queued') or 'queued',
-                'analysis_progress': row.get('analysis_progress', 0) or 0,
-                'analysis_requested_at': row.get('analysis_requested_at').isoformat() if row.get('analysis_requested_at') and hasattr(row.get('analysis_requested_at'), 'isoformat') else None,
-                'analysis_started_at': row.get('analysis_started_at').isoformat() if row.get('analysis_started_at') and hasattr(row.get('analysis_started_at'), 'isoformat') else None,
-                'analysis_completed_at': row.get('analysis_completed_at').isoformat() if row.get('analysis_completed_at') and hasattr(row.get('analysis_completed_at'), 'isoformat') else None,
-                'analysis_failed_at': row.get('analysis_failed_at').isoformat() if row.get('analysis_failed_at') and hasattr(row.get('analysis_failed_at'), 'isoformat') else None,
-                'analysis_error': row.get('analysis_error', '') or '',
-                'approval_status': row.get('approval_status', 'pending_review') or 'pending_review',
-                # Derived through an unsaved Video rather than reimplemented
-                # here. This branch serializes raw query rows instead of model
-                # instances, and a second copy of the rules is exactly the
-                # duplication the derived state exists to remove.
-                **_derived_state_fields(
-                    row.get('approval_status') or 'pending_review',
-                    row.get('analysis_status') or 'pending',
-                ),
-                'dashcam_classification': dashcam_classification(row.get('ai_metadata')),
-                'approval_decided_by': row.get('approval_decided_by', '') or '',
-                'approval_decided_at': row.get('approval_decided_at').isoformat() if row.get('approval_decided_at') and hasattr(row.get('approval_decided_at'), 'isoformat') else None,
-                'worker_id': row.get('worker_id'),
-                'worker_name': row.get('worker_name', '') or '',
-                'worker_claimed_at': row.get('worker_claimed_at').isoformat() if row.get('worker_claimed_at') and hasattr(row.get('worker_claimed_at'), 'isoformat') else None,
-                'worker_last_seen_at': row.get('worker_last_seen_at').isoformat() if row.get('worker_last_seen_at') and hasattr(row.get('worker_last_seen_at'), 'isoformat') else None,
-                'ai_summary': row.get('ai_summary', '') or '',
-                'ai_tags': row.get('ai_tags', []) or [],
-                'ai_events': row.get('ai_events', []) or [],
-                'ai_metadata': row.get('ai_metadata', {}) or {},
-            }
-        )
-
-    return video_data
-
-
-def _serialize_video_card(
-    video: Video | dict,
-    liked_video_ids: set[UUID] | None = None,
-    *,
-    profiles_by_clerk_id: dict[str, Profile] | None = None,
-) -> dict:
-    return _serialize_video_row(video, liked_video_ids=liked_video_ids, profiles_by_clerk_id=profiles_by_clerk_id)
 
 
 def _normalize_video_payload_tags(payload: dict, default_source: str = 'user') -> list[dict[str, str]]:
@@ -468,47 +355,8 @@ def video_detail_view(request, video_id):
     except ValueError:
         return JsonResponse({'detail': 'Invalid video_id format.'}, status=400)
 
-    video = Video.objects.filter(id=video_uuid).values(
-        'id',
-        'owner_clerk_user_id',
-        'title',
-        'description',
-        'visibility',
-        'status',
-        'original_filename',
-        'upload_url',
-        'playback_url',
-        'thumbnail_url',
-        'duration_seconds',
-        'views',
-        'tags',
-        'created_at',
-        'updated_at',
-        'deleted_at',
-        # Analysis state must be selected explicitly. Without these,
-        # _serialize_video_row falls back to its defaults and every video
-        # reports 'pending' with empty AI results regardless of the database.
-        'analysis_status',
-        'analysis_stage',
-        'analysis_progress',
-        'analysis_requested_at',
-        'analysis_started_at',
-        'analysis_completed_at',
-        'analysis_failed_at',
-        'analysis_error',
-        'approval_status',
-        'approval_decided_by',
-        'approval_decided_at',
-        'worker_id',
-        'worker_name',
-        'worker_claimed_at',
-        'worker_last_seen_at',
-        'ai_summary',
-        'ai_tags',
-        'ai_events',
-        'ai_metadata',
-    ).first()
-    if video is None or video['deleted_at'] is not None:
+    video = Video.objects.filter(id=video_uuid).first()
+    if video is None or video.deleted_at is not None:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     current_clerk_user_id = resolve_current_clerk_user_id(request)
@@ -516,21 +364,24 @@ def video_detail_view(request, video_id):
     # Private videos are visible only to their owner (and admins). 'unlisted' stays
     # reachable by direct link -- that is the point of unlisted. Answer 404 rather
     # than 403 so the endpoint does not confirm that a private video exists.
-    if video['visibility'] == 'private' and not _can_view_private(current_clerk_user_id, video['owner_clerk_user_id']):
+    if video.visibility == 'private' and not _can_view_private(current_clerk_user_id, video.owner_clerk_user_id):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     if request.headers.get('X-Skip-View-Count') not in ('1', 'true', 'True'):
         # Increment view count on user-initiated opens only.
         Video.objects.filter(id=video_uuid).update(views=F('views') + 1)
-        video['views'] = (video.get('views') or 0) + 1
+        # The update does not refresh the instance.
+        video.views = (video.views or 0) + 1
 
-    video_data = _serialize_video_row(video)
-    video_data.update(_video_author_payload_from_owner(video['owner_clerk_user_id']))
-    video_data['likes_count'] = VideoLike.objects.filter(video_id=video_uuid).count()
-    video_data['comments_count'] = VideoComment.objects.filter(video_id=video_uuid).count()
-    video_data['liked'] = bool(
-        current_clerk_user_id
-        and VideoLike.objects.filter(video_id=video_uuid, user_clerk_user_id=current_clerk_user_id).exists()
+    video_data = serialize_video(
+        video,
+        profile=_profile_for_clerk_user_id(video.owner_clerk_user_id),
+        liked=bool(
+            current_clerk_user_id
+            and VideoLike.objects.filter(video_id=video_uuid, user_clerk_user_id=current_clerk_user_id).exists()
+        ),
+        likes_count=VideoLike.objects.filter(video_id=video_uuid).count(),
+        comments_count=VideoComment.objects.filter(video_id=video_uuid).count(),
     )
     video_data['shares_count'] = 0
 
@@ -646,7 +497,13 @@ def search_videos(request):
         for profile in Profile.objects.filter(clerk_user_id__in={video.owner_clerk_user_id for video in page_videos})
     }
     items = [
-        _serialize_video_card(video, liked_video_ids, profiles_by_clerk_id=profiles_by_clerk_id)
+        serialize_video(
+            video,
+            profile=profiles_by_clerk_id.get(video.owner_clerk_user_id),
+            liked=video.id in liked_video_ids,
+            likes_count=video.likes_count,
+            comments_count=video.comments_count,
+        )
         for video in page_videos
     ]
 

@@ -1,8 +1,8 @@
 // Display helpers for the Admin page's moderation queue and all-videos table.
 
-// formatTimestamp lives in src/time.js; re-exported so the panels import their
+// formatTimestamp comes from src/videoFormat.js; re-exported so the panels import their
 // formatting from one place.
-export { formatTimestamp } from '../time'
+export { formatTimestamp } from '../videoFormat'
 
 export const formatDuration = (seconds) => {
   const total = Number(seconds) || 0
