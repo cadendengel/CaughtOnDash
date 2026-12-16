@@ -4,6 +4,7 @@ from uuid import UUID
 from django.views.decorators.csrf import csrf_exempt
 
 from django.http import JsonResponse
+from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Prefetch
 from django.utils import timezone
 from django.conf import settings
@@ -21,6 +22,7 @@ except Exception:
 
 from apps.accounts.models import AdminUser, Profile
 from apps.accounts.auth import admin_required
+from apps.accounts.views import unique_username, username_conflict_response
 from apps.videos.models import Video, VideoComment, VideoCommentLike, VideoLike
 from apps.videos.classification import dashcam_classification
 from apps.videos.tagging import normalize_video_tags, serialize_video_tags
@@ -282,15 +284,21 @@ def upload_url_view(request):
     # them, and overwriting an existing good profile with those downgraded every
     # poster's handle to their raw Clerk id (QA ISSUE-3). Creating a video must
     # never mutate the poster's profile.
-    Profile.objects.get_or_create(
-        clerk_user_id=identity['clerk_user_id'],
-        defaults={
-            'email': identity['email'],
-            'username': identity['username'],
-            'display_name': identity['display_name'],
-            'avatar_url': identity['avatar_url'],
-        }
-    )
+    # The handle is cleaned and de-duplicated; a clash that still happens (a
+    # concurrent sign-up) answers 409 before any Video row is created.
+    try:
+        with transaction.atomic():
+            Profile.objects.get_or_create(
+                clerk_user_id=identity['clerk_user_id'],
+                defaults={
+                    'email': identity['email'],
+                    'username': unique_username(identity['username'], identity['clerk_user_id']),
+                    'display_name': identity['display_name'],
+                    'avatar_url': identity['avatar_url'],
+                }
+            )
+    except IntegrityError:
+        return username_conflict_response()
 
     # Create video record; storage upload will be handled by server-side upload endpoint
     video = Video.objects.create(
