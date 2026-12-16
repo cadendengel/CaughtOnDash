@@ -223,6 +223,7 @@ def me_view(request):
     )
 
 
+@csrf_exempt
 def profile_me_view(request):
     # GET /api/auth/profile/me/ or PATCH /api/auth/profile/me/ - read/update my profile.
     if request.method == 'GET':
@@ -232,6 +233,8 @@ def profile_me_view(request):
     if request.method == 'PATCH':
         payload = parse_json_request(request)
         identity = get_identity(request, payload)
+        if not is_authenticated(identity):
+            return JsonResponse({'detail': 'Authentication required.'}, status=401)
         try:
             profile = upsert_profile(identity, payload)
         except UsernameConflict:
