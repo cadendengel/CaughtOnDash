@@ -1,5 +1,10 @@
-import { formatTimestamp } from '../time'
-import { ALL_VIDEO_COLUMNS, STATE_ACCENT, describeLastResult, formatDuration } from './adminFormat'
+import {
+  ALL_VIDEO_COLUMNS,
+  STATE_ACCENT,
+  describeLastResult,
+  formatDuration,
+  formatTimestamp,
+} from './adminFormat'
 
 // Every video and where it stands, sortable by column. `now` (milliseconds) is
 // the clock App refreshes, for the Uploaded column's relative times.
