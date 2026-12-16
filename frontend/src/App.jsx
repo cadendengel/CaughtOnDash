@@ -4,7 +4,21 @@ import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
-import { formatTimestamp } from './time'
+import {
+  REQUEUEABLE_ANALYSIS_STATUSES,
+  STATUS_TONE,
+  addTagToList,
+  formatClipTime,
+  formatTimestamp,
+  getDisplayName,
+  getHandle,
+  getTagColorClass,
+  isStaleProcessing,
+  normalizeTagObjects,
+  normalizeTagText,
+  removeTagAtIndex,
+  statusTone,
+} from './videoFormat'
 import {
   ACTION_ROW,
   ANALYSIS_ERROR,
@@ -43,35 +57,8 @@ import {
   VISIBILITY_OPTIONS,
 } from './ui'
 
-// Re-analysis is only offered on your own videos, and only from a state the
-// backend will accept, so the button mirrors its rules rather than inviting a
-// request that will 409.
-const REQUEUEABLE_ANALYSIS_STATUSES = ['complete', 'failed', 'cancelled']
-
-// Keep in step with STALE_PROCESSING_MINUTES in worker_services.py. A job whose
-// worker has gone quiet for longer than this is wedged, not running, and its
-// owner needs a way to re-queue it.
-const STALE_PROCESSING_MS = 5 * 60 * 1000
-
 // Videos per feed page; Load more fetches the next page of the same size.
 const FEED_PAGE_SIZE = 24
-
-const isStaleProcessing = (post, now) => {
-  if (post?.analysis_status !== 'processing') {
-    return false
-  }
-
-  if (!post.worker_last_seen_at) {
-    return true
-  }
-
-  const lastSeen = new Date(post.worker_last_seen_at).getTime()
-  if (Number.isNaN(lastSeen)) {
-    return true
-  }
-
-  return now - lastSeen > STALE_PROCESSING_MS
-}
 
 // The error for a video over the limit, naming the file's own size.
 const oversizedFileMessage = (file) =>
@@ -286,84 +273,6 @@ function App() {
     }
   }, [API_BASE])
 
-  const normalizeTagText = (value) => {
-    return String(value || '').trim()
-  }
-
-  const normalizeTagSource = (value, fallback = 'user') => {
-    const source = String(value || fallback).trim().toLowerCase()
-    return ['user', 'admin', 'ai'].includes(source) ? source : fallback
-  }
-
-  const getDisplayName = (item) => {
-    return item?.display_name || item?.username || 'Dash User'
-  }
-
-  const getHandle = (item) => {
-    return item?.username || 'dash_user'
-  }
-
-  const normalizeTagObjects = (tags, fallbackSource = 'user') => {
-    const seen = new Set()
-    const normalized = []
-
-    if (!Array.isArray(tags)) {
-      return normalized
-    }
-
-    tags.forEach((tag) => {
-      const rawTag = typeof tag === 'string' ? { text: tag, source: fallbackSource } : (tag || {})
-      const text = normalizeTagText(rawTag.text || rawTag.name || rawTag.label)
-      if (!text) {
-        return
-      }
-
-      const source = normalizeTagSource(rawTag.source, fallbackSource)
-      const dedupeKey = text.toLowerCase()
-      if (seen.has(dedupeKey)) {
-        return
-      }
-
-      seen.add(dedupeKey)
-      normalized.push({ text, source })
-    })
-
-    return normalized
-  }
-
-  const addTagToList = (tags, value, source = 'user') => {
-    return normalizeTagObjects([...(tags || []), { text: value, source }], source)
-  }
-
-  const removeTagAtIndex = (tags, index) => {
-    return (tags || []).filter((_, tagIndex) => tagIndex !== index)
-  }
-
-  const getTagColorClass = (source) => {
-    if (source === 'admin') {
-      return TAG_VARIANT.admin
-    }
-
-    if (source === 'ai') {
-      return TAG_VARIANT.ai
-    }
-
-    return TAG_VARIANT.user
-  }
-
-  // Status colours as classes rather than inline hex, so they sit in the same
-  // system as the rest of the palette. The dot and the progress fill share an
-  // entry, which is what keeps them from disagreeing.
-  const STATUS_TONE = {
-    complete: 'bg-emerald-500',
-    processing: 'bg-amber-500',
-    failed: 'bg-red-500',
-    cancelled: 'bg-slate-500',
-    pending: 'bg-slate-400',
-  }
-
-  const statusTone = (status) => STATUS_TONE[status] || STATUS_TONE.pending
-
   // Jump the detail player to a detected moment.
   //
   // The player is found by query rather than held in a ref. The page is built
@@ -405,14 +314,6 @@ function App() {
       player.load()
     }
   }, [])
-
-  // m:ss, matching how the player itself shows time. A viewer comparing a
-  // marker against the scrubber should not have to convert anything.
-  const formatClipTime = (seconds) => {
-    const total = Math.max(0, Math.floor(Number(seconds) || 0))
-    const minutes = Math.floor(total / 60)
-    return `${minutes}:${String(total % 60).padStart(2, '0')}`
-  }
 
   // Whether the footage looks like it came from a dashcam.
   //
