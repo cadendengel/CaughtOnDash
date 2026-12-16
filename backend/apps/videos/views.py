@@ -24,6 +24,7 @@ except Exception:
 
 from apps.accounts.models import AdminUser, Profile
 from apps.accounts.auth import admin_required
+from apps.accounts.public_identity import public_profile_fields
 from apps.accounts.views import unique_username, username_conflict_response
 from apps.videos.models import Video, VideoComment, VideoCommentLike, VideoLike
 from apps.videos.classification import dashcam_classification
@@ -71,53 +72,6 @@ def _profile_for_clerk_user_id(clerk_user_id: str) -> Profile | None:
         return None
 
 
-def _looks_like_clerk_identifier(value: str | None) -> bool:
-    if not value:
-        return False
-
-    text = str(value).strip().lower()
-    return text.startswith('user_') or text.startswith('org_')
-
-
-def _public_profile_fields(clerk_user_id: str, profile: Profile | None) -> tuple[str, str, str]:
-    fallback_username, fallback_display_name = _fallback_identity_display(clerk_user_id)
-    if not profile:
-        return fallback_username, fallback_display_name, ''
-
-    username_candidate = (profile.username or '').strip()
-    display_name_candidate = (profile.display_name or '').strip()
-    email_local_part = ((profile.email or '').split('@', 1)[0] if profile.email else '').strip().lower().replace(' ', '_')
-
-    # Treat a value as unusable only when it is effectively the Clerk identifier.
-    username_is_identifier = (
-        not username_candidate
-        or username_candidate.lower() == clerk_user_id.lower()
-        or (email_local_part and username_candidate.lower() == email_local_part and _looks_like_clerk_identifier(email_local_part))
-    )
-    display_name_is_identifier = (
-        not display_name_candidate
-        or display_name_candidate.lower() == clerk_user_id.lower()
-        or (email_local_part and display_name_candidate.lower() == email_local_part and _looks_like_clerk_identifier(email_local_part))
-    )
-
-    username = username_candidate if not username_is_identifier else fallback_username
-    display_name = display_name_candidate if not display_name_is_identifier else fallback_display_name
-    return username, display_name, profile.avatar_url or ''
-
-
-def _fallback_identity_display(clerk_user_id: str) -> tuple[str, str]:
-    # Avoid leaking raw Clerk IDs into public UI when profile records are missing.
-    normalized = str(clerk_user_id or '').strip()
-    if not normalized:
-        return ('dash_user', 'Dash User')
-
-    safe_tail = normalized.split('_')[-1][-6:].lower()
-    if not safe_tail:
-        return ('dash_user', 'Dash User')
-
-    return (f'dash_{safe_tail}', f'Dash User {safe_tail.upper()}')
-
-
 def _profiles_by_clerk_id(clerk_user_ids: set[str]) -> dict[str, Profile]:
     return {
         profile.clerk_user_id: profile
@@ -132,7 +86,7 @@ def _serialize_comment(
     profiles_by_clerk_id: dict[str, Profile] | None = None,
 ) -> dict:
     profile = _owner_profile(comment.user_clerk_user_id, profiles_by_clerk_id)
-    username, display_name, avatar_url = _public_profile_fields(comment.user_clerk_user_id, profile)
+    username, display_name, avatar_url = public_profile_fields(comment.user_clerk_user_id, profile)
     replies = []
     if comment.parent_comment_id is None:
         replies = [
@@ -169,7 +123,7 @@ def _owner_profile(owner_clerk_user_id: str, profiles_by_clerk_id: dict[str, Pro
 
 def _video_author_payload(video: Video, *, profiles_by_clerk_id: dict[str, Profile] | None = None) -> dict:
     profile = _owner_profile(video.owner_clerk_user_id, profiles_by_clerk_id)
-    username, display_name, avatar_url = _public_profile_fields(video.owner_clerk_user_id, profile)
+    username, display_name, avatar_url = public_profile_fields(video.owner_clerk_user_id, profile)
     return {
         'username': username,
         'display_name': display_name,
@@ -179,7 +133,7 @@ def _video_author_payload(video: Video, *, profiles_by_clerk_id: dict[str, Profi
 
 def _video_author_payload_from_owner(owner_clerk_user_id: str) -> dict:
     profile = _profile_for_clerk_user_id(owner_clerk_user_id)
-    username, display_name, avatar_url = _public_profile_fields(owner_clerk_user_id, profile)
+    username, display_name, avatar_url = public_profile_fields(owner_clerk_user_id, profile)
     return {
         'username': username,
         'display_name': display_name,
@@ -226,9 +180,9 @@ def _serialize_video_row(
         'created_at': row['created_at'].isoformat() if hasattr(row['created_at'], 'isoformat') else row['created_at'],
         'updated_at': row['updated_at'].isoformat() if hasattr(row['updated_at'], 'isoformat') else row['updated_at'],
         'deleted_at': row['deleted_at'].isoformat() if hasattr(row['deleted_at'], 'isoformat') else row['deleted_at'],
-        'username': _public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[0],
-        'display_name': _public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[1],
-        'avatar_url': _public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[2],
+        'username': public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[0],
+        'display_name': public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[1],
+        'avatar_url': public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[2],
         'likes_count': row.get('likes_count', 0),
         'comments_count': row.get('comments_count', 0),
         'liked': bool(liked_video_ids and str(row['id']) in liked_video_ids),

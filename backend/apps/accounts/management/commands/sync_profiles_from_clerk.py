@@ -8,14 +8,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.accounts.models import Profile
-
-
-def _looks_like_clerk_identifier(value: str | None) -> bool:
-    if not value:
-        return False
-
-    text = str(value).strip().lower()
-    return text.startswith('user_') or text.startswith('org_')
+from apps.accounts.public_identity import looks_like_clerk_identifier
 
 
 def _slugify_username(display_name: str, email: str) -> str:
@@ -24,7 +17,7 @@ def _slugify_username(display_name: str, email: str) -> str:
         return candidate
 
     email_local_part = email.split('@', 1)[0].strip().lower().replace(' ', '_')
-    if email_local_part and not _looks_like_clerk_identifier(email_local_part):
+    if email_local_part and not looks_like_clerk_identifier(email_local_part):
         return email_local_part
 
     return 'dashuser'
@@ -61,7 +54,7 @@ def _extract_display_name(user_data: dict[str, Any], email: str) -> str:
         return full_name
 
     username = str(user_data.get('username') or '').strip()
-    if username and not _looks_like_clerk_identifier(username):
+    if username and not looks_like_clerk_identifier(username):
         return username
 
     email_local_part = email.split('@', 1)[0].strip().replace('.', ' ').replace('_', ' ')
@@ -123,7 +116,7 @@ class Command(BaseCommand):
                 display_name = _extract_display_name(clerk_user, email)
                 username = str(clerk_user.get('username') or '').strip()
 
-                if not username or _looks_like_clerk_identifier(username):
+                if not username or looks_like_clerk_identifier(username):
                     username = _slugify_username(display_name, email)
 
                 should_update = force
