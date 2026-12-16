@@ -43,6 +43,7 @@ def _auth_required() -> JsonResponse:
     return JsonResponse({'detail': 'Authentication required.'}, status=401)
 from apps.incidents.services import record_upload
 from apps.storage import upload_bytes_to_supabase
+from apps.videos.cleanup import delete_video_storage
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
 
@@ -964,6 +965,13 @@ def admin_video_delete_view(request, video_id):
         video = Video.objects.get(id=video_uuid)
     except Video.DoesNotExist:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
+
+    # Storage first: if it refuses, keep the row so a retry can still find the paths.
+    try:
+        delete_video_storage(video)
+    except Exception as exc:
+        logger.error('Could not delete storage for video %s: %s', video.id, exc)
+        return JsonResponse({'detail': 'Storage would not delete the video files; nothing was removed.'}, status=502)
 
     video.delete()
     return JsonResponse({'detail': 'Video deleted.', 'video_id': str(video_uuid)}, status=200)
