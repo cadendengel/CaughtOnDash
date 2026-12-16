@@ -35,7 +35,7 @@ class UploadStorageFailureTests(TestCase):
         response = self._upload(side_effect=Exception('boom'))
 
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json()['detail'], 'Upload failed: boom')
+        self.assertEqual(response.json()['detail'], 'Could not store the video. Please try again later.')
         self.video.refresh_from_db()
         self.assertEqual(self.video.status, 'failed')
         self.assertGreater(self.video.updated_at, before)
