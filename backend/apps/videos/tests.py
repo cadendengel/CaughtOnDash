@@ -2,7 +2,7 @@ import json
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from apps.accounts.models import AdminUser, Profile
 from apps.videos.models import Video, VideoLike
@@ -456,3 +456,68 @@ class VideoUploadFlowTests(TestCase):
 
         self.assertEqual(delete_response.status_code, 403)
         self.assertTrue(Video.objects.filter(id=video_id).exists())
+
+
+class UploadDurationTests(TestCase):
+    DETAIL = 'duration_seconds must be a finite number of seconds.'
+
+    def _post(self, **fields):
+        # json.dumps writes float('nan') and float('inf') as the bare NaN and
+        # Infinity literals, which the server's json.loads accepts.
+        return self.client.post(
+            '/api/videos/upload-url/',
+            data=json.dumps({'clerk_user_id': 'test-user', **fields}),
+            content_type='application/json',
+        )
+
+    def test_invalid_duration_answers_400_and_creates_nothing(self):
+        invalid = [
+            'abc', ' ', [], [1], {}, {'seconds': 1},
+            'inf', '-inf', 'nan', 'Infinity', 'NaN',
+            float('inf'), float('-inf'), float('nan'),
+            3000000000, '3000000000', 2147483648, 10 ** 400,
+        ]
+        for value in invalid:
+            with self.subTest(value=value):
+                response = self._post(duration_seconds=value)
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {'detail': self.DETAIL})
+                self.assertEqual(Video.objects.count(), 0)
+                self.assertEqual(Profile.objects.count(), 0)
+
+    def test_valid_or_missing_duration_is_stored_in_whole_seconds(self):
+        cases = [
+            ({}, 0),
+            ({'duration_seconds': None}, 0),
+            ({'duration_seconds': ''}, 0),
+            ({'duration_seconds': 0}, 0),
+            ({'duration_seconds': 42}, 42),
+            ({'duration_seconds': 42.7}, 42),
+            ({'duration_seconds': '42'}, 42),
+            ({'duration_seconds': '42.7'}, 42),
+            ({'duration_seconds': -5}, 0),
+            ({'duration_seconds': '-5'}, 0),
+            ({'duration_seconds': True}, 1),
+            ({'duration_seconds': False}, 0),
+            ({'duration_seconds': 2147483647}, 2147483647),
+        ]
+        for fields, expected in cases:
+            with self.subTest(fields=fields):
+                response = self._post(**fields)
+
+                self.assertEqual(response.status_code, 200)
+                video = response.json()['video']
+                self.assertEqual(video['duration_seconds'], expected)
+                self.assertEqual(Video.objects.get(id=video['id']).duration_seconds, expected)
+
+    @override_settings(REQUIRE_CLERK_JWT=True)
+    def test_unauthenticated_caller_is_refused_before_the_duration_check(self):
+        response = self.client.post(
+            '/api/videos/upload-url/',
+            data=json.dumps({'duration_seconds': 'abc'}),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(Video.objects.count(), 0)

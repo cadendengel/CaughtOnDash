@@ -1,3 +1,4 @@
+import math
 import os
 from uuid import UUID
 
@@ -262,6 +263,29 @@ def _normalize_video_payload_tags(payload: dict, default_source: str = 'user') -
     return normalize_video_tags(payload.get('tags', []), default_source=default_source)
 
 
+# The largest value Video.duration_seconds, an IntegerField, holds on PostgreSQL.
+_MAX_DURATION_SECONDS = 2147483647
+
+
+def _parse_duration_seconds(value) -> int | None:
+    """Whole seconds from a client's duration_seconds, or None if it is invalid.
+
+    Missing, null or empty means 0; negatives clamp to 0.
+    """
+    if value is None or value == '':
+        return 0
+
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    if not math.isfinite(seconds) or seconds > _MAX_DURATION_SECONDS:
+        return None
+
+    return max(0, int(seconds))
+
+
 @csrf_exempt
 def upload_url_view(request):
     # POST /api/videos/upload-url/ - create a presigned upload target for a new video.
@@ -278,6 +302,10 @@ def upload_url_view(request):
     visibility = str(payload.get('visibility') or 'public').strip() or 'public'
     if visibility not in dict(Video.VISIBILITY_CHOICES):
         return JsonResponse({'detail': 'visibility must be public, unlisted or private.'}, status=400)
+
+    duration_seconds = _parse_duration_seconds(payload.get('duration_seconds'))
+    if duration_seconds is None:
+        return JsonResponse({'detail': 'duration_seconds must be a finite number of seconds.'}, status=400)
 
     # Ensure profile exists. get_or_create, NOT update_or_create: identity's
     # username/display_name are id-derived placeholders when the caller omits
@@ -308,7 +336,7 @@ def upload_url_view(request):
         visibility=visibility,
         status='pending',
         original_filename=str(payload.get('original_filename') or payload.get('filename') or ''),
-        duration_seconds=max(0, int(float(payload.get('duration_seconds') or 0))),
+        duration_seconds=duration_seconds,
         tags=_normalize_video_payload_tags(payload, default_source='user'),
     )
 
