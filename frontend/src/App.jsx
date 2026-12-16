@@ -231,7 +231,7 @@ function App() {
       }
       // Dev sign-in stub (Vite dev server only): the local backend identifies
       // the caller from this header while REQUIRE_CLERK_JWT is off.
-      const devAuthUserId = getDevAuthUserId()
+      const devAuthUserId = import.meta.env.DEV && getDevAuthUserId()
       if (devAuthUserId && !Object.keys(headers).some((name) => name.toLowerCase() === 'x-clerk-user-id')) {
         headers['X-Clerk-User-Id'] = devAuthUserId
       }
@@ -2837,7 +2837,7 @@ const MODERATION_ACCENT = {
         </nav>
 
         <div className="flex items-center gap-3">
-          {getDevAuthUserId() ? (
+          {import.meta.env.DEV && getDevAuthUserId() ? (
             <span
               data-testid="dev-auth-badge"
               className="max-w-[12rem] truncate rounded-full bg-ink/[0.06] px-2.5 py-1 text-[0.82rem] text-ink"

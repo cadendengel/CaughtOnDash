@@ -7,7 +7,7 @@ import { getDevAuthUserId } from './devAuth'
 
 const publishableKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY
 // Dev server only (see devAuth.js): a production build always mounts Clerk.
-const devAuthUserId = getDevAuthUserId()
+const devAuthUserId = import.meta.env.DEV && getDevAuthUserId()
 
 if (devAuthUserId) {
   console.warn(`CaughtOnDash: dev sign-in stub active as "${devAuthUserId}" (Vite dev server only)`)

@@ -7,7 +7,9 @@ import { useAuth, useUser } from '@clerk/react'
 //
 // import.meta.env.DEV is read inside the function, not at module load, so a
 // production build replaces it with `false` and drops the branch, the variable
-// name and its value from dist/.
+// name and its value from dist/. The minifier does not inline this function,
+// so callers also test `import.meta.env.DEV &&` first: that makes their dev
+// branch (and the stub objects below) dead code a production build removes.
 export const getDevAuthUserId = () =>
   import.meta.env.DEV ? (import.meta.env.VITE_DEV_AUTH_USER_ID || '').trim() : ''
 
@@ -38,14 +40,14 @@ const devAuth = {
 // The dev id is fixed for the life of the process, so each hook always takes
 // the same branch and the hook call order never changes between renders.
 export function useAppUser() {
-  const id = getDevAuthUserId()
+  const id = import.meta.env.DEV && getDevAuthUserId()
   if (id) return devUser(id)
   // eslint-disable-next-line react-hooks/rules-of-hooks -- branch is constant per process
   return useUser()
 }
 
 export function useAppAuth() {
-  if (getDevAuthUserId()) return devAuth
+  if (import.meta.env.DEV && getDevAuthUserId()) return devAuth
   // eslint-disable-next-line react-hooks/rules-of-hooks -- branch is constant per process
   return useAuth()
 }
