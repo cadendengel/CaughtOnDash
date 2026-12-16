@@ -2683,6 +2683,21 @@ const MODERATION_ACCENT = {
             <p role="status" className={FORM_MESSAGE_ERROR}>Service unavailable, retrying</p>
           ) : null}
           <div className="grid gap-4">{posts.map(renderPostCard)}</div>
+          {feedNextCursor ? (
+            <div className="grid w-full gap-2">
+              {feedLoadMoreError ? (
+                <p role="alert" className={FORM_MESSAGE_ERROR}>{feedLoadMoreError}</p>
+              ) : null}
+              <button
+                type="button"
+                className={`${SECONDARY_BTN} w-full`}
+                disabled={feedLoadingMore}
+                onClick={() => loadMoreFeed()}
+              >
+                {feedLoadingMore ? 'Loading…' : 'Load more'}
+              </button>
+            </div>
+          ) : null}
         </>
       )}
     </section>
