@@ -835,6 +835,47 @@ function App() {
     return []
   }
 
+  // Appends the next feed page. It never touches feedStatus or the outage retry
+  // timer: a failure only shows an inline message, and a click retries with the
+  // same cursor. If the feed is reloaded meanwhile, the late page is dropped.
+  const loadMoreFeed = async () => {
+    if (!feedNextCursor || feedLoadMoreInFlightRef.current) {
+      return
+    }
+    feedLoadMoreInFlightRef.current = true
+    const requestSeq = feedRequestSeqRef.current
+    const cursor = feedNextCursor
+    setFeedLoadingMore(true)
+    setFeedLoadMoreError('')
+    try {
+      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
+      const res = await authFetch(
+        `${API_BASE}/api/feed/?limit=${FEED_PAGE_SIZE}&cursor=` + encodeURIComponent(cursor),
+        { headers },
+      )
+      if (!res.ok) {
+        throw new Error('Could not load more videos.')
+      }
+      const data = await res.json()
+      if (requestSeq !== feedRequestSeqRef.current) {
+        return
+      }
+      const items = data.items || []
+      setPosts((current) => {
+        const seen = new Set(current.map((post) => post.id))
+        return [...current, ...items.filter((post) => !seen.has(post.id))]
+      })
+      setFeedNextCursor(data.next_cursor || null)
+    } catch {
+      if (requestSeq === feedRequestSeqRef.current) {
+        setFeedLoadMoreError('Couldn’t load more videos.')
+      }
+    } finally {
+      feedLoadMoreInFlightRef.current = false
+      setFeedLoadingMore(false)
+    }
+  }
+
   const loadSearchResults = async (query) => {
     const normalizedQuery = String(query || '').trim()
 
