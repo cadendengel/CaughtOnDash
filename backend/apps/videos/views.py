@@ -1004,9 +1004,8 @@ def video_update_delete_view(request, video_id):
     # Django session, so there is no CSRF cookie/token to check. Without this the
     # CSRF middleware 403s every PATCH/DELETE, so an owner cannot edit or delete
     # their own video through the API at all (QA ISSUE-9).
-    # NOTE: still CSRF-protected, so it is not reachable from the SPA yet. The
-    # ownership check below is in place for when authentication lands; opening
-    # this up while identity is a spoofable header would be a step backwards.
+    # Being exempt, it is reachable by any client: the ownership check below is
+    # what limits PATCH and DELETE to the video's owner.
     if request.method not in ('PATCH', 'DELETE'):
         return _method_not_allowed('PATCH', 'DELETE')
 
@@ -1034,17 +1033,23 @@ def video_update_delete_view(request, video_id):
         payload = parse_json_request(request)
         updated_fields = []
 
+        # First, so that a rejected value saves nothing else from the request.
+        if 'visibility' in payload:
+            visibility = str(payload['visibility']).strip()
+            if visibility not in dict(Video.VISIBILITY_CHOICES):
+                return JsonResponse({'detail': 'visibility must be public, unlisted or private.'}, status=400)
+            video.visibility = visibility
+            updated_fields.append('visibility')
         if 'title' in payload:
             video.title = str(payload.get('title', video.title)).strip() or video.title
             updated_fields.append('title')
         if 'description' in payload:
             video.description = str(payload.get('description', video.description)).strip()
             updated_fields.append('description')
-        if 'visibility' in payload:
-            video.visibility = str(payload.get('visibility', video.visibility)).strip() or video.visibility
-            updated_fields.append('visibility')
         if 'tags' in payload and isinstance(payload.get('tags'), list):
-            video.tags = _normalize_video_payload_tags(payload, default_source='admin')
+            tags = _normalize_video_payload_tags(payload, default_source='user')
+            # An owner cannot record admin tags, whatever source the client sends.
+            video.tags = [{**tag, 'source': 'user'} if tag['source'] == 'admin' else tag for tag in tags]
             updated_fields.append('tags')
 
         if updated_fields:
