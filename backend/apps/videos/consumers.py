@@ -30,10 +30,9 @@ class AnalysisStatusConsumer(AsyncWebsocketConsumer):
     """Read-only stream of analysis state.
 
     Deliberately accepts anonymous connections and ignores anything the client
-    sends. The payload is a subset of what the public feed already returns, so
-    it grants no access the feed does not, and treating the socket as
-    write-only removes a whole category of question about what a client may ask
-    for.
+    sends. Only public, undeleted videos are broadcast, since anyone can be
+    listening, and treating the socket as write-only removes a whole category of
+    question about what a client may ask for.
     """
 
     async def connect(self):
@@ -169,11 +168,19 @@ class WorkerHeartbeatConsumer(AsyncWebsocketConsumer):
 def publish_analysis_state(video) -> None:
     """Broadcast a video's analysis state to connected browsers.
 
+    Only public, undeleted videos are broadcast: the socket is anonymous, so
+    anything else is dropped whole, id included (an unlisted id is enough to
+    open the video). Missing or null visibility counts as not public.
+
     Called from ordinary synchronous view and service code, so it bridges into
     the channel layer. Swallows everything: this is a notification, and a
     failure to notify must never fail the job that triggered it -- which is the
     same rule the progress reporting follows.
     """
+    if (getattr(video, 'visibility', None) != 'public'
+            or getattr(video, 'deleted_at', None) is not None):
+        return
+
     payload = {
         'type': 'analysis',
         'video_id': str(video.id),
