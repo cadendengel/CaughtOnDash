@@ -58,10 +58,10 @@ class PrivateVideoVisibilityTests(TestCase):
 
 
 class VideoOwnershipTests(TestCase):
-    """The manage endpoint is still CSRF-protected, so these call the view directly.
+    """The manage endpoint is csrf_exempt and only the owner may PATCH or DELETE.
 
-    That isolates the authorization decision from the transport question, which
-    is deliberately unchanged on this branch.
+    These call the view directly, which isolates what the view decides from
+    routing and middleware.
     """
 
     def setUp(self):
@@ -119,6 +119,52 @@ class VideoOwnershipTests(TestCase):
         AdminUser.objects.create(clerk_user_id=ADMIN)
         response = self._patch_as(ADMIN, {'title': 'Admin edit'})
         self.assertEqual(response.status_code, 403)
+
+    def test_a_rejected_visibility_saves_nothing(self):
+        for visibility in ('bogus', 'Public', '  ', '', None):
+            with self.subTest(visibility=visibility):
+                response = self._patch_as(OWNER, {
+                    'visibility': visibility, 'title': 'New', 'description': 'New', 'tags': ['new']})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    json.loads(response.content),
+                    {'detail': 'visibility must be public, unlisted or private.'})
+                self.video.refresh_from_db()
+                self.assertEqual(self.video.visibility, 'public')
+                self.assertEqual(self.video.title, 'Original title')
+                self.assertEqual(self.video.description, '')
+                self.assertEqual(self.video.tags, [])
+
+    def test_valid_visibility_is_saved(self):
+        for sent, stored in ((' private ', 'private'), ('unlisted', 'unlisted'), ('public', 'public')):
+            with self.subTest(visibility=sent):
+                response = self._patch_as(OWNER, {'visibility': sent})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.content)['video']['visibility'], stored)
+                self.video.refresh_from_db()
+                self.assertEqual(self.video.visibility, stored)
+
+    def test_a_video_saved_with_an_invalid_visibility_can_still_be_fixed(self):
+        Video.objects.filter(id=self.video.id).update(visibility='bogus')
+        self.assertEqual(self._patch_as(OWNER, {'title': 'T'}).status_code, 200)
+        self.assertEqual(self._patch_as(OWNER, {'visibility': 'private'}).status_code, 200)
+        self.video.refresh_from_db()
+        self.assertEqual(self.video.title, 'T')
+        self.assertEqual(self.video.visibility, 'private')
+
+    def test_owner_tags_are_never_recorded_as_admin_tags(self):
+        response = self._patch_as(OWNER, {'tags': [
+            'rain', {'text': 'crash', 'source': 'admin'}, {'text': 'car', 'source': 'ai'},
+            {'text': 'road', 'source': ' ADMIN '}, {'text': 'night', 'source': 'user'}]})
+        self.assertEqual(response.status_code, 200)
+        self.video.refresh_from_db()
+        self.assertEqual(self.video.tags, [
+            {'text': 'rain', 'source': 'user'},
+            {'text': 'crash', 'source': 'user'},
+            {'text': 'car', 'source': 'ai'},
+            {'text': 'road', 'source': 'user'},
+            {'text': 'night', 'source': 'user'},
+        ])
 
 
 class CommentsMethodHandlingTests(TestCase):
