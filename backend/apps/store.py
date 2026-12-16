@@ -107,16 +107,17 @@ def current_clerk_user_id(request) -> str:
     if getattr(settings, 'REQUIRE_CLERK_JWT', False):
         return ''
 
-    return _header_value(request, 'X-Clerk-User-Id', 'Clerk-User-Id') or request.GET.get('clerk_user_id') or ''
+    return _header_value(request, 'X-Clerk-User-Id', 'Clerk-User-Id') or ''
 
 
 def get_identity(request, payload: dict[str, Any] | None = None) -> dict[str, str]:
     """Resolve the caller's identity.
 
     The Clerk user id is authorization input and comes from a verified bearer
-    token whenever one is present. The unverified X-Clerk-User-Id header is only
-    consulted while REQUIRE_CLERK_JWT is off, to allow the backend and frontend
-    to be deployed independently during the cutover.
+    token whenever one is present. The unverified X-Clerk-User-Id header is the
+    only fallback, and it is only consulted while REQUIRE_CLERK_JWT is off (local
+    development and QA). A clerk_user_id in the request body or the query string
+    is ignored: neither can name the caller.
 
     Everything else here (email, display name, username, avatar) is display data
     supplied by the client. It is deliberately NOT treated as trusted, and must
@@ -137,12 +138,7 @@ def get_identity(request, payload: dict[str, Any] | None = None) -> dict[str, st
         # No usable token and the header is not trusted: caller is anonymous.
         clerk_user_id = ''
     else:
-        clerk_user_id = (
-            payload.get('clerk_user_id')
-            or request.GET.get('clerk_user_id')
-            or _header_value(request, 'X-Clerk-User-Id', 'Clerk-User-Id')
-            or 'demo-user'
-        )
+        clerk_user_id = _header_value(request, 'X-Clerk-User-Id', 'Clerk-User-Id') or 'demo-user'
     email = (
         payload.get('email')
         or request.GET.get('email')
