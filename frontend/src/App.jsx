@@ -5,7 +5,6 @@ import IncidentReport from './IncidentReport'
 import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import {
-  REQUEUEABLE_ANALYSIS_STATUSES,
   STATUS_TONE,
   addTagToList,
   formatClipTime,
@@ -13,12 +12,12 @@ import {
   getDisplayName,
   getHandle,
   getTagColorClass,
-  isStaleProcessing,
   normalizeTagObjects,
   normalizeTagText,
   removeTagAtIndex,
   statusTone,
 } from './videoFormat'
+import { canOpenIncident, canRequestAnalysis, canReview } from './permissions'
 import {
   ACTION_ROW,
   ANALYSIS_ERROR,
@@ -1262,40 +1261,6 @@ function App() {
     }
   }
 
-  const canRequestAnalysis = (post) => {
-    if (!post || !user?.id) {
-      return false
-    }
-
-    if (post.status !== 'ready') {
-      return false
-    }
-
-    if (!(post.owner_clerk_user_id === user.id || isAdmin)) {
-      return false
-    }
-
-    return REQUEUEABLE_ANALYSIS_STATUSES.includes(post.analysis_status) || isStaleProcessing(post, now)
-  }
-
-  // Reviewing is offered to the owner and to admins, matching the backend.
-  // The incident report holds other people's details and the owner's location,
-  // so the button appears only where the backend would answer.
-  const canOpenIncident = (post) =>
-    Boolean(post && user?.id && (post.owner_clerk_user_id === user.id || isAdmin))
-
-  const canReview = (post) => {
-    if (!post || !user?.id) {
-      return false
-    }
-
-    if (post.approval_status !== 'pending_review') {
-      return false
-    }
-
-    return post.owner_clerk_user_id === user.id || isAdmin
-  }
-
   // Everything waiting on a moderator, in three groups.
   //
   // Fetched separately from the feed rather than derived from it: the feed is
@@ -1737,7 +1702,7 @@ function App() {
         <button type="button" className={GHOST_BTN} onClick={() => shareVideo(post)}>
           {shareStatusByPostId[post.id] === 'shared' ? 'Copied' : 'Share'}
         </button>
-        {canRequestAnalysis(post) ? (
+        {canRequestAnalysis(post, user?.id, isAdmin, now) ? (
           <button
             type="button"
             className={GHOST_BTN}
@@ -1747,7 +1712,7 @@ function App() {
             {analysisRequestLoadingByPostId[post.id] ? 'Queueing...' : 'Re-analyze'}
           </button>
         ) : null}
-        {canReview(post) ? (
+        {canReview(post, user?.id, isAdmin) ? (
           <>
             <button
               type="button"
@@ -2588,12 +2553,12 @@ const MODERATION_ACCENT = {
           <button type="button" className={SECONDARY_BTN} onClick={closeDetail}>
             Back to Feed
           </button>
-          {canOpenIncident(video) ? (
+          {canOpenIncident(video, user?.id, isAdmin) ? (
             <button type="button" className={GHOST_BTN} onClick={() => setActivePage('incident')}>
               Incident report
             </button>
           ) : null}
-          {canRequestAnalysis(video) ? (
+          {canRequestAnalysis(video, user?.id, isAdmin, now) ? (
             <button
               type="button"
               className={GHOST_BTN}
@@ -2603,7 +2568,7 @@ const MODERATION_ACCENT = {
               {analysisRequestLoadingByPostId[video.id] ? 'Queueing...' : 'Re-analyze'}
             </button>
           ) : null}
-          {canReview(video) ? (
+          {canReview(video, user?.id, isAdmin) ? (
             <>
               <button
                 type="button"
