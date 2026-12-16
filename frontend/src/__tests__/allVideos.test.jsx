@@ -1,4 +1,3 @@
-import React from 'react'
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 
@@ -89,7 +88,7 @@ const openAdmin = async () => {
 
 describe('All videos table', () => {
   beforeEach(() => {
-    global.fetch = vi.fn((url) => {
+    globalThis.fetch = vi.fn((url) => {
       const target = String(url)
       if (target.includes('/api/videos/admin/all/')) {
         return Promise.resolve({
@@ -196,7 +195,7 @@ describe('All videos table', () => {
   })
 
   it('says so when the list was truncated rather than showing a partial list silently', async () => {
-    global.fetch = vi.fn((url) => {
+    globalThis.fetch = vi.fn((url) => {
       const target = String(url)
       if (target.includes('/api/videos/admin/all/')) {
         return Promise.resolve({
@@ -219,7 +218,7 @@ describe('All videos table', () => {
   })
 
   it('surfaces a load failure instead of an empty table', async () => {
-    global.fetch = vi.fn((url) => {
+    globalThis.fetch = vi.fn((url) => {
       const target = String(url)
       if (target.includes('/api/videos/admin/all/')) {
         return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })

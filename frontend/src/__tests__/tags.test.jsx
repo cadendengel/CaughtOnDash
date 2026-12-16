@@ -1,4 +1,3 @@
-import React from 'react'
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 
@@ -15,7 +14,7 @@ import App from '../App'
 
 describe('Tag UI', () => {
   beforeEach(() => {
-    global.fetch = vi.fn((url) => {
+    globalThis.fetch = vi.fn((url) => {
       if (String(url).includes('/api/feed/')) {
         return Promise.resolve({ ok: true, json: async () => ({ items: [] }) })
       }
@@ -49,7 +48,7 @@ describe('Tag UI', () => {
 
   it('collapses tag list and shows +N more when many tags present', async () => {
     // Mock feed to return a post with many tags
-    global.fetch = vi.fn((url) => {
+    globalThis.fetch = vi.fn((url) => {
       if (String(url).includes('/api/feed/')) {
         return Promise.resolve({ ok: true, json: async () => ({ items: [
           { id: 'v1', title: 'Many tags', tags: ['one','two','three','four','five'], playback_url: '', owner_clerk_user_id: 'u1', created_at: new Date().toISOString() }
@@ -66,5 +65,29 @@ describe('Tag UI', () => {
     // Feed should show the post and collapsed tags
     const moreToggle = await screen.findByText(/\+2 more|\+\d+ more/i)
     expect(moreToggle).toBeTruthy()
+  })
+
+  it('opens and closes the tag editor on the admin page', async () => {
+    globalThis.fetch = vi.fn((url) => {
+      if (String(url).includes('/api/feed/')) {
+        return Promise.resolve({ ok: true, json: async () => ({ items: [
+          { id: 'v1', title: 'Two tags', tags: ['one','two'], playback_url: '', owner_clerk_user_id: 'u1', created_at: new Date().toISOString() }
+        ] }) })
+      }
+      if (String(url).includes('/api/auth/me/')) {
+        return Promise.resolve({ ok: true, json: async () => ({ is_admin: true }) })
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) })
+    })
+
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: /^admin$/i }))
+    expect(screen.queryByText('Edit tags')).toBeNull()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add tags' }))
+    expect(screen.getByText('Edit tags')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(screen.queryByText('Edit tags')).toBeNull()
   })
 })
