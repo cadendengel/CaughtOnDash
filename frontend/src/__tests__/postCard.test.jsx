@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 
 import { PostCard } from '../feed/PostCard'
+import { TAG_PILL } from '../ui'
 
 const NOW = new Date('2026-12-16T12:00:00Z').getTime()
 
@@ -40,8 +41,12 @@ describe('PostCard', () => {
     expect(screen.getByRole('button', { name: 'Comment · 0' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy()
     expect(container.querySelector('video')).toBe(null)
-    expect(screen.queryByText('red-light')).toBe(null)
-    expect(screen.queryByRole('button', { name: /more tags|show/i })).toBe(null)
+    // TagPills renders nothing (no pill spans, no toggle button) for a post without tags.
+    const pills = (root) => [...root.querySelectorAll('span, button')].filter((el) => el.className.includes(TAG_PILL))
+    expect(pills(container)).toHaveLength(0)
+    // The same query does find the pill on a post that has tags.
+    const tagged = render(<PostCard post={fullPost} now={NOW} {...handlers()} />)
+    expect(pills(tagged.container)).toHaveLength(1)
   })
 
   it('plays the video and reports the play', () => {
