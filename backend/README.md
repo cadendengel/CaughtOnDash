@@ -1,28 +1,62 @@
-# CaughtOnDash Backend Starter
+# CaughtOnDash Django backend
 
-This folder is a Django backend starter for the project.
+The API and live-status server for CaughtOnDash: Django served over ASGI by daphne, with Supabase
+PostgreSQL and Storage and Clerk sign-in.
 
-## What is here
+## Layout
 
-- `caughtondash/` - Django project settings, root URLs, ASGI, and WSGI.
-- `apps/accounts/` - Clerk bootstrap and profile endpoint stubs.
-- `apps/videos/` - Video upload and management endpoint stubs.
-- `apps/feed/` - Feed endpoint stub.
+- `caughtondash/` - project settings, the fail-closed environment helpers (`env.py`), root URLs,
+  the ASGI (and WSGI) entry points and the health check (`health.py`).
+- `apps/accounts/` - Clerk JWT verification (`jwt_auth.py`), user profiles and admin accounts.
+  Management commands: `create_admin` and `sync_profiles_from_clerk`.
+- `apps/videos/` - upload, the video data the feed shows, comments, likes, admin moderation, and the
+  desktop worker's job API and WebSocket consumers. Management command: `reset_stale_jobs`.
+- `apps/feed/` - `GET /api/feed/`.
+- `apps/incidents/` - encrypted incident details, evidence artifacts and the export package.
+  Management command: `export_moment_labels`.
+- `apps/store.py` - caller identity (`get_identity`, `current_clerk_user_id`) and request helpers.
+- `apps/storage.py` - Supabase Storage uploads and signed URLs.
+- `scripts/smoke.sh` - post-deploy check of the health endpoint and the WebSocket upgrade.
 
-## Suggested first implementation order
+## Local setup
 
-1. Add Clerk token verification in the accounts app.
-2. Create a local user/profile record for each Clerk identity.
-3. Add video upload and completion endpoints.
-4. Add feed pagination once videos exist.
+No `.env` file is needed. CI runs Python 3.13. From the repository root, in PowerShell:
 
-## Endpoint placeholders
+```powershell
+cd backend
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+$env:DEBUG = "True"   # DEBUG defaults to False
+python manage.py migrate
+python manage.py runserver
+```
 
-The files contain `TODO` comments for each endpoint so you can fill in the logic yourself.
+In bash, activate with `source .venv/bin/activate` (`source .venv/Scripts/activate` in Git Bash on
+Windows) and use `export DEBUG=True`.
 
-## Local setup later
+`runserver` serves ASGI through daphne, so WebSockets work locally. With `DATABASE_URL` unset the
+database is SQLite, in `backend/db.sqlite3`. Storing uploaded files needs the Supabase variables.
 
-1. Create a virtual environment.
-2. Install `requirements.txt`.
-3. Copy `.env.example` to `.env`.
-4. Run Django migrations after the first models are added.
+## Tests and checks
+
+Run these from `backend/`, with `DEBUG=True` still set:
+
+```powershell
+python manage.py test apps
+python manage.py check
+python manage.py makemigrations --check --dry-run
+```
+
+Tests always use an in-memory SQLite database.
+
+## Configuration
+
+An optional `backend/.env` file is read by python-dotenv. The variables are listed under
+"Environment Variables" in the [root README](../README.md#environment-variables). If `DATABASE_URL`
+is set there, `migrate` and `runserver` use that database instead of SQLite.
+
+## Production
+
+See these sections of the root README: [Serving](../README.md#serving),
+[Health check](../README.md#health-check) and [Deployment Notes](../README.md#deployment-notes).

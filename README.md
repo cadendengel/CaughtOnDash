@@ -31,7 +31,8 @@ Backend:
 - `DJANGO_ALLOWED_HOSTS` — comma separated. Defaults to loopback only, so a
   deployment that omits it answers 400 rather than serving any host.
 - `CORS_ALLOWED_ORIGINS`
-- `DATABASE_URL` for Supabase PostgreSQL Session Pooler
+- `DATABASE_URL` for the Supabase PostgreSQL pooler URL (the Transaction Pooler on port 6543, see
+  Deployment Notes)
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_KEY`
 - `SUPABASE_BUCKET`
@@ -49,7 +50,10 @@ Backend:
   session-token verification; without it no token can be verified.
 - `CLERK_SECRET_KEY` — used by `sync_profiles_from_clerk`.
 - `REQUIRE_CLERK_JWT` — when true, a verified token is the only accepted
-  identity and the `X-Clerk-User-Id` header is ignored.
+  identity and the `X-Clerk-User-Id` header is ignored. Defaults to `False`.
+  **Production must set `REQUIRE_CLERK_JWT=True`**: while it is off, the
+  unverified `X-Clerk-User-Id` header is accepted as the caller's identity.
+  Local development may leave it off.
 - `DB_CONN_MAX_AGE` — seconds to keep a database connection open, default `0`
   (close after each request). Leave it at 0 behind a connection pooler: the
   pooler is the pool, and under ASGI every thread that touches the ORM holds
@@ -77,7 +81,7 @@ Frontend:
 
 ```powershell
 cd backend
-python manage.py test apps.videos
+python manage.py test apps
 python manage.py check
 ```
 
@@ -184,6 +188,9 @@ defaults to production.
   settings to suit it; both are harmless on the session pooler, so the same
   settings work with either URL.
 - Keep `SUPABASE_SERVICE_KEY` server-side only.
+- Set `REQUIRE_CLERK_JWT=True` together with `CLERK_ISSUER`. It defaults to
+  `False`, which accepts the unverified `X-Clerk-User-Id` header; with it on and
+  no issuer, no token can be verified and every caller is treated as anonymous.
 - Set `CORS_ALLOWED_ORIGINS` to the deployed frontend origin.
 - Migrations run from the start command (see Serving), so a deploy applies them
   before daphne binds the port. Nothing manual is needed on a normal deploy.
