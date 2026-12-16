@@ -56,6 +56,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
+    # After CORS so its 503 still carries Access-Control-Allow-Origin.
+    'caughtondash.middleware.DatabaseUnavailableMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -140,6 +142,10 @@ if DATABASE_URL:
     # keyed off the port -- one behaviour regardless of which URL is configured.
     DATABASES['default'].setdefault('OPTIONS', {})
     DATABASES['default']['OPTIONS']['prepare_threshold'] = None
+    # A paused or unreachable database otherwise makes each connection attempt
+    # wait with no limit, holding one of the ASGI_THREADS per request. Postgres
+    # only: sqlite3 rejects unknown options.
+    DATABASES['default']['OPTIONS']['connect_timeout'] = get_int('DB_CONNECT_TIMEOUT', 5)
     DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = True
 else:
     DATABASES = {
