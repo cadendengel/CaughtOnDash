@@ -6,7 +6,8 @@ import IncidentReport from './IncidentReport'
 import { FeedPage } from './feed/FeedPage'
 import { PostCard } from './feed/PostCard'
 import { useAnalysisUpdates } from './useAnalysisUpdates'
-import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
+import PostVideoPage from './upload/PostVideoPage'
+import { useUploadForm } from './upload/useUploadForm'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import {
   addTagToList,
@@ -37,7 +38,6 @@ import {
   EYEBROW,
   FORM_ACTIONS,
   FORM_MESSAGE_ERROR,
-  FORM_MESSAGE_SUCCESS,
   GHOST_BTN,
   GHOST_BTN_ACTIVE,
   PAGE_CONTENT,
@@ -50,18 +50,12 @@ import {
   TAG_PILL,
   TAG_ROW,
   TITLE_LINK,
-  UPLOAD_FIELDS,
   VIDEO_META,
   VIDEO_PLACEHOLDER,
-  VISIBILITY_OPTIONS,
 } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
 const FEED_PAGE_SIZE = 24
-
-// The error for a video over the limit, naming the file's own size.
-const oversizedFileMessage = (file) =>
-  `${tooLargeMessage(MAX_UPLOAD_BYTES)} This one is ${(file.size / 1048576).toFixed(1)} MB.`
 
 function App() {
   const { isLoaded, isSignedIn, user } = useAppUser()
@@ -90,8 +84,6 @@ function App() {
   // right after sign-in until a manual reload (QA ISSUE-5).
   const [feedStatus, setFeedStatus] = useState('loading')
   const [tagsExpandedByPostId, setTagsExpandedByPostId] = useState({})
-  const [uploadTags, setUploadTags] = useState([])
-  const [uploadTagDraft, setUploadTagDraft] = useState('')
   const [adminTagEditsByPostId, setAdminTagEditsByPostId] = useState({})
   const [adminTagDraftsByPostId, setAdminTagDraftsByPostId] = useState({})
   const [adminTagSavingByPostId, setAdminTagSavingByPostId] = useState({})
@@ -109,13 +101,6 @@ function App() {
   const [commentLoadingByPostId, setCommentLoadingByPostId] = useState({})
   const [commentLikeLoadingByCommentId, setCommentLikeLoadingByCommentId] = useState({})
   const [replyLoadingByCommentId, setReplyLoadingByCommentId] = useState({})
-  const [uploadTitle, setUploadTitle] = useState('')
-  const [uploadDescription, setUploadDescription] = useState('')
-  const [uploadVisibility, setUploadVisibility] = useState('public')
-  const [uploadFile, setUploadFile] = useState(null)
-  const [uploadError, setUploadError] = useState('')
-  const [uploadSuccess, setUploadSuccess] = useState('')
-  const [uploading, setUploading] = useState(false)
   const viewedVideoIdsRef = useRef(new Set())
   // Feed outage retry: one pending timer at most, cleared on success, on any
   // new loadFeed call and on unmount. mountedRef is set inside the effect (not
@@ -238,73 +223,6 @@ function App() {
     avatar_url: user?.imageUrl || '',
   }
 
-  // Longest edge of the generated poster frame. Big enough for a feed card and
-  // a row in the worker's table, small enough not to slow the upload down.
-  const POSTER_MAX_EDGE = 640
-
-  /// Read duration and grab a poster frame in one decode.
-  //
-  // The browser is the only place a frame can be captured before analysis:
-  // approval happens first, so the analyzer cannot supply the thumbnail that
-  // the approval decision needs. Seeking a little way in avoids the black or
-  // blank frame most videos open on.
-  const readVideoPreview = (file) => {
-    return new Promise((resolve) => {
-      const videoElement = document.createElement('video')
-      const objectUrl = URL.createObjectURL(file)
-      let settled = false
-
-      const finish = (duration, posterBlob) => {
-        if (settled) return
-        settled = true
-        URL.revokeObjectURL(objectUrl)
-        resolve({ durationSeconds: duration, poster: posterBlob })
-      }
-
-      const capture = (duration) => {
-        try {
-          const width = videoElement.videoWidth
-          const height = videoElement.videoHeight
-          if (!width || !height) {
-            finish(duration, null)
-            return
-          }
-
-          const scale = Math.min(1, POSTER_MAX_EDGE / Math.max(width, height))
-          const canvas = document.createElement('canvas')
-          canvas.width = Math.round(width * scale)
-          canvas.height = Math.round(height * scale)
-          canvas.getContext('2d').drawImage(videoElement, 0, 0, canvas.width, canvas.height)
-
-          // A failed capture must not fail the upload; the poster is a nicety.
-          canvas.toBlob((blob) => finish(duration, blob), 'image/jpeg', 0.8)
-        } catch {
-          finish(duration, null)
-        }
-      }
-
-      videoElement.preload = 'auto'
-      videoElement.muted = true
-      videoElement.playsInline = true
-
-      videoElement.onloadedmetadata = () => {
-        const duration = Number.isFinite(videoElement.duration)
-          ? Math.max(0, Math.round(videoElement.duration))
-          : 0
-
-        // A second in, or the midpoint of a very short clip.
-        videoElement.currentTime = Math.min(1, Math.max(0, videoElement.duration / 2 || 0))
-        videoElement.onseeked = () => capture(duration)
-
-        // Some containers never fire onseeked; do not hang the upload on it.
-        window.setTimeout(() => finish(duration, null), 4000)
-      }
-
-      videoElement.onerror = () => finish(0, null)
-      videoElement.src = objectUrl
-    })
-  }
-
   const markVideoViewed = async (videoId) => {
     if (!videoId || viewedVideoIdsRef.current.has(videoId)) {
       return
@@ -403,6 +321,18 @@ function App() {
     }
     return []
   }
+
+  // Called here rather than in PostVideoPage so a draft survives switching pages.
+  const uploadForm = useUploadForm({
+    authFetch,
+    apiBase: API_BASE,
+    identityPayload,
+    userId: user?.id,
+    onUploaded: async () => {
+      await loadFeed()
+      setActivePage('feed')
+    },
+  })
 
   // Appends the next feed page. It never touches feedStatus or the outage retry
   // timer: a failure only shows an inline message, and a click retries with the
@@ -638,24 +568,6 @@ function App() {
       ...current,
       [postId]: !current[postId],
     }))
-  }
-
-  const updateUploadTagDraft = (value) => {
-    setUploadTagDraft(value)
-  }
-
-  const addUploadTag = () => {
-    const nextTag = normalizeTagText(uploadTagDraft)
-    if (!nextTag) {
-      return
-    }
-
-    setUploadTags((current) => addTagToList(current, nextTag, 'user'))
-    setUploadTagDraft('')
-  }
-
-  const removeUploadTag = (index) => {
-    setUploadTags((current) => removeTagAtIndex(current, index))
   }
 
   const updateAdminTagDraft = (videoId, value) => {
@@ -1962,98 +1874,6 @@ const MODERATION_ACCENT = {
     </section>
   )
 
-  const handleUploadSubmit = async (event) => {
-    event.preventDefault()
-    setUploadError('')
-    setUploadSuccess('')
-
-    if (!uploadFile) {
-      setUploadError('Choose a video file first.')
-      return
-    }
-
-    // Before the record is created, so a refused file leaves no empty video.
-    if (uploadFile.size > MAX_UPLOAD_BYTES) {
-      setUploadError(oversizedFileMessage(uploadFile))
-      return
-    }
-
-    if (!user?.id) {
-      setUploadError('Missing Clerk user id.')
-      return
-    }
-
-    setUploading(true)
-    try {
-      const { durationSeconds, poster } = await readVideoPreview(uploadFile)
-
-      const bootstrapResponse = await authFetch(`${API_BASE}/api/videos/upload-url/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...identityPayload,
-          title: uploadTitle || uploadFile.name,
-          description: uploadDescription,
-          visibility: uploadVisibility,
-          original_filename: uploadFile.name,
-          duration_seconds: durationSeconds,
-          tags: uploadTags,
-        }),
-      })
-
-      if (!bootstrapResponse.ok) {
-        throw new Error('Could not create upload record.')
-      }
-
-      const bootstrapData = await bootstrapResponse.json()
-      const video = bootstrapData.video
-
-      const formData = new FormData()
-      formData.append('video_id', video.id)
-      formData.append('file', uploadFile)
-      if (poster) {
-        // Sent with the video rather than as a second request: one round trip,
-        // and the thumbnail lands at the same moment the video becomes ready.
-        formData.append('thumbnail', poster, 'poster.jpg')
-      }
-
-      try {
-        const uploadResponse = await authFetch(`${API_BASE}/api/videos/upload/`, {
-          method: 'POST',
-          body: formData,
-        })
-
-        if (!uploadResponse.ok) {
-          const failure = await uploadResponse.json().catch(() => ({}))
-          // A proxy's 413 page is not JSON, so the status alone names the cause.
-          const fallback = uploadResponse.status === 413 ? tooLargeMessage(MAX_UPLOAD_BYTES) : 'Upload failed.'
-          throw new Error(failure.detail || fallback)
-        }
-      } catch (err) {
-        // The record has no file, so remove it. Best effort and not awaited:
-        // the upload error must show even if this request fails or hangs.
-        authFetch(`${API_BASE}/api/videos/${video.id}/manage/`, { method: 'DELETE' }).catch(() => {})
-        throw err
-      }
-
-      setUploadSuccess('Video uploaded successfully.')
-      setUploadTitle('')
-      setUploadDescription('')
-      setUploadVisibility('public')
-      setUploadFile(null)
-      setUploadTags([])
-      setUploadTagDraft('')
-      await loadFeed()
-      setActivePage('feed')
-    } catch (err) {
-      setUploadError(err.message || 'Upload failed.')
-    } finally {
-      setUploading(false)
-    }
-  }
-
   const renderDetailPage = () => {
     const video = currentVideo
     if (detailLoading) {
@@ -2200,121 +2020,6 @@ const MODERATION_ACCENT = {
     )
   }
 
-  const renderPostVideoPage = () => (
-    <section className={PAGE_CONTENT}>
-      <div className={PAGE_HEADING}>
-        <h2>Post Video</h2>
-        <p>Upload a dashcam clip and add details for the feed.</p>
-      </div>
-
-      <form className={`${CARD} grid gap-4 p-6 ${UPLOAD_FIELDS}`} onSubmit={handleUploadSubmit}>
-        <label>
-          <span>Title</span>
-          <input
-            type="text"
-            value={uploadTitle}
-            onChange={(event) => setUploadTitle(event.target.value)}
-            placeholder="Late-night freeway clip"
-          />
-        </label>
-
-        <label>
-          <span>Description</span>
-          <textarea
-            value={uploadDescription}
-            onChange={(event) => setUploadDescription(event.target.value)}
-            placeholder="Tell people what happened..."
-            rows="4"
-          />
-        </label>
-
-        {/* Every upload used to be public, with no way to say otherwise --
-            including footage showing another driver's plate and your own GPS
-            burned into every frame. */}
-        <fieldset className="grid gap-2">
-          <legend className="mb-1 font-semibold text-ink">Who can see it</legend>
-          {VISIBILITY_OPTIONS.map(([value, label, note]) => (
-            <label key={value} className="flex cursor-pointer items-start gap-3 rounded-control border border-ink/10 bg-white/70 px-4 py-3">
-              <input
-                type="radio"
-                name="visibility"
-                value={value}
-                checked={uploadVisibility === value}
-                onChange={() => setUploadVisibility(value)}
-                className="mt-1"
-              />
-              <span className="grid gap-0.5">
-                <span className="font-semibold text-ink">{label}</span>
-                <span className="text-[0.86rem] font-normal text-muted">{note}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-
-          <div className="mt-2 grid gap-2">
-            <span className={TAG_FIELD_LABEL}>Tags</span>
-            <div className={TAG_ROW}>
-              <input
-                type="text"
-                className={TAG_INPUT}
-                value={uploadTagDraft}
-                onChange={(event) => updateUploadTagDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    addUploadTag()
-                  }
-                }}
-                placeholder="Add a tag and press Enter"
-              />
-              <button type="button" className={SECONDARY_BTN} onClick={addUploadTag}>
-                Add
-              </button>
-            </div>
-
-            {uploadTags.length > 0 ? (
-              <div className={CHIP_LIST}>
-                {uploadTags.map((tag, index) => (
-                  <span key={`${tag.text}-${index}`} className={`${TAG_PILL} ${getTagColorClass(tag.source)}`}>
-                    {tag.text}
-                    <button type="button" className="cursor-pointer border-none bg-transparent p-0 text-base leading-none text-inherit" onClick={() => removeUploadTag(index)}>
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-        <label>
-          <span>Video file</span>
-          <input
-            type="file"
-            accept="video/*"
-            onChange={(event) => {
-              const file = event.target.files?.[0] || null
-              setUploadFile(file)
-              setUploadError(file && file.size > MAX_UPLOAD_BYTES ? oversizedFileMessage(file) : '')
-            }}
-          />
-          <span className="font-normal text-muted">Up to {Math.floor(MAX_UPLOAD_BYTES / 1048576)} MB.</span>
-        </label>
-
-        {uploadError ? <p className={FORM_MESSAGE_ERROR}>{uploadError}</p> : null}
-        {uploadSuccess ? <p className={FORM_MESSAGE_SUCCESS}>{uploadSuccess}</p> : null}
-
-        <div className={FORM_ACTIONS}>
-          <button type="submit" className={PRIMARY_BTN} disabled={uploading}>
-            {uploading ? 'Uploading...' : 'Upload'}
-          </button>
-          <button type="button" className={SECONDARY_BTN} onClick={() => setActivePage('feed')}>
-            Back to Feed
-          </button>
-        </div>
-      </form>
-    </section>
-  )
-
   return (
     <main className={`${SCREEN} app-canvas items-start`}>
       <header className="mb-[18px] flex w-[min(1040px,100%)] items-center justify-between rounded-panel max-[860px]:grid max-[860px]:justify-items-start max-[860px]:gap-4 border border-ink/10 bg-white/70 px-5 py-3.5 backdrop-blur-md">
@@ -2374,7 +2079,7 @@ const MODERATION_ACCENT = {
         : activePage === 'search'
           ? renderSearchPage()
         : activePage === 'post-video'
-          ? renderPostVideoPage()
+          ? <PostVideoPage form={uploadForm} onBack={() => setActivePage('feed')} />
           : activePage === 'admin'
             ? renderAdminPage()
             : activePage === 'incident' && currentVideo
