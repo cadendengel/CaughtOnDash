@@ -416,6 +416,11 @@ def upload_file_view(request):
     if upload_file is None:
         return JsonResponse({'detail': 'file field is required.'}, status=400)
 
+    # Checked before read(), so an oversized file is never loaded into memory
+    # or sent to storage. The video stays as it was ('pending').
+    if upload_file.size > settings.MAX_UPLOAD_BYTES:
+        return _upload_too_large_response()
+
     object_path = f"{video.id}/{upload_file.name}"
     content_type = upload_file.content_type if hasattr(upload_file, 'content_type') else None
 
