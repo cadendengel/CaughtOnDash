@@ -10,8 +10,11 @@ cannot.
 """
 
 import json
+import os
+from types import SimpleNamespace
 from unittest import mock
 
+from channels.db import database_sync_to_async
 from channels.layers import get_channel_layer
 from channels.testing import WebsocketCommunicator
 from django.test import TestCase, TransactionTestCase
@@ -85,6 +88,63 @@ class PublishAnalysisStateTests(TestCase):
         }
         self.assertEqual(set(payload), allowed)
         self.assertNotIn('owner_clerk_user_id', payload)
+
+
+class OnlyPublicVideosAreBroadcastTests(TestCase):
+    """Anyone can join the socket, so only public, undeleted videos go out."""
+
+    def setUp(self):
+        patcher = mock.patch('apps.videos.consumers.get_channel_layer')
+        get_layer = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.layer = mock.MagicMock()
+        get_layer.return_value = self.layer
+
+    def test_a_private_video_is_not_broadcast(self):
+        publish_analysis_state(_video(visibility='private'))
+        self.layer.group_send.assert_not_called()
+
+    def test_an_unlisted_video_is_not_broadcast(self):
+        publish_analysis_state(_video(visibility='unlisted'))
+        self.layer.group_send.assert_not_called()
+
+    def test_a_soft_deleted_video_is_not_broadcast(self):
+        publish_analysis_state(
+            _video(visibility='public', deleted_at=timezone.now()))
+        self.layer.group_send.assert_not_called()
+
+    def test_empty_null_or_absent_visibility_is_not_broadcast(self):
+        for video in (
+            SimpleNamespace(visibility='', deleted_at=None),
+            SimpleNamespace(visibility=None, deleted_at=None),
+            SimpleNamespace(deleted_at=None),
+        ):
+            with self.subTest(video=video):
+                publish_analysis_state(video)
+                self.layer.group_send.assert_not_called()
+
+    def test_a_public_video_is_still_broadcast(self):
+        video = _video(visibility='public')
+        publish_analysis_state(video)
+
+        self.layer.group_send.assert_called_once()
+        group, message = self.layer.group_send.call_args[0]
+        self.assertEqual(group, ANALYSIS_GROUP)
+        self.assertEqual(message['type'], 'analysis.update')
+        self.assertEqual(message['payload']['video_id'], str(video.id))
+
+    def test_claiming_and_completing_a_private_video_pushes_nothing(self):
+        from apps.videos.worker_services import claim_job, complete_job
+
+        video = _video(visibility='private')
+
+        claimed = claim_job(video.id, 'worker-1', 'Worker One')
+        completed = complete_job(
+            video.id, 'worker-1', 'a summary', ['car'], [], {})
+
+        self.assertTrue(claimed['success'])
+        self.assertTrue(completed['success'])
+        self.layer.group_send.assert_not_called()
 
 
 class PublishedStateIsFinalTests(TestCase):
@@ -171,3 +231,53 @@ class AnalysisSocketTests(TransactionTestCase):
         })
         # Nothing to assert beyond it not raising: a send to an empty group is
         # a no-op, which is what keeps a closed tab from breaking a job.
+
+
+class PrivateHeartbeatSocketTests(TransactionTestCase):
+    """A worker heartbeat, followed all the way to an anonymous browser."""
+
+    async def test_only_the_public_videos_heartbeat_reaches_a_browser(self):
+        def processing(visibility):
+            return _video(
+                visibility=visibility,
+                analysis_status='processing',
+                worker_id='worker-1',
+            )
+
+        private = await database_sync_to_async(processing)('private')
+        public = await database_sync_to_async(processing)('public')
+
+        token = mock.patch.dict(os.environ, {'WORKER_API_TOKEN': 'test-token'})
+        token.start()
+        self.addCleanup(token.stop)
+
+        browser = WebsocketCommunicator(application, '/ws/analysis/')
+        connected, _ = await browser.connect()
+        self.assertTrue(connected)
+
+        worker = WebsocketCommunicator(
+            application, '/ws/worker/',
+            headers=[(b'authorization', b'Bearer test-token')])
+        connected, _ = await worker.connect()
+        self.assertTrue(connected)
+
+        async def heartbeat(video):
+            await worker.send_to(text_data=json.dumps({
+                'type': 'heartbeat',
+                'worker_id': 'worker-1',
+                'status': 'processing',
+                'job_id': str(video.id),
+                'progress': 55,
+            }))
+            # The ack follows the publish, so anything pushed is now in flight.
+            await worker.receive_from(timeout=2)
+
+        await heartbeat(private)
+        self.assertTrue(await browser.receive_nothing(timeout=0.5))
+
+        await heartbeat(public)
+        pushed = json.loads(await browser.receive_from(timeout=2))
+        self.assertEqual(pushed['video_id'], str(public.id))
+
+        await worker.disconnect()
+        await browser.disconnect()
