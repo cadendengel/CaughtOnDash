@@ -170,7 +170,7 @@ class UploadEnqueuesAnalysisTests(TestCase):
 
         self.assertEqual(response.status_code, 500)
         video = Video.objects.get(id=video_id)
-        self.assertEqual(video.status, 'pending')
+        self.assertEqual(video.status, 'failed')
         self.assertIsNone(video.analysis_requested_at)
         self.assertIsNone(get_next_pending_job())
 
