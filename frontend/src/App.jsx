@@ -4,164 +4,61 @@ import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
-import { formatTimestamp } from './time'
+import {
+  addTagToList,
+  formatTimestamp,
+  getDisplayName,
+  getHandle,
+  getTagColorClass,
+  normalizeTagObjects,
+  normalizeTagText,
+  removeTagAtIndex,
+} from './videoFormat'
+import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from './components/VideoInfo'
+import { canOpenIncident, canRequestAnalysis, canReview } from './permissions'
 import {
   ACTION_ROW,
+  ANALYSIS_ERROR,
+  AUTHOR_HANDLE,
+  AUTHOR_NAME,
   CARD,
+  CARD_COPY,
+  CHIP_LIST,
+  COMMENTS_EMPTY,
+  COMMENTS_PANEL,
+  COMMENT_FORM,
+  COMMENT_INPUT,
+  COMMENT_STYLES,
+  DANGER_BTN,
   EYEBROW,
   FORM_ACTIONS,
   FORM_MESSAGE_ERROR,
   FORM_MESSAGE_SUCCESS,
   GHOST_BTN,
+  GHOST_BTN_ACTIVE,
   PAGE_CONTENT,
   PAGE_HEADING,
   PRIMARY_BTN,
+  SCREEN,
   SECONDARY_BTN,
+  TAG_FIELD_LABEL,
+  TAG_INPUT,
+  TAG_PILL,
+  TAG_ROW,
+  TITLE_LINK,
+  UPLOAD_FIELDS,
+  VIDEO,
+  VIDEO_META,
+  VIDEO_PLACEHOLDER,
+  VISIBILITY_OPTIONS,
 } from './ui'
-
-// Re-analysis is only offered on your own videos, and only from a state the
-// backend will accept, so the button mirrors its rules rather than inviting a
-// request that will 409.
-const REQUEUEABLE_ANALYSIS_STATUSES = ['complete', 'failed', 'cancelled']
-
-// Keep in step with STALE_PROCESSING_MINUTES in worker_services.py. A job whose
-// worker has gone quiet for longer than this is wedged, not running, and its
-// owner needs a way to re-queue it.
-const STALE_PROCESSING_MS = 5 * 60 * 1000
 
 // Videos per feed page; Load more fetches the next page of the same size.
 const FEED_PAGE_SIZE = 24
 
-const isStaleProcessing = (post, now) => {
-  if (post?.analysis_status !== 'processing') {
-    return false
-  }
-
-  if (!post.worker_last_seen_at) {
-    return true
-  }
-
-  const lastSeen = new Date(post.worker_last_seen_at).getTime()
-  if (Number.isNaN(lastSeen)) {
-    return true
-  }
-
-  return now - lastSeen > STALE_PROCESSING_MS
-}
-
-// The author line, shared by the feed card, the admin card and the detail
-// page. Same reasoning: three consumers, one definition.
-const AUTHOR_NAME = 'font-bold text-ink'
-const AUTHOR_HANDLE = 'text-[0.8rem] font-medium tracking-[0.015em] text-muted'
-
-// Tag pills. The base is shared; the variant carries the source, which is the
-// only thing that differs and the thing a reader actually needs to tell apart.
-const TAG_PILL = 'inline-flex items-center gap-2 rounded-full border px-2.5 py-1 ' +
-  'text-[0.76rem] font-bold tracking-[0.01em]'
-const TAG_VARIANT = {
-  user: 'border-blue-700/20 bg-blue-500/10 text-brand',
-  admin: 'border-red-700/20 bg-red-600/10 text-bad',
-  ai: 'border-green-800/20 bg-green-500/10 text-good',
-  toggle: 'cursor-pointer border-ink/10 bg-ink/5 text-ink',
-}
-
-// The player. aspect-video plus a max height keeps a portrait clip from
-// filling the screen, and object-contain stops it being cropped to fit.
-const VIDEO = 'mt-4 aspect-video max-h-[72vh] w-full rounded-card bg-black ' +
-  'object-contain shadow-[0_14px_34px_rgba(15,23,42,0.12)]'
-const VIDEO_PLACEHOLDER = 'mt-4 grid min-h-[240px] place-items-center rounded-card ' +
-  'border border-ink/10 bg-ink/[0.04] text-sm font-medium text-muted'
-
-// The lifted shadow previously applied only inside the feed and detail action
-// rows, so an active Like in a comment thread looked flatter than the same
-// control elsewhere. Unified deliberately rather than reproducing the
-// inconsistency.
-const GHOST_BTN_ACTIVE = 'border-transparent bg-gradient-to-br from-ink to-brand text-white ' +
-  'shadow-[0_8px_20px_rgba(29,78,216,0.24)]'
-
-const DANGER_BTN = 'cursor-pointer rounded-full border border-red-700/20 bg-red-600/10 px-4 py-2 ' +
-  'font-bold text-bad transition-[background,transform,border-color] duration-200 ' +
-  'hover:-translate-y-px hover:bg-red-600/15 ' +
-  'disabled:translate-y-0 disabled:cursor-wait disabled:opacity-60'
-
-// Comments render in two places and are deliberately styled differently: the
-// detail thread is compact with the handle beside the name, while the admin
-// list stacks them and sits heavier. That difference used to be emergent --
-// a `.video-detail-page .comment-*` ancestor override -- so the admin styling
-// was whatever happened to be left. It is now an explicit variant.
-const COMMENT_STYLES = {
-  detail: {
-    card: 'mb-2 rounded-panel border border-ink/5 border-t-ink/10 bg-ink/[0.03] px-4 py-3',
-    head: 'flex items-center justify-between gap-2',
-    authorBlock: 'flex items-baseline gap-2',
-    name: 'text-[0.94rem] font-semibold text-ink',
-    handle: 'text-[0.9rem] text-muted',
-  },
-  admin: {
-    card: 'rounded-panel border border-ink/5 bg-ink/[0.03] p-4',
-    head: 'flex items-start justify-between gap-2',
-    authorBlock: 'grid gap-0.5',
-    name: 'text-[0.94rem] font-bold text-ink',
-    handle: 'text-[0.82rem] text-muted',
-  },
-}
-
-// The upload form styles its fields by element rather than by class, so the
-// faithful translation is scoped variants on the form. Classing every input
-// individually would say the same thing five times.
-const UPLOAD_FIELDS =
-  '[&_label]:grid [&_label]:gap-2 [&_label]:font-semibold [&_label]:text-ink ' +
-  '[&_span]:text-[0.94rem] ' +
-  "[&_input[type='text']]:w-full [&_input[type='text']]:rounded-control [&_input[type='text']]:border " +
-  "[&_input[type='text']]:border-ink/15 [&_input[type='text']]:bg-white/90 " +
-  "[&_input[type='text']]:px-4 [&_input[type='text']]:py-3 [&_input[type='text']]:font-normal " +
-  "[&_input[type='file']]:w-full [&_input[type='file']]:rounded-control [&_input[type='file']]:border " +
-  "[&_input[type='file']]:border-ink/15 [&_input[type='file']]:bg-white/90 " +
-  "[&_input[type='file']]:px-4 [&_input[type='file']]:py-3 [&_input[type='file']]:font-normal " +
-  '[&_textarea]:w-full [&_textarea]:resize-y [&_textarea]:rounded-control [&_textarea]:border ' +
-  '[&_textarea]:border-ink/15 [&_textarea]:bg-white/90 [&_textarea]:px-4 [&_textarea]:py-3 ' +
-  '[&_textarea]:font-normal'
-
 // The error for a video over the limit, naming the file's own size.
 const oversizedFileMessage = (file) =>
   `${tooLargeMessage(MAX_UPLOAD_BYTES)} This one is ${(file.size / 1048576).toFixed(1)} MB.`
-
-// The three visibilities the backend accepts, in the order a poster weighs them.
-const VISIBILITY_OPTIONS = [
-  ['public', 'Public', 'In the feed and search for everyone.'],
-  ['unlisted', 'Unlisted', 'Anyone with the link can watch; not in the feed or search.'],
-  ['private', 'Private', 'Only you and admins. Best for an incident you may report -- plates and your location stay off the site.'],
-]
-
-// Tag editing, shared by the admin editor on a feed card and the tag section
-// of the upload form.
-const CHIP_LIST = 'mt-2 flex flex-wrap gap-2'
-const TAG_FIELD_LABEL = 'text-[0.82rem] font-bold uppercase tracking-[0.16em] text-muted'
-const TAG_ROW = 'flex flex-wrap items-center gap-2'
-const TAG_INPUT = 'min-w-0 flex-[1_1_240px] rounded-control border border-ink/15 bg-white/90 ' +
-  'px-3 py-2 font-normal text-ink'
-
-const SCREEN = 'grid min-h-svh place-items-center p-8 max-[640px]:p-5'
-
-// Empty-state and upload cards style their own heading and copy.
-const CARD_COPY = '[&>h3]:mt-2 [&>h3]:font-heading [&>h3]:text-2xl [&>h3]:text-ink ' +
-  '[&>p]:mt-2 [&>p]:max-w-[60ch] [&>p]:text-body'
-
-const VIDEO_META = 'mt-3 flex flex-wrap gap-2 max-[640px]:gap-2 ' +
-  '[&>span]:rounded-full [&>span]:bg-ink/[0.06] [&>span]:px-2.5 [&>span]:py-1 ' +
-  '[&>span]:text-[0.86rem] [&>span]:text-ink'
-
-const COMMENT_INPUT = 'w-full resize-y rounded-control border border-ink/15 bg-white/90 ' +
-  'px-4 py-3 font-normal text-ink'
-
-const COMMENTS_PANEL = 'grid gap-3 border-t border-ink/[0.08] bg-ink/[0.02]'
-const COMMENTS_EMPTY = 'text-[0.82rem] text-muted'
-const COMMENT_FORM = 'grid gap-2'
-const ANALYSIS_ERROR = 'mt-2 text-[0.85rem] text-bad'
-
-// A card's title opens its video. Before, the only way in was the Comment
-// button, which nobody would guess.
-const TITLE_LINK = 'cursor-pointer text-left hover:text-brand hover:underline focus-visible:underline'
 
 function App() {
   const { isLoaded, isSignedIn, user } = useAppUser()
@@ -372,84 +269,6 @@ function App() {
     }
   }, [API_BASE])
 
-  const normalizeTagText = (value) => {
-    return String(value || '').trim()
-  }
-
-  const normalizeTagSource = (value, fallback = 'user') => {
-    const source = String(value || fallback).trim().toLowerCase()
-    return ['user', 'admin', 'ai'].includes(source) ? source : fallback
-  }
-
-  const getDisplayName = (item) => {
-    return item?.display_name || item?.username || 'Dash User'
-  }
-
-  const getHandle = (item) => {
-    return item?.username || 'dash_user'
-  }
-
-  const normalizeTagObjects = (tags, fallbackSource = 'user') => {
-    const seen = new Set()
-    const normalized = []
-
-    if (!Array.isArray(tags)) {
-      return normalized
-    }
-
-    tags.forEach((tag) => {
-      const rawTag = typeof tag === 'string' ? { text: tag, source: fallbackSource } : (tag || {})
-      const text = normalizeTagText(rawTag.text || rawTag.name || rawTag.label)
-      if (!text) {
-        return
-      }
-
-      const source = normalizeTagSource(rawTag.source, fallbackSource)
-      const dedupeKey = text.toLowerCase()
-      if (seen.has(dedupeKey)) {
-        return
-      }
-
-      seen.add(dedupeKey)
-      normalized.push({ text, source })
-    })
-
-    return normalized
-  }
-
-  const addTagToList = (tags, value, source = 'user') => {
-    return normalizeTagObjects([...(tags || []), { text: value, source }], source)
-  }
-
-  const removeTagAtIndex = (tags, index) => {
-    return (tags || []).filter((_, tagIndex) => tagIndex !== index)
-  }
-
-  const getTagColorClass = (source) => {
-    if (source === 'admin') {
-      return TAG_VARIANT.admin
-    }
-
-    if (source === 'ai') {
-      return TAG_VARIANT.ai
-    }
-
-    return TAG_VARIANT.user
-  }
-
-  // Status colours as classes rather than inline hex, so they sit in the same
-  // system as the rest of the palette. The dot and the progress fill share an
-  // entry, which is what keeps them from disagreeing.
-  const STATUS_TONE = {
-    complete: 'bg-emerald-500',
-    processing: 'bg-amber-500',
-    failed: 'bg-red-500',
-    cancelled: 'bg-slate-500',
-    pending: 'bg-slate-400',
-  }
-
-  const statusTone = (status) => STATUS_TONE[status] || STATUS_TONE.pending
-
   // Jump the detail player to a detected moment.
   //
   // The player is found by query rather than held in a ref. The page is built
@@ -491,162 +310,6 @@ function App() {
       player.load()
     }
   }, [])
-
-  // m:ss, matching how the player itself shows time. A viewer comparing a
-  // marker against the scrubber should not have to convert anything.
-  const formatClipTime = (seconds) => {
-    const total = Math.max(0, Math.floor(Number(seconds) || 0))
-    const minutes = Math.floor(total / 60)
-    return `${minutes}:${String(total % 60).padStart(2, '0')}`
-  }
-
-  // Whether the footage looks like it came from a dashcam.
-  //
-  // Rendered with its reasoning rather than as a bare yes/no, because it is a
-  // heuristic -- two cheap signals, road objects and orientation -- and a
-  // viewer should be able to see what it was based on and disagree.
-  //
-  // A missing verdict is not a negative one. Videos that were never analyzed,
-  // or analyzed before the classifier existed, say nothing here rather than
-  // claiming they are not dashcam footage.
-  const renderDashcamBadge = (post) => {
-    const verdict = post.dashcam_classification
-    if (!verdict || typeof verdict.looks_like_dashcam !== 'boolean') {
-      return null
-    }
-
-    const isDashcam = verdict.looks_like_dashcam
-    return (
-      <div
-        className={[
-          'mt-2 inline-flex flex-wrap items-baseline gap-2 rounded-full border px-2.5 py-1 text-[0.82rem]',
-          isDashcam
-            ? 'border-[#cfe6d6] bg-[#eef7f0] text-[#1e5b34]'
-            : 'border-[#eedfb4] bg-[#fdf6e7] text-[#7a5a12]',
-        ].join(' ')}
-        title={verdict.reason ? `Because: ${verdict.reason}` : undefined}
-      >
-        <span className="font-semibold">
-          {isDashcam ? 'Looks like dashcam footage' : 'May not be dashcam footage'}
-        </span>
-        {verdict.reason ? (
-          <span className="opacity-85">{verdict.reason}</span>
-        ) : null}
-      </div>
-    )
-  }
-
-  // What the analysis actually concluded. Until now this was stored, served,
-  // and never shown -- the whole pipeline was invisible to the person the
-  // video belongs to.
-  const renderAiSummary = (post) => {
-    if (!post.ai_summary) {
-      return null
-    }
-
-    return (
-      <p className="mt-2 rounded-r-control border-l-[3px] border-[#d0d7de] bg-[#f6f8fa] px-3 py-2 text-[0.9rem] leading-[1.45] text-body" title="Generated by automatic analysis">
-        {post.ai_summary}
-      </p>
-    )
-  }
-
-  // Detected objects and when they were on screen. Clicking one seeks there.
-  //
-  // These are observations, not incidents: the analyzer reports what it saw
-  // and when, and claims nothing about whether anything happened. The wording
-  // stays deliberately flat for that reason.
-  const renderDetectionTimeline = (video, onSeek) => {
-    const events = Array.isArray(video.ai_events) ? video.ai_events : []
-    if (events.length === 0) {
-      return null
-    }
-
-    return (
-      <div className="mt-4">
-        <h3 className="mb-2 text-[0.95rem] font-semibold text-ink">What the analysis saw</h3>
-        <ul className="m-0 flex list-none flex-col gap-2 p-0">
-          {events.map((event) => {
-            const start = Number(event.timestamp_seconds) || 0
-            const end = Number(event.last_seen_seconds)
-            // A single sighting has no span worth showing; a range implies the
-            // object was tracked between the two, which sampling cannot claim.
-            const spans = Number.isFinite(end) && end > start
-            return (
-              <li key={`${event.label}-${start}`} className="flex items-baseline gap-2 text-[0.9rem]">
-                <button
-                  type="button"
-                  className="min-w-[52px] shrink-0 cursor-pointer rounded-control border border-[#d0d7de] bg-white px-2 py-1 text-[0.85rem] tabular-nums text-brand hover:border-[#a5b4fc] hover:bg-[#eef2ff]"
-                  onClick={() => onSeek(start)}
-                  title={`Jump to ${formatClipTime(start)}`}
-                >
-                  {formatClipTime(start)}
-                </button>
-                <span className="font-medium text-ink">{event.label}</span>
-                {spans ? (
-                  <span className="text-[0.85rem] text-muted">
-                    seen until {formatClipTime(end)}
-                  </span>
-                ) : (
-                  <span className="text-[0.85rem] text-muted">single frame</span>
-                )}
-              </li>
-            )
-          })}
-        </ul>
-      </div>
-    )
-  }
-
-  // One row shape, three callers. This was three near-identical copies built
-  // from inline styles, which is how #666 and #999 -- two greys that exist
-  // nowhere else -- survived the palette cleanup.
-  const renderStatusRow = (tone, label, note = null, progress = null) => (
-    <div className="mt-2">
-      <div className="flex items-center gap-2">
-        <span className={`inline-block size-2 rounded-full ${tone}`} />
-        <span className="text-[0.9rem] text-muted">{label}</span>
-        {note ? <span className="text-[0.85rem] text-muted">({note})</span> : null}
-      </div>
-      {progress !== null ? (
-        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-200">
-          {/* Width is data, so it stays inline; the colour is not. */}
-          <div
-            className={`h-full transition-[width] duration-300 ${tone}`}
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-      ) : null}
-    </div>
-  )
-
-  const renderAnalysisStatus = (post) => {
-    // The backend derives one state from its three status fields; this used to
-    // re-derive it here, reading approval_status directly to avoid showing
-    // "Cancelled" for a video that had never run. The stored value is truthful
-    // now and the state is served alongside it, so the two cases that are not
-    // about a run in progress just render their label.
-    if (post.state === 'not_started' || post.state === 'skipped') {
-      const tone = post.state === 'skipped' ? STATUS_TONE.cancelled : STATUS_TONE.pending
-      return renderStatusRow(tone, post.state_label)
-    }
-
-    if (!post.analysis_status) {
-      return null
-    }
-
-    const status = post.analysis_status
-    const stage = post.analysis_stage || 'queued'
-    const progress = post.analysis_progress || 0
-    const isProcessing = status === 'processing'
-
-    return renderStatusRow(
-      statusTone(status),
-      isProcessing ? `Processing: ${progress}%` : status.charAt(0).toUpperCase() + status.slice(1),
-      isProcessing && stage ? stage : null,
-      isProcessing ? progress : null,
-    )
-  }
 
   const clerkEmail = user?.primaryEmailAddress?.emailAddress || user?.emailAddresses?.[0]?.emailAddress || ''
   const clerkFullName = [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() || user?.fullName || ''
@@ -1188,44 +851,6 @@ function App() {
     }
   }
 
-  const renderTagPills = (videoId, tags, options = {}) => {
-    const tagList = normalizeTagObjects(tags || [])
-    const editable = Boolean(options.editable)
-    if (tagList.length === 0 && !editable) {
-      return null
-    }
-
-    const isExpanded = Boolean(tagsExpandedByPostId[videoId])
-    const visibleTags = isExpanded || tagList.length <= 3 ? tagList : tagList.slice(0, 3)
-    const hiddenCount = tagList.length - visibleTags.length
-    const showToggle = editable || tagList.length > 3
-
-    return (
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        {visibleTags.length > 0 ? (
-          visibleTags.map((tag, index) => (
-            <span key={`${tag.text}-${index}`} className={`${TAG_PILL} ${getTagColorClass(tag.source)}`}>
-              {tag.text}
-            </span>
-          ))
-        ) : editable ? (
-          <span className={`${TAG_PILL} ${TAG_VARIANT.toggle}`}>No tags yet</span>
-        ) : null}
-
-        {showToggle ? (
-          <button
-            type="button"
-            className={`${TAG_PILL} ${TAG_VARIANT.toggle}`}
-            onClick={() => toggleTagExpansion(videoId)}
-            aria-expanded={isExpanded}
-          >
-            {isExpanded ? 'Hide tags' : hiddenCount > 0 ? `+${hiddenCount} more` : editable ? 'Add tags' : 'Manage tags'}
-          </button>
-        ) : null}
-      </div>
-    )
-  }
-
   const renderTagEditor = (videoId, tags) => {
     const currentTags = normalizeTagObjects(adminTagEditsByPostId[videoId] || tags || [])
     const draftValue = adminTagDraftsByPostId[videoId] || ''
@@ -1445,40 +1070,6 @@ function App() {
     } finally {
       setLikeLoadingByPostId((current) => ({ ...current, [videoId]: false }))
     }
-  }
-
-  const canRequestAnalysis = (post) => {
-    if (!post || !user?.id) {
-      return false
-    }
-
-    if (post.status !== 'ready') {
-      return false
-    }
-
-    if (!(post.owner_clerk_user_id === user.id || isAdmin)) {
-      return false
-    }
-
-    return REQUEUEABLE_ANALYSIS_STATUSES.includes(post.analysis_status) || isStaleProcessing(post, now)
-  }
-
-  // Reviewing is offered to the owner and to admins, matching the backend.
-  // The incident report holds other people's details and the owner's location,
-  // so the button appears only where the backend would answer.
-  const canOpenIncident = (post) =>
-    Boolean(post && user?.id && (post.owner_clerk_user_id === user.id || isAdmin))
-
-  const canReview = (post) => {
-    if (!post || !user?.id) {
-      return false
-    }
-
-    if (post.approval_status !== 'pending_review') {
-      return false
-    }
-
-    return post.owner_clerk_user_id === user.id || isAdmin
   }
 
   // Everything waiting on a moderator, in three groups.
@@ -1875,8 +1466,8 @@ function App() {
 
       <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
 
-      {renderTagPills(post.id, post.tags || [])}
-      {renderAnalysisStatus(post)}
+      <TagPills tags={post.tags || []} expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
+      <AnalysisStatus post={post} />
 
       {post.playback_url ? (
         <video
@@ -1899,8 +1490,8 @@ function App() {
       {/* Below the video, not above it. These describe the clip, so putting
           four blocks between the title and the thing they describe pushed the
           actual content off the first screen. */}
-      {renderDashcamBadge(post)}
-      {renderAiSummary(post)}
+      <DashcamBadge post={post} />
+      <AiSummary post={post} />
 
       <div className={ACTION_ROW}>
         <button
@@ -1922,7 +1513,7 @@ function App() {
         <button type="button" className={GHOST_BTN} onClick={() => shareVideo(post)}>
           {shareStatusByPostId[post.id] === 'shared' ? 'Copied' : 'Share'}
         </button>
-        {canRequestAnalysis(post) ? (
+        {canRequestAnalysis(post, user?.id, isAdmin, now) ? (
           <button
             type="button"
             className={GHOST_BTN}
@@ -1932,7 +1523,7 @@ function App() {
             {analysisRequestLoadingByPostId[post.id] ? 'Queueing...' : 'Re-analyze'}
           </button>
         ) : null}
-        {canReview(post) ? (
+        {canReview(post, user?.id, isAdmin) ? (
           <>
             <button
               type="button"
@@ -2419,11 +2010,11 @@ const MODERATION_ACCENT = {
 
               <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
 
-              {renderTagPills(post.id, adminTagEditsByPostId[post.id] || post.tags || [], { editable: true })}
+              <TagPills tags={adminTagEditsByPostId[post.id] || post.tags || []} editable expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
 
               {tagsExpandedByPostId[post.id] ? renderTagEditor(post.id, post.tags || []) : null}
 
-              {renderAnalysisStatus(post)}
+              <AnalysisStatus post={post} />
 
               <div className={VIDEO_META}>
                 <span>{post.duration_seconds ? `${post.duration_seconds}s` : 'Duration unavailable'}</span>
@@ -2742,9 +2333,9 @@ const MODERATION_ACCENT = {
           <h2>{video.title}</h2>
         </div>
 
-        {renderTagPills(video.id, video.tags || [])}
+        <TagPills tags={video.tags || []} expanded={tagsExpandedByPostId[video.id]} onToggle={() => toggleTagExpansion(video.id)} />
 
-        {renderAnalysisStatus(video)}
+        <AnalysisStatus post={video} />
 
         {video.playback_url ? (
           <video className="detail-video w-full max-h-[560px] rounded-card bg-black shadow-card max-[640px]:max-h-[360px]" controls preload="metadata">
@@ -2755,9 +2346,9 @@ const MODERATION_ACCENT = {
           <div className={VIDEO_PLACEHOLDER}>Video not available yet.</div>
         )}
 
-        {renderDashcamBadge(video)}
-        {renderAiSummary(video)}
-        {renderDetectionTimeline(video, seekDetailVideo)}
+        <DashcamBadge post={video} />
+        <AiSummary post={video} />
+        <DetectionTimeline video={video} onSeek={seekDetailVideo} />
 
         <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>
 
@@ -2773,12 +2364,12 @@ const MODERATION_ACCENT = {
           <button type="button" className={SECONDARY_BTN} onClick={closeDetail}>
             Back to Feed
           </button>
-          {canOpenIncident(video) ? (
+          {canOpenIncident(video, user?.id, isAdmin) ? (
             <button type="button" className={GHOST_BTN} onClick={() => setActivePage('incident')}>
               Incident report
             </button>
           ) : null}
-          {canRequestAnalysis(video) ? (
+          {canRequestAnalysis(video, user?.id, isAdmin, now) ? (
             <button
               type="button"
               className={GHOST_BTN}
@@ -2788,7 +2379,7 @@ const MODERATION_ACCENT = {
               {analysisRequestLoadingByPostId[video.id] ? 'Queueing...' : 'Re-analyze'}
             </button>
           ) : null}
-          {canReview(video) ? (
+          {canReview(video, user?.id, isAdmin) ? (
             <>
               <button
                 type="button"
