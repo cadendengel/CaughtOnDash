@@ -420,45 +420,6 @@ def upload_file_view(request):
 
     return JsonResponse(response_envelope('video-uploaded', {'video': video.to_dict()}), status=200)
     
-def complete_upload_view(request):
-    # POST /api/videos/complete/ - mark an upload complete and enqueue processing.
-    if request.method != 'POST':
-        return _method_not_allowed('POST')
-
-    payload = parse_json_request(request)
-    video_id_raw = payload.get('video_id')
-    if not video_id_raw:
-        return JsonResponse({'detail': 'video_id is required.'}, status=400)
-
-    try:
-        video_id = UUID(str(video_id_raw))
-    except ValueError:
-        return JsonResponse({'detail': 'video_id must be a valid UUID.'}, status=400)
-
-    # Lookup video
-    try:
-        video_uuid = UUID(str(video_id_raw))
-    except ValueError:
-        return JsonResponse({'detail': 'video_id must be a valid UUID.'}, status=400)
-
-    try:
-        video = Video.objects.get(id=video_uuid)
-    except Video.DoesNotExist:
-        return JsonResponse({'detail': 'Video not found.'}, status=404)
-
-    video.status = 'processing'
-    video.save(update_fields=['status', 'updated_at'])
-    return JsonResponse(
-        response_envelope(
-            'video-complete',
-            {
-                'video': video.to_dict(),
-                'message': 'Upload marked complete. Processing would be queued here.',
-            },
-        ),
-        status=200,
-    )
-
 
 def video_detail_view(request, video_id):
     # GET /api/videos/<video_id>/ - return the full video object and metadata.
