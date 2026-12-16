@@ -16,6 +16,7 @@ from django.test import TestCase, override_settings
 
 from apps.accounts import jwt_auth
 from apps.accounts.jwt_auth import ClerkTokenError, verify_token
+from apps.accounts.models import AdminUser
 from apps.videos.models import Video
 
 ISSUER = 'https://example-app.clerk.accounts.dev'
@@ -223,3 +224,49 @@ class IdentityResolutionTests(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()['comment']['user_clerk_user_id'], 'user_real')
+
+    # FAC-162: with the flag off, only the X-Clerk-User-Id header may name the
+    # caller. A clerk_user_id in the body or the query string is ignored.
+    def _comment_as_victim(self, **headers):
+        video = Video.objects.create(
+            owner_clerk_user_id='user_owner', title='Clip', status='ready', visibility='public')
+        return self.client.post(
+            f'/api/videos/{video.id}/comments/',
+            data=json.dumps({'text': 'hi', 'clerk_user_id': 'user_victim'}),
+            content_type='application/json',
+            **headers,
+        )
+
+    @override_settings(REQUIRE_CLERK_JWT=False)
+    def test_body_clerk_user_id_is_ignored_in_favour_of_the_header(self):
+        response = self._comment_as_victim(HTTP_X_CLERK_USER_ID='user_real')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['comment']['user_clerk_user_id'], 'user_real')
+
+    @override_settings(REQUIRE_CLERK_JWT=False)
+    def test_body_clerk_user_id_is_ignored_without_a_header(self):
+        response = self._comment_as_victim()
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['comment']['user_clerk_user_id'], 'demo-user')
+
+    @override_settings(REQUIRE_CLERK_JWT=False)
+    def test_query_clerk_user_id_does_not_open_a_private_video(self):
+        response = self.client.get(
+            f'/api/videos/{self.private_video.id}/?clerk_user_id=user_owner')
+        self.assertEqual(response.status_code, 404)
+
+    @override_settings(REQUIRE_CLERK_JWT=False)
+    def test_query_clerk_user_id_does_not_claim_admin_on_me(self):
+        AdminUser.objects.create(clerk_user_id='user_admin')
+        response = self.client.get('/api/auth/me/?clerk_user_id=user_admin')
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()['is_admin'])
+        # The header still works while the flag is off.
+        response = self.client.get('/api/auth/me/', HTTP_X_CLERK_USER_ID='user_admin')
+        self.assertTrue(response.json()['is_admin'])
+
+    @override_settings(REQUIRE_CLERK_JWT=False)
+    def test_query_clerk_user_id_does_not_pass_an_admin_gate(self):
+        AdminUser.objects.create(clerk_user_id='user_admin')
+        response = self.client.get('/api/videos/admin/moderation/?clerk_user_id=user_admin')
+        self.assertEqual(response.status_code, 403)
