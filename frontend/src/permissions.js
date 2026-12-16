@@ -1,0 +1,38 @@
+// Who may act on a video. Pure functions: the caller passes the signed-in
+// user's id and whether they are an admin, so any view can ask without App's
+// state.
+import { REQUEUEABLE_ANALYSIS_STATUSES, isStaleProcessing } from './videoFormat'
+
+export const canRequestAnalysis = (post, userId, isAdmin, now = Date.now()) => {
+  if (!post || !userId) {
+    return false
+  }
+
+  if (post.status !== 'ready') {
+    return false
+  }
+
+  if (!(post.owner_clerk_user_id === userId || isAdmin)) {
+    return false
+  }
+
+  return REQUEUEABLE_ANALYSIS_STATUSES.includes(post.analysis_status) || isStaleProcessing(post, now)
+}
+
+// Reviewing is offered to the owner and to admins, matching the backend.
+// The incident report holds other people's details and the owner's location,
+// so the button appears only where the backend would answer.
+export const canOpenIncident = (post, userId, isAdmin) =>
+  Boolean(post && userId && (post.owner_clerk_user_id === userId || isAdmin))
+
+export const canReview = (post, userId, isAdmin) => {
+  if (!post || !userId) {
+    return false
+  }
+
+  if (post.approval_status !== 'pending_review') {
+    return false
+  }
+
+  return post.owner_clerk_user_id === userId || isAdmin
+}
