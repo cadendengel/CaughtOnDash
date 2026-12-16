@@ -49,7 +49,9 @@ jobs:
       - run: python manage.py test apps
 
   frontend:
-    name: Frontend (lint, tests and build)
+    # Keep this name: main's branch protection requires the check 'Frontend (tests and build)'.
+    # The job also runs lint; renaming it would leave that required check pending forever.
+    name: Frontend (tests and build)
     runs-on: ubuntu-latest
     defaults:
       run:
