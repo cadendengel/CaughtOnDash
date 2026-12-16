@@ -272,6 +272,10 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
     'x-clerk-user-id',
     'x-skip-view-count',
 ]
+# Response headers the frontend (another origin) may read. Browsers hide every
+# non-safelisted header from cross-origin code unless it is listed here; the
+# feed reads Retry-After on a 503 to time its next retry.
+CORS_EXPOSE_HEADERS = ['Retry-After']
 
 REST_FRAMEWORK = {
     # No DRF authentication classes are configured: identity is resolved per
