@@ -120,13 +120,13 @@ def delete_private_objects(object_paths: list[str]) -> None:
     Supabase deletes by prefix list in one call; an object that is already
     gone is not an error.
     """
+    paths = [path for path in object_paths if path]
+    if not paths:
+        return
     if not SUPABASE_URL:
         raise RuntimeError('SUPABASE_URL is not configured')
     if SUPABASE_SERVICE_KEY is None:
         raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
-    paths = [path for path in object_paths if path]
-    if not paths:
-        return
 
     resp = requests.delete(
         f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_EVIDENCE_BUCKET}",
@@ -136,6 +136,30 @@ def delete_private_objects(object_paths: list[str]) -> None:
     )
     if not resp.ok:
         raise RuntimeError(f'Could not delete {len(paths)} object(s): {resp.status_code} {resp.text}')
+
+
+def delete_public_objects(object_paths: list[str]) -> None:
+    """Remove objects from the public video bucket (SUPABASE_BUCKET). Raises on failure.
+
+    Same request shape as delete_private_objects: one call with a prefix list,
+    and an object that is already gone is not an error.
+    """
+    paths = [path for path in object_paths if path]
+    if not paths:
+        return
+    if not SUPABASE_URL:
+        raise RuntimeError('SUPABASE_URL is not configured')
+    if SUPABASE_SERVICE_KEY is None:
+        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+
+    resp = requests.delete(
+        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_BUCKET}",
+        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        json={'prefixes': paths},
+        timeout=60,
+    )
+    if not resp.ok:
+        raise RuntimeError(f'Could not delete {len(paths)} public object(s): {resp.status_code} {resp.text}')
 
 
 def download_private_bytes(object_path: str) -> bytes:
