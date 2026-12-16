@@ -2,7 +2,6 @@ from django.urls import path
 
 from .views import (
     upload_file_view,
-    complete_upload_view,
     upload_url_view,
     video_view_count_view,
     video_like_view,
@@ -44,8 +43,6 @@ urlpatterns = [
     path('upload/', upload_file_view, name='video-upload'),
     # GET /api/videos/search/?q=... - search videos (Postgres FT when available)
     path('search/', search_videos, name='video-search'),
-    # POST /api/videos/complete/ - mark an upload complete and enqueue processing.
-    path('complete/', complete_upload_view, name='video-complete-upload'),
     # POST /api/videos/<video_id>/view/ - increment the view count once per play.
     path('<uuid:video_id>/view/', video_view_count_view, name='video-view-count'),
     # GET/POST /api/videos/<video_id>/comments/ - list or add comments.
