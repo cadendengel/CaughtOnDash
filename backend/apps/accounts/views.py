@@ -5,9 +5,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 
 from apps.accounts.models import AdminUser, Profile
+from apps.accounts.public_identity import looks_like_clerk_identifier
 from apps.store import (
     MalformedJSON,
-    _looks_like_clerk_identifier,
     get_identity,
     is_authenticated,
     parse_json_request,
@@ -33,7 +33,7 @@ def _is_id_derived(value: str | None, clerk_user_id: str) -> bool:
         return True
     v = str(value).strip().lower()
     cid = str(clerk_user_id).strip().lower()
-    if _looks_like_clerk_identifier(v):
+    if looks_like_clerk_identifier(v):
         return True
     return v == cid or v == re.sub(r'[^a-z0-9]', '', cid)
 
