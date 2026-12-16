@@ -103,7 +103,7 @@ describe('App sign-in', () => {
     }
 
     const body = JSON.parse(bootstrap[0][1].body)
-    expect(body.clerk_user_id).toBe('dev-qa')
+    expect(body.clerk_user_id).toBeUndefined()
     expect(body.email).toBe('dev-qa@example.com')
   })
 
@@ -134,8 +134,7 @@ describe('App sign-in', () => {
     for (const call of callsTo('/api/feed/')) {
       const headers = headersOf(call)
       expect(headers.Authorization).toBe('Bearer test-session-token')
-      // loadFeed already sends the Clerk user's id; authFetch adds nothing.
-      expect(headers['X-Clerk-User-Id']).toBe('clerk-user')
+      expect(headers['X-Clerk-User-Id']).toBeUndefined()
     }
     for (const call of callsTo('/api/auth/bootstrap/')) {
       expect(headersOf(call).Authorization).toBe('Bearer test-session-token')

@@ -211,9 +211,7 @@ function App() {
   const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000'
 
   // Every backend call goes through this so the Clerk session token is attached
-  // consistently. The backend treats the token as the authoritative identity;
-  // the X-Clerk-User-Id header some callers still send is ignored once
-  // REQUIRE_CLERK_JWT is enabled server-side.
+  // consistently. The token is the only identity a Clerk sign-in sends.
   const authFetch = useCallback(
     async (url, options = {}) => {
       let token
@@ -653,7 +651,6 @@ function App() {
     'Dash User'
 
   const identityPayload = {
-    clerk_user_id: user?.id,
     email: clerkEmail,
     username: clerkUsername,
     display_name: clerkDisplayName,
@@ -746,8 +743,7 @@ function App() {
   const loadFeed = async () => {
     setFeedStatus((current) => (current === 'loaded' ? current : 'loading'))
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      const res = await authFetch(`${API_BASE}/api/feed/`, { headers })
+      const res = await authFetch(`${API_BASE}/api/feed/`)
       if (!res.ok) {
         setFeedStatus('error')
         return []
@@ -778,10 +774,8 @@ function App() {
 
     setSearchLoading(true)
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
       const response = await authFetch(
         `${API_BASE}/api/videos/search/?q=${encodeURIComponent(normalizedQuery)}&limit=20`,
-        { headers },
       )
 
       if (!response.ok) {
@@ -809,8 +803,7 @@ function App() {
 
     setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: true }))
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      const res = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`, { headers })
+      const res = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`)
       if (!res.ok) return
       const data = await res.json()
       const items = data.items || []
@@ -848,11 +841,7 @@ function App() {
     }
 
     try {
-      const res = await authFetch(`${API_BASE}/api/auth/me/`, {
-        headers: {
-          'X-Clerk-User-Id': user.id,
-        },
-      })
+      const res = await authFetch(`${API_BASE}/api/auth/me/`)
 
       if (!res.ok) {
         setIsAdmin(false)
@@ -884,10 +873,7 @@ function App() {
       setCurrentVideo(null)
     }
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      if (skipViewCount) {
-        headers['X-Skip-View-Count'] = '1'
-      }
+      const headers = skipViewCount ? { 'X-Skip-View-Count': '1' } : {}
       const res = await authFetch(`${API_BASE}/api/videos/${videoId}/`, { headers })
       if (!res.ok) return
       const data = await res.json()
@@ -1007,7 +993,6 @@ function App() {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          'X-Clerk-User-Id': user?.id || '',
         },
         body: JSON.stringify({ tags }),
       })
@@ -1569,9 +1554,6 @@ function App() {
     try {
       const response = await authFetch(`${API_BASE}/api/videos/admin/videos/${videoId}/`, {
         method: 'DELETE',
-        headers: {
-          'X-Clerk-User-Id': user?.id || '',
-        },
       })
 
       if (!response.ok) {
@@ -1601,9 +1583,6 @@ function App() {
     try {
       const response = await authFetch(`${API_BASE}/api/videos/admin/comments/${commentId}/`, {
         method: 'DELETE',
-        headers: {
-          'X-Clerk-User-Id': user?.id || '',
-        },
       })
 
       if (!response.ok) {
