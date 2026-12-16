@@ -270,6 +270,73 @@ describe('Feed during a service outage', () => {
     expect(feedCalls()).toBe(3)
   })
 
+  // A feed request held open until the test resolves it, to overlap loads.
+  const heldResponse = () => {
+    let release
+    const promise = new Promise((resolve) => {
+      release = resolve
+    })
+    return { respond: () => promise, release: (answer) => release(answer) }
+  }
+
+  it('ignores a superseded retry that succeeds after a newer load got a 503 (AC-2)', async () => {
+    const held = heldResponse()
+    mockFetch([unavailable, held.respond, unavailable, () => okFeed([POST])])
+    render(<App />)
+    await advance(0)
+    expect(feedCalls()).toBe(1)
+
+    // The 2 s retry starts and stays in flight; "Try again" overtakes it.
+    await advance(2000)
+    expect(feedCalls()).toBe(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await advance(0)
+    expect(feedCalls()).toBe(3)
+
+    // The older request now succeeds, but the newer 503 owns the state.
+    await act(async () => {
+      held.release(okFeed([{ ...POST, title: 'Stale Feed' }]))
+    })
+    await advance(0)
+    expect(screen.queryByText('Stale Feed')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Service unavailable, retrying' })).toBeTruthy()
+
+    // Only the newer load's single timer fires (next backoff step, 4 s).
+    await advance(4000)
+    expect(feedCalls()).toBe(4)
+    expect(screen.getByText('Brake Check Near Miss')).toBeTruthy()
+    expect(screen.queryByText('Service unavailable, retrying')).toBeNull()
+
+    await advance(120000)
+    expect(feedCalls()).toBe(4)
+  })
+
+  it('ignores a superseded retry that gets a 503 after a newer load succeeded (AC-2)', async () => {
+    const held = heldResponse()
+    mockFetch([unavailable, held.respond, () => okFeed([POST])])
+    render(<App />)
+    await advance(0)
+
+    await advance(2000)
+    expect(feedCalls()).toBe(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await advance(0)
+    expect(feedCalls()).toBe(3)
+    expect(screen.getByText('Brake Check Near Miss')).toBeTruthy()
+
+    // The older request now answers 503: no notice, no new retry.
+    await act(async () => {
+      held.release(unavailable())
+    })
+    await advance(0)
+    expect(screen.getByText('Brake Check Near Miss')).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByText('Service unavailable, retrying')).toBeNull()
+
+    await advance(120000)
+    expect(feedCalls()).toBe(3)
+  })
+
   it('clears the retry timer on unmount (AC-7)', async () => {
     mockFetch([unavailable])
     const { unmount } = render(<App />)

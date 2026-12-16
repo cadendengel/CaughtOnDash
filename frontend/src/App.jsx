@@ -212,6 +212,10 @@ function App() {
   // as the initial value) so StrictMode's mount/unmount/mount keeps working.
   const feedRetryTimerRef = useRef(null)
   const feedRetryAttemptRef = useRef(0)
+  // Each loadFeed call takes a sequence number; only the latest call may touch
+  // feed state or schedule a retry, so a superseded in-flight request (say a
+  // slow timer retry overtaken by "Try again") cannot undo the newer outcome.
+  const feedRequestSeqRef = useRef(0)
   const mountedRef = useRef(false)
   const [currentVideo, setCurrentVideo] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -769,12 +773,15 @@ function App() {
     // pending retry, so at most one timer is ever scheduled.
     window.clearTimeout(feedRetryTimerRef.current)
     feedRetryTimerRef.current = null
+    feedRequestSeqRef.current += 1
+    const requestSeq = feedRequestSeqRef.current
+    const isSuperseded = () => requestSeq !== feedRequestSeqRef.current
     setFeedStatus((current) => (current === 'loaded' || current === 'unavailable' ? current : 'loading'))
 
     // A 503 or a network failure is an outage: show the reconnecting state and
     // try again with backoff. Only GET /api/feed/ is ever retried this way.
     const scheduleRetry = (retryAfter) => {
-      if (!mountedRef.current) {
+      if (!mountedRef.current || isSuperseded()) {
         return
       }
       setFeedStatus('unavailable')
@@ -790,6 +797,9 @@ function App() {
     try {
       const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
       const res = await authFetch(`${API_BASE}/api/feed/`, { headers })
+      if (isSuperseded()) {
+        return []
+      }
       if (isServiceUnavailable(res)) {
         scheduleRetry(res.headers?.get?.('Retry-After') ?? null)
         return []
@@ -800,6 +810,13 @@ function App() {
       }
       const data = await res.json()
       const items = data.items || []
+      if (isSuperseded()) {
+        // A newer load owns the feed state; hand the items back to the caller
+        // without applying them.
+        return items
+      }
+      window.clearTimeout(feedRetryTimerRef.current)
+      feedRetryTimerRef.current = null
       feedRetryAttemptRef.current = 0
       setPosts(items)
       setFeedStatus('loaded')
