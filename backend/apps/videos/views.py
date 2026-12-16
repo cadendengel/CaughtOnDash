@@ -402,6 +402,11 @@ def upload_file_view(request):
     try:
         public_url = upload_bytes_to_supabase(object_path, data, content_type)
     except Exception as exc:
+        # Not a 'ready' video: it already has a file, and re-sending one can be
+        # refused by storage. Filtered in the UPDATE, so a parallel upload that
+        # has just succeeded is not overwritten either.
+        Video.objects.filter(id=video.id).exclude(status='ready').update(
+            status='failed', updated_at=timezone.now())
         return JsonResponse({'detail': f'Upload failed: {exc}'}, status=500)
 
     # Fingerprinted from the same bytes that were stored, after storage
