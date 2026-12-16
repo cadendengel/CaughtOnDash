@@ -1,7 +1,11 @@
 """Django settings for the CaughtOnDash backend.
 
-This is intentionally minimal so you can add endpoints step by step.
-Use sqlite for local development and swap to Postgres when you are ready.
+Configures the apps, middleware, database, static files, transport security,
+CORS, the WebSocket channel layer, Clerk verification and incident encryption
+keys. The database is SQLite locally and Supabase Postgres when DATABASE_URL is
+set (tests always use in-memory SQLite). Secrets fail closed through
+caughtondash/env.py: DEBUG defaults off, and with it off a missing or
+placeholder SECRET_KEY stops startup.
 """
 
 from pathlib import Path
@@ -81,7 +85,7 @@ TEMPLATES = [
 WSGI_APPLICATION = 'caughtondash.wsgi.application'
 ASGI_APPLICATION = 'caughtondash.asgi.application'
 
-# Database configuration: use DATABASE_URL for production (AWS RDS, etc.),
+# Database configuration: use DATABASE_URL for production (Supabase PostgreSQL, pooler URL),
 # otherwise fall back to local sqlite3 for development.
 DATABASE_URL = os.getenv('DATABASE_URL')
 if DATABASE_URL:
@@ -137,12 +141,6 @@ if DATABASE_URL:
     DATABASES['default'].setdefault('OPTIONS', {})
     DATABASES['default']['OPTIONS']['prepare_threshold'] = None
     DATABASES['default']['DISABLE_SERVER_SIDE_CURSORS'] = True
-    # Enforce SSL for RDS (sslmode=require by default in DATABASE_URL)
-    # If using AWS RDS Certificate Bundle for verify-full, add below:
-    # DATABASES['default']['OPTIONS'] = {
-    #     'sslmode': 'verify-full',
-    #     'sslrootcert': '/path/to/rds-ca-bundle.pem',
-    # }
 else:
     DATABASES = {
         'default': {
@@ -231,8 +229,8 @@ CORS_ALLOWED_ORIGINS = [
 # WebSocket delivery of analysis state.
 #
 # InMemoryChannelLayer works because this runs as a single process: Render's
-# free tier is one instance and uvicorn defaults to one worker. It breaks
-# silently across processes, so scaling past one worker means moving to Redis.
+# free tier is one instance and daphne runs one process. It breaks silently
+# across processes, so scaling past one process means moving to Redis.
 CHANNEL_LAYERS = {
     'default': {
         'BACKEND': 'channels.layers.InMemoryChannelLayer',
@@ -266,7 +264,9 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
 ]
 
 REST_FRAMEWORK = {
-    # Add Clerk/JWT authentication once you start wiring protected endpoints.
+    # No DRF authentication classes are configured: identity is resolved per
+    # view by get_identity in apps/store.py, from a Clerk token verified in
+    # apps/accounts/jwt_auth.py (see REQUIRE_CLERK_JWT for the header fallback).
     'DEFAULT_AUTHENTICATION_CLASSES': [],
     'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.AllowAny'],
 }
