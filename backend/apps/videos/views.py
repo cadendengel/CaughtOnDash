@@ -161,8 +161,15 @@ def _serialize_comment_row(row: dict) -> dict:
     }
 
 
-def _video_author_payload(video: Video) -> dict:
-    profile = _profile_for_clerk_user_id(video.owner_clerk_user_id)
+def _owner_profile(owner_clerk_user_id: str, profiles_by_clerk_id: dict[str, Profile] | None) -> Profile | None:
+    """The owner's profile: from the preloaded dict when given (no key, no profile), else looked up."""
+    if profiles_by_clerk_id is None:
+        return _profile_for_clerk_user_id(owner_clerk_user_id)
+    return profiles_by_clerk_id.get(owner_clerk_user_id)
+
+
+def _video_author_payload(video: Video, *, profiles_by_clerk_id: dict[str, Profile] | None = None) -> dict:
+    profile = _owner_profile(video.owner_clerk_user_id, profiles_by_clerk_id)
     username, display_name, avatar_url = _public_profile_fields(video.owner_clerk_user_id, profile)
     return {
         'username': username,
@@ -187,12 +194,19 @@ def _derived_state_fields(approval_status: str, analysis_status: str) -> dict:
     return {'state': stand_in.state, 'state_label': stand_in.state_label}
 
 
-def _serialize_video_row(row: dict | Video, *, include_defaults: bool = True, liked_video_ids: set[UUID] | None = None) -> dict:
+def _serialize_video_row(
+    row: dict | Video,
+    *,
+    include_defaults: bool = True,
+    liked_video_ids: set[UUID] | None = None,
+    profiles_by_clerk_id: dict[str, Profile] | None = None,
+) -> dict:
     if isinstance(row, Video):
         payload = row.to_dict()
-        payload.update(_video_author_payload(row))
-        payload['likes_count'] = getattr(row, 'likes_count', row.likes.count())
-        payload['comments_count'] = getattr(row, 'comments_count', row.comments.count())
+        payload.update(_video_author_payload(row, profiles_by_clerk_id=profiles_by_clerk_id))
+        # Not a getattr default: that would run the count query even when annotated.
+        payload['likes_count'] = row.likes_count if hasattr(row, 'likes_count') else row.likes.count()
+        payload['comments_count'] = row.comments_count if hasattr(row, 'comments_count') else row.comments.count()
         payload['liked'] = bool(liked_video_ids and row.id in liked_video_ids)
         return payload
 
@@ -213,9 +227,9 @@ def _serialize_video_row(row: dict | Video, *, include_defaults: bool = True, li
         'created_at': row['created_at'].isoformat() if hasattr(row['created_at'], 'isoformat') else row['created_at'],
         'updated_at': row['updated_at'].isoformat() if hasattr(row['updated_at'], 'isoformat') else row['updated_at'],
         'deleted_at': row['deleted_at'].isoformat() if hasattr(row['deleted_at'], 'isoformat') else row['deleted_at'],
-        'username': _public_profile_fields(row['owner_clerk_user_id'], _profile_for_clerk_user_id(row['owner_clerk_user_id']))[0],
-        'display_name': _public_profile_fields(row['owner_clerk_user_id'], _profile_for_clerk_user_id(row['owner_clerk_user_id']))[1],
-        'avatar_url': _public_profile_fields(row['owner_clerk_user_id'], _profile_for_clerk_user_id(row['owner_clerk_user_id']))[2],
+        'username': _public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[0],
+        'display_name': _public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[1],
+        'avatar_url': _public_profile_fields(row['owner_clerk_user_id'], _owner_profile(row['owner_clerk_user_id'], profiles_by_clerk_id))[2],
         'likes_count': row.get('likes_count', 0),
         'comments_count': row.get('comments_count', 0),
         'liked': bool(liked_video_ids and str(row['id']) in liked_video_ids),
@@ -258,8 +272,13 @@ def _serialize_video_row(row: dict | Video, *, include_defaults: bool = True, li
     return video_data
 
 
-def _serialize_video_card(video: Video | dict, liked_video_ids: set[UUID] | None = None) -> dict:
-    return _serialize_video_row(video, liked_video_ids=liked_video_ids)
+def _serialize_video_card(
+    video: Video | dict,
+    liked_video_ids: set[UUID] | None = None,
+    *,
+    profiles_by_clerk_id: dict[str, Profile] | None = None,
+) -> dict:
+    return _serialize_video_row(video, liked_video_ids=liked_video_ids, profiles_by_clerk_id=profiles_by_clerk_id)
 
 
 def _normalize_video_payload_tags(payload: dict, default_source: str = 'user') -> list[dict[str, str]]:
@@ -602,23 +621,10 @@ def search_videos(request):
 
     offset = (page - 1) * limit
 
-    base_qs = Video.objects.filter(deleted_at__isnull=True, status='ready', visibility='public')
-    current_clerk_user_id = resolve_current_clerk_user_id(request)
-    liked_video_ids = set()
-    if current_clerk_user_id:
-        liked_video_ids = set(
-            VideoLike.objects.filter(
-                user_clerk_user_id=current_clerk_user_id,
-                video_id__in=base_qs.values_list('id', flat=True),
-            ).values_list('video_id', flat=True)
-        )
-
     if not q:
         return JsonResponse(response_envelope('video-search', {'query': q, 'count': 0, 'items': []}), status=200)
 
-    items = []
-    count = 0
-    current_clerk_user_id = resolve_current_clerk_user_id(request)
+    base_qs = Video.objects.filter(deleted_at__isnull=True, status='ready', visibility='public')
     select_fields = [
         'id',
         'owner_clerk_user_id',
@@ -659,7 +665,6 @@ def search_videos(request):
         )
         count = annotated.count()
         results = annotated[offset: offset + limit]
-        items = [_serialize_video_card(video, liked_video_ids) for video in results]
     else:
         # SQLite or other DB fallback: use simple ILIKE/contains queries across
         # title, description and the JSON tags text.
@@ -671,7 +676,26 @@ def search_videos(request):
         ).order_by('-created_at')
         count = filtered.count()
         results = filtered[offset: offset + limit]
-        items = [_serialize_video_card(video, liked_video_ids) for video in results]
+
+    # Likes and owner profiles are loaded once, for the videos on this page only.
+    page_videos = list(results)
+    current_clerk_user_id = resolve_current_clerk_user_id(request)
+    liked_video_ids = set()
+    if current_clerk_user_id and page_videos:
+        liked_video_ids = set(
+            VideoLike.objects.filter(
+                user_clerk_user_id=current_clerk_user_id,
+                video_id__in=[video.id for video in page_videos],
+            ).values_list('video_id', flat=True)
+        )
+    profiles_by_clerk_id = {
+        profile.clerk_user_id: profile
+        for profile in Profile.objects.filter(clerk_user_id__in={video.owner_clerk_user_id for video in page_videos})
+    }
+    items = [
+        _serialize_video_card(video, liked_video_ids, profiles_by_clerk_id=profiles_by_clerk_id)
+        for video in page_videos
+    ]
 
     return JsonResponse(response_envelope('video-search', {'query': q, 'count': count, 'items': items}), status=200)
 
