@@ -136,29 +136,19 @@ class NotStartedStatusTests(TestCase):
         self.assertEqual(items[0]['state'], 'not_started')
         self.assertEqual(items[0]['state_label'], 'Not started')
 
-    def test_the_raw_row_serializer_carries_it_too(self):
-        """The feed has two serialization paths; the UI reads state from both."""
-        from apps.videos.views import _serialize_video_row
+    def test_serialize_video_carries_it_too(self):
+        """The feed, search and detail all go through serialize_video; the UI reads state from each."""
+        from apps.videos.serializers import serialize_video
 
         video = _video(approval_status='approved', analysis_status='processing')
-        row = {
-            'id': video.id,
-            'owner_clerk_user_id': video.owner_clerk_user_id,
-            'title': video.title,
-            'description': '',
-            'visibility': 'public',
-            'status': 'ready',
-            'created_at': video.created_at,
-            'updated_at': video.updated_at,
-            'deleted_at': None,
-            'approval_status': 'approved',
-            'analysis_status': 'processing',
-        }
 
-        payload = _serialize_video_row(row)
+        for fields in ('full', 'feed'):
+            with self.subTest(fields=fields):
+                payload = serialize_video(
+                    video, profile=None, liked=False, likes_count=0, comments_count=0, fields=fields)
 
-        self.assertEqual(payload['state'], 'running')
-        self.assertEqual(payload['state_label'], 'Running')
+                self.assertEqual(payload['state'], 'running')
+                self.assertEqual(payload['state_label'], 'Running')
 
 
 class AnalyzerVersionTests(TestCase):
