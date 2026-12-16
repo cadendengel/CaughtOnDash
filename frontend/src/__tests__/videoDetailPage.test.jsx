@@ -1,0 +1,208 @@
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+
+import { VideoDetailPage } from '../detail/VideoDetailPage'
+
+const NOW = new Date('2026-12-16T12:00:00Z').getTime()
+
+const handlers = () => ({
+  onBack: vi.fn(),
+  onBackToFeed: vi.fn(),
+  onOpenIncident: vi.fn(),
+  onRequestAnalysis: vi.fn(),
+  onDecideApproval: vi.fn(),
+  onToggleTags: vi.fn(),
+})
+
+// A stand-in for the useComments return value: the list and form fields the
+// page reads, plus the fields CommentNode reads.
+const fakeComments = (overrides = {}) => ({
+  isAdmin: false,
+  commentsByPostId: {},
+  loadingCommentsByPostId: {},
+  commentDraftsByPostId: {},
+  commentLoadingByPostId: {},
+  setCommentDraft: vi.fn(),
+  submitComment: vi.fn(),
+  commentLikeLoadingByCommentId: {},
+  replyComposerOpenByCommentId: {},
+  replyDraftsByCommentId: {},
+  replyLoadingByCommentId: {},
+  toggleCommentLike: vi.fn(),
+  openReplyComposer: vi.fn(),
+  closeReplyComposer: vi.fn(),
+  setReplyDraft: vi.fn(),
+  submitReply: vi.fn(),
+  deleteComment: vi.fn(),
+  ...overrides,
+})
+
+const renderPage = (props = {}) => {
+  const callbacks = handlers()
+  const comments = props.comments || fakeComments()
+  const result = render(
+    <VideoDetailPage
+      video={null}
+      loading={false}
+      now={NOW}
+      canOpenIncident={false}
+      canRequestAnalysis={false}
+      canReview={false}
+      {...callbacks}
+      {...props}
+      comments={comments}
+    />,
+  )
+  return { ...result, callbacks, comments }
+}
+
+const playable = {
+  id: 'v1',
+  title: 'Truck cuts in',
+  views: 3,
+  playback_url: 'https://example.test/v1.mp4',
+  ai_events: [{ label: 'truck', timestamp_seconds: 12 }],
+}
+
+// jsdom does not implement media playback: stub the player per element.
+const stubPlayer = (video, readyState) => {
+  Object.defineProperty(video, 'readyState', { configurable: true, get: () => readyState })
+  Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
+  video.play = vi.fn(() => Promise.resolve())
+  video.load = vi.fn()
+  return video
+}
+
+describe('VideoDetailPage', () => {
+  it('shows the loading state', () => {
+    renderPage({ loading: true })
+    expect(screen.getByText('Loading video details…')).toBeTruthy()
+  })
+
+  it('shows Video not found, whose Back to Feed calls onBackToFeed', () => {
+    const { callbacks } = renderPage({ video: null })
+    expect(screen.getByText('Video not found')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Feed' }))
+    expect(callbacks.onBackToFeed).toHaveBeenCalledTimes(1)
+    expect(callbacks.onBack).not.toHaveBeenCalled()
+  })
+
+  it('renders an old or unanalyzed video with only id, title and views', () => {
+    const { container } = renderPage({ video: { id: 'v1', title: 'Old clip', views: 5 } })
+    expect(screen.getByText('Old clip')).toBeTruthy()
+    expect(screen.getByText('Video not available yet.')).toBeTruthy()
+    expect(screen.getByText('0 likes')).toBeTruthy()
+    expect(screen.getByText('0 shares')).toBeTruthy()
+    expect(screen.getByText('Duration unavailable')).toBeTruthy()
+    expect(screen.queryByText('What the analysis saw')).toBe(null)
+    expect(container.querySelector('video')).toBe(null)
+  })
+
+  it('seeks and plays at once when the player has metadata', () => {
+    const { container } = renderPage({ video: playable })
+    const video = stubPlayer(container.querySelector('video'), 1)
+    fireEvent.click(screen.getByRole('button', { name: '0:12' }))
+    expect(video.currentTime).toBe(12)
+    expect(video.play).toHaveBeenCalledTimes(1)
+    expect(video.load).not.toHaveBeenCalled()
+  })
+
+  it('loads an unstarted player and seeks after loadedmetadata', () => {
+    const { container } = renderPage({ video: playable })
+    const video = stubPlayer(container.querySelector('video'), 0)
+    fireEvent.click(screen.getByRole('button', { name: '0:12' }))
+    expect(video.load).toHaveBeenCalledTimes(1)
+    expect(video.play).not.toHaveBeenCalled()
+    expect(video.currentTime).toBe(0)
+    fireEvent(video, new Event('loadedmetadata'))
+    expect(video.currentTime).toBe(12)
+    expect(video.play).toHaveBeenCalledTimes(1)
+    // The listener runs once.
+    fireEvent(video, new Event('loadedmetadata'))
+    expect(video.play).toHaveBeenCalledTimes(1)
+  })
+
+  it('swallows a rejected play()', async () => {
+    const { container } = renderPage({ video: playable })
+    const video = stubPlayer(container.querySelector('video'), 1)
+    const rejected = Promise.reject(new Error('NotAllowedError'))
+    const catchSpy = vi.spyOn(rejected, 'catch')
+    video.play = vi.fn(() => rejected)
+    fireEvent.click(screen.getByRole('button', { name: '0:12' }))
+    expect(video.currentTime).toBe(12)
+    expect(catchSpy).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+  })
+
+  it('shows Incident report and the review buttons by their flags', () => {
+    const { callbacks } = renderPage({ video: playable, canOpenIncident: true, canReview: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Incident report' }))
+    expect(callbacks.onOpenIncident).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Start analysis' }))
+    expect(callbacks.onDecideApproval).toHaveBeenCalledWith('v1', true)
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    expect(callbacks.onDecideApproval).toHaveBeenCalledWith('v1', false)
+    expect(screen.queryByRole('button', { name: 'Re-analyze' })).toBe(null)
+  })
+
+  it('shows Re-analyze when allowed and calls onRequestAnalysis with the id', () => {
+    const { callbacks } = renderPage({ video: playable, canRequestAnalysis: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Re-analyze' }))
+    expect(callbacks.onRequestAnalysis).toHaveBeenCalledWith('v1')
+  })
+
+  it('shows no owner or admin buttons with all flags false, and Back to Feed calls onBack', () => {
+    const { callbacks } = renderPage({ video: playable })
+    expect(screen.queryByRole('button', { name: 'Incident report' })).toBe(null)
+    expect(screen.queryByRole('button', { name: 'Re-analyze' })).toBe(null)
+    expect(screen.queryByRole('button', { name: 'Start analysis' })).toBe(null)
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Feed' }))
+    expect(callbacks.onBack).toHaveBeenCalledTimes(1)
+    expect(callbacks.onBackToFeed).not.toHaveBeenCalled()
+  })
+
+  it('shows the analysis error and the loading label', () => {
+    renderPage({ video: playable, canReview: true, analysisLoading: true, analysisError: 'Queue is full' })
+    expect(screen.getByText('Queue is full')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Working...' }).disabled).toBe(true)
+  })
+
+  it('keeps the narrow-screen player and comments panel limits', () => {
+    const { container } = renderPage({ video: playable })
+    const video = container.querySelector('video')
+    expect(video.classList.contains('detail-video')).toBe(true)
+    expect(video.classList.contains('max-[640px]:max-h-[360px]')).toBe(true)
+    const panel = screen.getByText('No comments yet. Be the first to reply.').parentElement
+    expect(panel.classList.contains('max-[640px]:max-h-[52vh]')).toBe(true)
+  })
+
+  it('renders comments through CommentNode and wires the comment form', () => {
+    const comments = fakeComments({
+      commentsByPostId: { v1: [{ id: 'c1', text: 'Great dashcam', username: 'alice', likes_count: 0 }] },
+      commentDraftsByPostId: { v1: 'Nice' },
+    })
+    renderPage({ video: playable, comments })
+    expect(screen.getByText('Great dashcam')).toBeTruthy()
+    expect(screen.getByText('@alice')).toBeTruthy()
+    expect(screen.queryByText('No comments yet. Be the first to reply.')).toBe(null)
+    const input = screen.getByPlaceholderText('Add a comment...')
+    expect(input.value).toBe('Nice')
+    fireEvent.change(input, { target: { value: 'Nice clip' } })
+    expect(comments.setCommentDraft).toHaveBeenCalledWith('v1', 'Nice clip')
+    expect(screen.getByRole('button', { name: 'Post comment' })).toBeTruthy()
+    fireEvent.submit(input.closest('form'))
+    expect(comments.submitComment).toHaveBeenCalledWith('v1', expect.anything())
+  })
+
+  it('passes the tag state and toggle through', () => {
+    const video = { ...playable, tags: ['a', 'b', 'c', 'd', 'e'] }
+    const { callbacks, unmount } = renderPage({ video, tagsExpanded: false })
+    expect(screen.queryByText('e')).toBe(null)
+    fireEvent.click(screen.getByRole('button', { name: '+2 more' }))
+    expect(callbacks.onToggleTags).toHaveBeenCalledWith('v1')
+    unmount()
+    renderPage({ video, tagsExpanded: true })
+    expect(screen.getByText('e')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Hide tags' })).toBeTruthy()
+  })
+})
