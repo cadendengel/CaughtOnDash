@@ -60,6 +60,7 @@ Backend:
   its own connection, so a non-zero value can exhaust the pooler's client
   limit and fail every request with EMAXCONNSESSION. Raise it only on a direct
   connection.
+- `DB_CONNECT_TIMEOUT` — seconds to wait for a Postgres connection before giving up, default `5`; a failed connection answers a JSON 503.
 - `MAX_UPLOAD_BYTES` — largest video file `POST /api/videos/upload/` accepts,
   in bytes, default `52428800` (50 MiB), the Supabase free plan's object limit.
   A larger file gets a 413 before it is read. Raise it only if the storage
