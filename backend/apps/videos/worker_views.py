@@ -439,6 +439,21 @@ def requeue_stale_version_view(request):
     return JsonResponse(result)
 
 
+def _parse_timeout_minutes(request):
+    """The reset-stale timeout as an int, or the 400 response refusing it."""
+    try:
+        timeout_minutes = int(request.GET.get('timeout_minutes', STALE_PROCESSING_MINUTES))
+    except (TypeError, ValueError):
+        return JsonResponse({'error': 'timeout_minutes must be a whole number'}, status=400)
+
+    # A zero or negative timeout would reset jobs a live worker is holding,
+    # which is the one thing this must not do.
+    if timeout_minutes < 1:
+        return JsonResponse({'error': 'timeout_minutes must be at least 1'}, status=400)
+
+    return timeout_minutes
+
+
 @csrf_exempt
 @require_http_methods(["POST"])
 @worker_required
@@ -456,15 +471,9 @@ def worker_reset_stale_view(request):
     them back. The token can already claim, cancel and requeue the whole corpus,
     so this grants nothing new.
     """
-    try:
-        timeout_minutes = int(request.GET.get('timeout_minutes', STALE_PROCESSING_MINUTES))
-    except (TypeError, ValueError):
-        return JsonResponse({'error': 'timeout_minutes must be a whole number'}, status=400)
-
-    # A zero or negative timeout would reset jobs a live worker is holding,
-    # which is the one thing this must not do.
-    if timeout_minutes < 1:
-        return JsonResponse({'error': 'timeout_minutes must be at least 1'}, status=400)
+    timeout_minutes = _parse_timeout_minutes(request)
+    if isinstance(timeout_minutes, JsonResponse):
+        return timeout_minutes
 
     return JsonResponse(reset_stale_jobs(timeout_minutes))
 
@@ -486,12 +495,9 @@ def admin_retry_job_view(request, job_id):
 @require_http_methods(["POST"])
 @admin_required
 def reset_stale_jobs_view(request):
-    """POST /api/admin/jobs/reset-stale/ - Admin: Reset stale processing jobs."""
-    timeout_minutes = request.GET.get('timeout_minutes', 2)
-    try:
-        timeout_minutes = int(timeout_minutes)
-    except (ValueError, TypeError):
-        timeout_minutes = 2
-    
-    result = reset_stale_jobs(timeout_minutes)
-    return JsonResponse(result)
+    """POST /api/videos/admin/jobs/reset-stale/ - Admin: Reset stale processing jobs."""
+    timeout_minutes = _parse_timeout_minutes(request)
+    if isinstance(timeout_minutes, JsonResponse):
+        return timeout_minutes
+
+    return JsonResponse(reset_stale_jobs(timeout_minutes))
