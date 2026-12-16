@@ -3,6 +3,8 @@ import { SignIn, UserButton } from '@clerk/react'
 import { API_BASE, useAuthFetch } from './api'
 import { getDevAuthUserId, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
+import { FeedPage } from './feed/FeedPage'
+import { PostCard } from './feed/PostCard'
 import { useAnalysisUpdates } from './useAnalysisUpdates'
 import PostVideoPage from './upload/PostVideoPage'
 import { useUploadForm } from './upload/useUploadForm'
@@ -48,7 +50,6 @@ import {
   TAG_PILL,
   TAG_ROW,
   TITLE_LINK,
-  VIDEO,
   VIDEO_META,
   VIDEO_PLACEHOLDER,
 } from './ui'
@@ -1271,101 +1272,27 @@ function App() {
     )
   }
 
-  const renderPostCard = (post) => (
-    <article key={post.id} className={`${CARD} overflow-hidden p-5 max-[640px]:p-5`}>
-      <div className="flex items-start justify-between gap-2 pb-0.5 max-[640px]:flex-col max-[640px]:gap-3">
-        <div className="grid gap-0.5">
-          <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
-          <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
-        </div>
-        <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
-      </div>
-
-      <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
-
-      <TagPills tags={post.tags || []} expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
-      <AnalysisStatus post={post} />
-
-      {post.playback_url ? (
-        <video
-          className={VIDEO}
-          controls
-          playsInline
-          preload="metadata"
-          poster={post.thumbnail_url || undefined}
-          onPlay={() => markVideoViewed(post.id)}
-        >
-          <source src={post.playback_url} type="video/mp4" />
-          Your browser does not support the video tag.
-        </video>
-      ) : (
-        <div className={VIDEO_PLACEHOLDER}>
-          Video not available yet.
-        </div>
-      )}
-
-      {/* Below the video, not above it. These describe the clip, so putting
-          four blocks between the title and the thing they describe pushed the
-          actual content off the first screen. */}
-      <DashcamBadge post={post} />
-      <AiSummary post={post} />
-
-      <div className={ACTION_ROW}>
-        <button
-          type="button"
-          className={post.liked ? `${GHOST_BTN} ${GHOST_BTN_ACTIVE}` : GHOST_BTN}
-          onClick={() => toggleLike(post.id)}
-          disabled={likeLoadingByPostId[post.id]}
-          aria-pressed={Boolean(post.liked)}
-        >
-          {post.liked ? 'Unlike' : 'Like'} · {post.likes_count || 0}
-        </button>
-        <button
-          type="button"
-          className={GHOST_BTN}
-          onClick={() => openDetail(post.id)}
-        >
-          Comment · {post.comments_count || 0}
-        </button>
-        <button type="button" className={GHOST_BTN} onClick={() => shareVideo(post)}>
-          {shareStatusByPostId[post.id] === 'shared' ? 'Copied' : 'Share'}
-        </button>
-        {canRequestAnalysis(post, user?.id, isAdmin, now) ? (
-          <button
-            type="button"
-            className={GHOST_BTN}
-            onClick={() => requestAnalysis(post.id)}
-            disabled={analysisRequestLoadingByPostId[post.id]}
-          >
-            {analysisRequestLoadingByPostId[post.id] ? 'Queueing...' : 'Re-analyze'}
-          </button>
-        ) : null}
-        {canReview(post, user?.id, isAdmin) ? (
-          <>
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => decideApproval(post.id, true)}
-              disabled={analysisRequestLoadingByPostId[post.id]}
-            >
-              {analysisRequestLoadingByPostId[post.id] ? 'Working...' : 'Start analysis'}
-            </button>
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => decideApproval(post.id, false)}
-              disabled={analysisRequestLoadingByPostId[post.id]}
-            >
-              Skip
-            </button>
-          </>
-        ) : null}
-      </div>
-
-      {analysisRequestErrorByPostId[post.id] ? (
-        <p className={ANALYSIS_ERROR}>{analysisRequestErrorByPostId[post.id]}</p>
-      ) : null}
-    </article>
+  // One feed or search card, keyed by the post, with its per-post state.
+  const renderPost = (post) => (
+    <PostCard
+      key={post.id}
+      post={post}
+      now={now}
+      tagsExpanded={tagsExpandedByPostId[post.id]}
+      onToggleTags={(id) => toggleTagExpansion(id)}
+      onOpenDetail={(id) => openDetail(id)}
+      onPlay={(id) => markVideoViewed(id)}
+      onToggleLike={(id) => toggleLike(id)}
+      likeLoading={likeLoadingByPostId[post.id]}
+      shareStatus={shareStatusByPostId[post.id]}
+      onShare={(item) => shareVideo(item)}
+      canRequestAnalysis={canRequestAnalysis(post, user?.id, isAdmin, now)}
+      canReview={canReview(post, user?.id, isAdmin)}
+      analysisLoading={analysisRequestLoadingByPostId[post.id]}
+      analysisError={analysisRequestErrorByPostId[post.id]}
+      onRequestAnalysis={(id) => requestAnalysis(id)}
+      onDecideApproval={(id, approve) => decideApproval(id, approve)}
+    />
   )
 
   const renderCommentNode = (comment, videoId, depth = 0, showAdminActions = false) => {
@@ -1943,79 +1870,7 @@ const MODERATION_ACCENT = {
         </div>
       ) : null}
 
-      {searchResults.length > 0 ? <div className="grid gap-4">{searchResults.map(renderPostCard)}</div> : null}
-    </section>
-  )
-
-  const renderFeedPage = () => (
-    <section className={PAGE_CONTENT}>
-      <div className={PAGE_HEADING}>
-        <h2>Feed</h2>
-        <p>Latest dashcam uploads and incidents from the community.</p>
-      </div>
-
-      {posts.length === 0 && feedStatus === 'loading' ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Loading</p>
-          <h3>Loading the feed…</h3>
-        </div>
-      ) : posts.length === 0 && feedStatus === 'error' ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Something went wrong</p>
-          <h3>Couldn’t load the feed</h3>
-          <p>The server didn’t respond. This is usually temporary.</p>
-          <button type="button" className={PRIMARY_BTN} onClick={() => loadFeed()}>
-            Try again
-          </button>
-        </div>
-      ) : posts.length === 0 && feedStatus === 'unavailable' ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Reconnecting</p>
-          <h3>Service unavailable, retrying</h3>
-          <p>We'll reconnect automatically.</p>
-          <button type="button" className={PRIMARY_BTN} onClick={() => loadFeed()}>
-            Try again
-          </button>
-        </div>
-      ) : posts.length === 0 ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>No posts yet</p>
-          <h3>Your feed is empty</h3>
-          <p>
-            New dashcam videos will appear here once users start posting.
-            Use the Post Video page to add the first upload.
-          </p>
-          <button
-            type="button"
-            className={PRIMARY_BTN}
-            onClick={() => setActivePage('post-video')}
-          >
-            Go to Post Video
-          </button>
-        </div>
-      ) : (
-        <>
-          {feedStatus === 'unavailable' ? (
-            <p role="status" className={FORM_MESSAGE_ERROR}>Service unavailable, retrying</p>
-          ) : null}
-          <div className="grid gap-4">{posts.map(renderPostCard)}</div>
-          {feedNextCursor ? (
-            <div className="grid w-full gap-2">
-              {feedLoadMoreError ? (
-                <p role="alert" className={FORM_MESSAGE_ERROR}>{feedLoadMoreError}</p>
-              ) : null}
-              <button
-                type="button"
-                className={`${SECONDARY_BTN} w-full`}
-                disabled={feedLoadingMore}
-                onClick={() => loadMoreFeed()}
-              >
-                {feedLoadingMore ? 'Loading…' : 'Load more'}
-              </button>
-            </div>
-          ) : null}
-        </>
-      )}
+      {searchResults.length > 0 ? <div className="grid gap-4">{searchResults.map(renderPost)}</div> : null}
     </section>
   )
 
@@ -2208,7 +2063,19 @@ const MODERATION_ACCENT = {
       </header>
 
       {activePage === 'feed'
-        ? renderFeedPage()
+        ? (
+          <FeedPage
+            posts={posts}
+            feedStatus={feedStatus}
+            onRetry={() => loadFeed()}
+            onGoToPostVideo={() => setActivePage('post-video')}
+            renderPost={renderPost}
+            hasMore={Boolean(feedNextCursor)}
+            loadingMore={feedLoadingMore}
+            loadMoreError={feedLoadMoreError}
+            onLoadMore={() => loadMoreFeed()}
+          />
+        )
         : activePage === 'search'
           ? renderSearchPage()
         : activePage === 'post-video'
