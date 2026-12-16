@@ -4,6 +4,7 @@ import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
+import { formatTimestamp } from './time'
 import {
   ACTION_ROW,
   CARD,
@@ -28,7 +29,7 @@ const REQUEUEABLE_ANALYSIS_STATUSES = ['complete', 'failed', 'cancelled']
 // owner needs a way to re-queue it.
 const STALE_PROCESSING_MS = 5 * 60 * 1000
 
-const isStaleProcessing = (post) => {
+const isStaleProcessing = (post, now) => {
   if (post?.analysis_status !== 'processing') {
     return false
   }
@@ -42,7 +43,7 @@ const isStaleProcessing = (post) => {
     return true
   }
 
-  return Date.now() - lastSeen > STALE_PROCESSING_MS
+  return now - lastSeen > STALE_PROCESSING_MS
 }
 
 // The author line, shared by the feed card, the admin card and the detail
@@ -226,6 +227,17 @@ function App() {
 
   const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000'
 
+  // The clock render reads, for relative timestamps and stale-job checks.
+  // It ticks every minute, and authFetch also refreshes it, so something the
+  // server has only just created never reads as being in the future.
+  const [now, setNow] = useState(() => Date.now())
+  const refreshNow = useCallback(() => setNow(Date.now()), [])
+
+  useEffect(() => {
+    const timer = window.setInterval(refreshNow, 60 * 1000)
+    return () => window.clearInterval(timer)
+  }, [refreshNow])
+
   // Every backend call goes through this so the Clerk session token is attached
   // consistently. The backend treats the token as the authoritative identity;
   // the X-Clerk-User-Id header some callers still send is ignored once
@@ -252,9 +264,11 @@ function App() {
         headers['X-Clerk-User-Id'] = devAuthUserId
       }
 
-      return fetch(url, { ...options, headers })
+      const response = await fetch(url, { ...options, headers })
+      refreshNow()
+      return response
     },
-    [getToken],
+    [getToken, refreshNow],
   )
 
   // Live analysis updates.
@@ -347,37 +361,6 @@ function App() {
       socket?.close()
     }
   }, [API_BASE])
-
-  const formatTimestamp = (value) => {
-    if (!value) {
-      return ''
-    }
-
-    const date = new Date(value)
-    if (Number.isNaN(date.getTime())) {
-      return value
-    }
-
-    const diffSeconds = Math.round((date.getTime() - Date.now()) / 1000)
-    const absoluteSeconds = Math.abs(diffSeconds)
-
-    if (absoluteSeconds < 60) {
-      return diffSeconds < 0 ? 'just now' : 'in a moment'
-    }
-
-    const units = [
-      { label: 'year', seconds: 60 * 60 * 24 * 365 },
-      { label: 'month', seconds: 60 * 60 * 24 * 30 },
-      { label: 'day', seconds: 60 * 60 * 24 },
-      { label: 'hour', seconds: 60 * 60 },
-      { label: 'minute', seconds: 60 },
-    ]
-
-    const unit = units.find((entry) => absoluteSeconds >= entry.seconds) || units[units.length - 1]
-    const valueInUnit = Math.round(absoluteSeconds / unit.seconds)
-    const suffix = valueInUnit === 1 ? '' : 's'
-    return diffSeconds < 0 ? `${valueInUnit} ${unit.label}${suffix} ago` : `in ${valueInUnit} ${unit.label}${suffix}`
-  }
 
   const normalizeTagText = (value) => {
     return String(value || '').trim()
@@ -918,9 +901,15 @@ function App() {
     await Promise.all(items.map((post) => loadComments(post.id)))
   }
 
+  // Losing admin status also moves the user off the Admin page.
+  const revokeAdmin = () => {
+    setIsAdmin(false)
+    setActivePage((current) => (current === 'admin' ? 'feed' : current))
+  }
+
   const loadCurrentUserSummary = async () => {
     if (!user?.id) {
-      setIsAdmin(false)
+      revokeAdmin()
       return
     }
 
@@ -932,14 +921,18 @@ function App() {
       })
 
       if (!res.ok) {
-        setIsAdmin(false)
+        revokeAdmin()
         return
       }
 
       const data = await res.json()
-      setIsAdmin(Boolean(data.is_admin))
+      if (data.is_admin) {
+        setIsAdmin(true)
+      } else {
+        revokeAdmin()
+      }
     } catch (err) {
-      setIsAdmin(false)
+      revokeAdmin()
     }
   }
 
@@ -1005,7 +998,9 @@ function App() {
   }
 
   const closeDetail = () => {
-    setActivePage(detailReturnPage || 'feed')
+    // A video opened from the Admin page must not lead a non-admin back there.
+    const returnPage = detailReturnPage === 'admin' && !isAdmin ? 'feed' : detailReturnPage
+    setActivePage(returnPage || 'feed')
     setCurrentVideo(null)
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', window.location.pathname)
@@ -1425,7 +1420,7 @@ function App() {
       return false
     }
 
-    return REQUEUEABLE_ANALYSIS_STATUSES.includes(post.analysis_status) || isStaleProcessing(post)
+    return REQUEUEABLE_ANALYSIS_STATUSES.includes(post.analysis_status) || isStaleProcessing(post, now)
   }
 
   // Reviewing is offered to the owner and to admins, matching the backend.
@@ -1775,12 +1770,6 @@ function App() {
     syncAndLoad()
   }, [isSignedIn, user?.id])
 
-  useEffect(() => {
-    if (activePage === 'admin' && !isAdmin) {
-      setActivePage('feed')
-    }
-  }, [activePage, isAdmin])
-
   // Load the queue when the admin page opens, and again on each visit rather
   // than once: what is stuck or awaiting review changes while you are away,
   // and a stale queue is worse than none -- it says "nothing to do" when
@@ -1841,7 +1830,7 @@ function App() {
           <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
           <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
         </div>
-        <span className="text-muted">{formatTimestamp(post.created_at)}</span>
+        <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
       </div>
 
       <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
@@ -1951,7 +1940,7 @@ function App() {
             <span className={style.name}>{getDisplayName(comment)}</span>
             <span className={style.handle}>@{handle}</span>
           </div>
-          <span className="text-[0.82rem] text-muted">{formatTimestamp(comment.created_at)}</span>
+          <span className="text-[0.82rem] text-muted">{formatTimestamp(comment.created_at, now)}</span>
         </div>
 
         <p className="mt-2 leading-[1.55] text-body">{comment.text}</p>
@@ -2344,7 +2333,7 @@ const MODERATION_ACCENT = {
                       {formatDuration(video.duration_seconds)}
                     </td>
                     <td className="whitespace-nowrap py-2 pr-4 text-muted">
-                      {formatTimestamp(video.created_at)}
+                      {formatTimestamp(video.created_at, now)}
                     </td>
                     <td className="max-w-[34ch] truncate py-2 text-muted" title={describeLastResult(video)}>
                       {describeLastResult(video)}
@@ -2385,7 +2374,7 @@ const MODERATION_ACCENT = {
                   <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
                   <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
                 </div>
-                <span className="text-muted">{formatTimestamp(post.created_at)}</span>
+                <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
               </div>
 
               <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
