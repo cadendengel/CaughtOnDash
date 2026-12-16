@@ -832,6 +832,9 @@ function App() {
         { headers },
       )
 
+      if (isServiceUnavailable(response)) {
+        throw new Error('Service unavailable, please try again shortly.')
+      }
       if (!response.ok) {
         throw new Error('Could not search videos.')
       }
