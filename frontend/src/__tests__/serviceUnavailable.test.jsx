@@ -246,6 +246,21 @@ describe('Feed during a service outage', () => {
     expect(feedCalls()).toBe(1)
   })
 
+  it('shows the error card and does not retry when a 200 body is not JSON (AC-6)', async () => {
+    mockFetch([
+      () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <') } }),
+    ])
+    render(<App />)
+    await advance(0)
+
+    expect(screen.getByText(/Couldn’t load the feed/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    expect(screen.queryByText('Service unavailable, retrying')).toBeNull()
+
+    await advance(62000)
+    expect(feedCalls()).toBe(1)
+  })
+
   it('cancels the pending timer on a manual Try again (AC-7)', async () => {
     mockFetch([unavailable, unavailable, () => okFeed([POST])])
     render(<App />)

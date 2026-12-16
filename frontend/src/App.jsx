@@ -794,20 +794,28 @@ function App() {
       }, delay)
     }
 
+    const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
+    let res
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      const res = await authFetch(`${API_BASE}/api/feed/`, { headers })
-      if (isSuperseded()) {
-        return []
-      }
-      if (isServiceUnavailable(res)) {
-        scheduleRetry(res.headers?.get?.('Retry-After') ?? null)
-        return []
-      }
-      if (!res.ok) {
-        setFeedStatus('error')
-        return []
-      }
+      res = await authFetch(`${API_BASE}/api/feed/`, { headers })
+    } catch (err) {
+      // Only a thrown fetch means the server could not be reached: treat it as
+      // an outage and keep retrying instead of stranding the user on an error card.
+      scheduleRetry(null)
+      return []
+    }
+    if (isSuperseded()) {
+      return []
+    }
+    if (isServiceUnavailable(res)) {
+      scheduleRetry(res.headers?.get?.('Retry-After') ?? null)
+      return []
+    }
+    if (!res.ok) {
+      setFeedStatus('error')
+      return []
+    }
+    try {
       const data = await res.json()
       const items = data.items || []
       if (isSuperseded()) {
@@ -822,10 +830,11 @@ function App() {
       setFeedStatus('loaded')
       return items
     } catch (err) {
-      // A failed first load must not masquerade as an empty feed. A thrown
-      // fetch means the server could not be reached: treat it as an outage and
-      // keep retrying instead of stranding the user on an error card.
-      scheduleRetry(null)
+      // An unreadable body on an ok response is not an outage: a failed first
+      // load must not masquerade as an empty feed, so show the error card.
+      if (!isSuperseded()) {
+        setFeedStatus('error')
+      }
     }
     return []
   }
