@@ -57,6 +57,37 @@ class FeedViewTests(TestCase):
         self.assertTrue(payload['items'][0]['liked'])
 
 
+class FeedReadyOnlyTests(TestCase):
+    """A record with no stored file must not reach the feed."""
+
+    def _video(self, status):
+        return Video.objects.create(
+            owner_clerk_user_id='user_owner', visibility='public', status=status)
+
+    def _payload(self):
+        response = self.client.get('/api/feed/')
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_feed_returns_only_ready_videos(self):
+        videos = {status: self._video(status)
+                  for status in ('pending', 'failed', 'processing', 'ready')}
+
+        payload = self._payload()
+
+        self.assertEqual(payload['count'], 1)
+        self.assertEqual([item['id'] for item in payload['items']], [str(videos['ready'].id)])
+        self.assertEqual(payload['items'][0]['status'], 'ready')
+
+    def test_feed_with_only_pending_videos_is_empty(self):
+        self._video('pending')
+
+        payload = self._payload()
+
+        self.assertEqual(payload['items'], [])
+        self.assertEqual(payload['count'], 0)
+
+
 class FeedAnalysisStateTests(TestCase):
     """The feed omitted analysis state entirely.
 
