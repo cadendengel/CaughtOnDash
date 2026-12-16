@@ -1,3 +1,4 @@
+import logging
 import math
 import os
 from uuid import UUID
@@ -34,6 +35,8 @@ from apps.store import (
     parse_json_request,
     response_envelope,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _auth_required() -> JsonResponse:
@@ -427,13 +430,16 @@ def upload_file_view(request):
     data = upload_file.read()
     try:
         public_url = upload_bytes_to_supabase(object_path, data, content_type)
-    except Exception as exc:
+    except Exception:
         # Not a 'ready' video: it already has a file, and re-sending one can be
         # refused by storage. Filtered in the UPDATE, so a parallel upload that
         # has just succeeded is not overwritten either.
         Video.objects.filter(id=video.id).exclude(status='ready').update(
             status='failed', updated_at=timezone.now())
-        return JsonResponse({'detail': f'Upload failed: {exc}'}, status=500)
+        # The exception text can carry storage's raw response and project ref:
+        # log it here, and tell the caller only that it failed.
+        logger.exception('Storing the file for video %s failed', video.id)
+        return JsonResponse({'detail': 'Could not store the video. Please try again later.'}, status=500)
 
     # Fingerprinted from the same bytes that were stored, after storage
     # accepted them, so the record never describes a file that is not there.
