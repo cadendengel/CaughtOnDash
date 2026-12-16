@@ -548,6 +548,10 @@ def video_status_view(request, video_id):
     if video.deleted_at is not None:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
+    if video.visibility == 'private' and not _can_view_private(
+            resolve_current_clerk_user_id(request), video.owner_clerk_user_id):
+        return JsonResponse({'detail': 'Video not found.'}, status=404)
+
     return JsonResponse(response_envelope('video-status', {'video': {'id': str(video.id), 'status': video.status}}), status=200)
 
 
@@ -732,11 +736,15 @@ def video_comments_view(request, video_id):
     except ValueError:
         return JsonResponse({'detail': 'Invalid video_id format.'}, status=400)
 
-    video = Video.objects.filter(id=video_uuid, deleted_at__isnull=True).values('id').first()
+    video = Video.objects.filter(id=video_uuid, deleted_at__isnull=True).values(
+        'id', 'visibility', 'owner_clerk_user_id').first()
     if video is None:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     current_clerk_user_id = resolve_current_clerk_user_id(request)
+
+    if video['visibility'] == 'private' and not _can_view_private(current_clerk_user_id, video['owner_clerk_user_id']):
+        return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     if request.method == 'GET':
         try:
@@ -855,6 +863,10 @@ def video_comment_like_view(request, comment_id):
             video__deleted_at__isnull=True,
         )
     except VideoComment.DoesNotExist:
+        return JsonResponse({'detail': 'Comment not found.'}, status=404)
+
+    if comment.video.visibility == 'private' and not _can_view_private(
+            resolve_current_clerk_user_id(request), comment.video.owner_clerk_user_id):
         return JsonResponse({'detail': 'Comment not found.'}, status=404)
 
     payload = parse_json_request(request)
