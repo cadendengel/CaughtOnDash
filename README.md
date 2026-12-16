@@ -60,6 +60,11 @@ Backend:
   its own connection, so a non-zero value can exhaust the pooler's client
   limit and fail every request with EMAXCONNSESSION. Raise it only on a direct
   connection.
+- `MAX_UPLOAD_BYTES` — largest video file `POST /api/videos/upload/` accepts,
+  in bytes, default `52428800` (50 MiB), the Supabase free plan's object limit.
+  A larger file gets a 413 before it is read. Raise it only if the storage
+  bucket's file size limit is raised too. A request whose Content-Length is
+  more than 5 MiB over it is refused before its body is parsed.
 - `ASGI_THREADS` — size of the thread pool running synchronous ORM calls,
   default `8`. Each busy thread can hold a database connection, so this
   effectively caps concurrent connections.

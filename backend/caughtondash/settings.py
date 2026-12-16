@@ -258,6 +258,10 @@ INCIDENT_ENCRYPTION_KEYS = [
     key.strip() for key in os.getenv('INCIDENT_ENCRYPTION_KEYS', '').split(',') if key.strip()
 ]
 
+# Largest video file accepted by POST /api/videos/upload/, in bytes. The default
+# is the Supabase free plan's object limit; raise it only with the bucket's.
+MAX_UPLOAD_BYTES = get_int('MAX_UPLOAD_BYTES', 50 * 1024 * 1024)
+
 CORS_ALLOW_HEADERS = list(default_headers) + [
     'x-clerk-user-id',
     'x-skip-view-count',
