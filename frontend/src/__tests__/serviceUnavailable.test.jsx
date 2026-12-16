@@ -1,4 +1,3 @@
-import React from 'react'
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 
@@ -82,7 +81,7 @@ const okFeed = (items) => ({ ok: true, status: 200, json: async () => ({ items }
 // the last one repeats once the queue runs dry.
 const mockFetch = (feedResponses, overrides = {}) => {
   const queue = [...feedResponses]
-  global.fetch = vi.fn((url, options = {}) => {
+  globalThis.fetch = vi.fn((url, options = {}) => {
     const u = String(url)
     for (const [fragment, answer] of Object.entries(overrides)) {
       if (u.includes(fragment)) {
@@ -100,8 +99,8 @@ const mockFetch = (feedResponses, overrides = {}) => {
   })
 }
 
-const feedCalls = () => global.fetch.mock.calls.filter(([u]) => String(u).includes('/api/feed/')).length
-const searchCalls = () => global.fetch.mock.calls.filter(([u]) => String(u).includes('/api/videos/search/')).length
+const feedCalls = () => globalThis.fetch.mock.calls.filter(([u]) => String(u).includes('/api/feed/')).length
+const searchCalls = () => globalThis.fetch.mock.calls.filter(([u]) => String(u).includes('/api/videos/search/')).length
 
 const advance = async (ms) => {
   await act(() => vi.advanceTimersByTimeAsync(ms))

@@ -49,6 +49,8 @@ jobs:
       - run: python manage.py test apps
 
   frontend:
+    # Keep this name: main's branch protection requires the check 'Frontend (tests and build)'.
+    # The job also runs lint; renaming it would leave that required check pending forever.
     name: Frontend (tests and build)
     runs-on: ubuntu-latest
     defaults:
@@ -62,6 +64,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npx vitest run
       - run: npm run build
       # Shipped dependencies only: dev tooling never reaches a browser.

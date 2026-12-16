@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SignIn, UserButton } from '@clerk/react'
 import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
@@ -191,7 +191,6 @@ function App() {
   const [searchError, setSearchError] = useState('')
   const [searchHasSearched, setSearchHasSearched] = useState(false)
   const [commentsByPostId, setCommentsByPostId] = useState({})
-  const [commentsVisibleByPostId, setCommentsVisibleByPostId] = useState({})
   const [commentDraftsByPostId, setCommentDraftsByPostId] = useState({})
   const [replyDraftsByCommentId, setReplyDraftsByCommentId] = useState({})
   const [replyComposerOpenByCommentId, setReplyComposerOpenByCommentId] = useState({})
@@ -737,7 +736,7 @@ function App() {
       await authFetch(`${API_BASE}/api/videos/${videoId}/view/`, {
         method: 'POST',
       })
-    } catch (err) {
+    } catch {
       // ignore view-count failures for now
     }
   }
@@ -781,7 +780,7 @@ function App() {
     let res
     try {
       res = await authFetch(`${API_BASE}/api/feed/`, { headers })
-    } catch (err) {
+    } catch {
       // Only a thrown fetch means the server could not be reached: treat it as
       // an outage and keep retrying instead of stranding the user on an error card.
       scheduleRetry(null)
@@ -812,7 +811,7 @@ function App() {
       setPosts(items)
       setFeedStatus('loaded')
       return items
-    } catch (err) {
+    } catch {
       // An unreadable body on an ok response is not an outage: a failed first
       // load must not masquerade as an empty feed, so show the error card.
       if (!isSuperseded()) {
@@ -876,7 +875,7 @@ function App() {
       const items = data.items || []
       setCommentsByPostId((current) => ({ ...current, [videoId]: items }))
       return items
-    } catch (err) {
+    } catch {
       // ignore for now
     } finally {
       setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: false }))
@@ -931,7 +930,7 @@ function App() {
       } else {
         revokeAdmin()
       }
-    } catch (err) {
+    } catch {
       revokeAdmin()
     }
   }
@@ -966,7 +965,7 @@ function App() {
       setCurrentVideo(video)
       // preload comments for the detail page
       await loadComments(videoId)
-    } catch (err) {
+    } catch {
       // ignore
     } finally {
       if (!skipViewCount) {
@@ -981,7 +980,6 @@ function App() {
 
     setDetailReturnPage(returnPage || 'feed')
     setActivePage('detail')
-    setCommentsVisibleByPostId((current) => ({ ...current, [videoId]: true }))
     if (updateHistory && typeof window !== 'undefined') {
       window.history.pushState({}, '', getDetailUrl(videoId))
     }
@@ -1101,7 +1099,7 @@ function App() {
         ...current,
         [videoId]: normalizeTagObjects(updatedVideo.tags || tags),
       }))
-    } catch (err) {
+    } catch {
       // ignore for now
     } finally {
       setAdminTagSavingByPostId((current) => ({ ...current, [videoId]: false }))
@@ -1127,7 +1125,7 @@ function App() {
       window.setTimeout(() => {
         setShareStatusByPostId((current) => ({ ...current, [post.id]: '' }))
       }, 1400)
-    } catch (err) {
+    } catch {
       setShareStatusByPostId((current) => ({ ...current, [post.id]: 'failed' }))
       window.setTimeout(() => {
         setShareStatusByPostId((current) => ({ ...current, [post.id]: '' }))
@@ -1225,19 +1223,6 @@ function App() {
     )
   }
 
-  const toggleComments = async (videoId) => {
-    if (!videoId) {
-      return
-    }
-
-    const nextVisible = !commentsVisibleByPostId[videoId]
-    setCommentsVisibleByPostId((current) => ({ ...current, [videoId]: nextVisible }))
-
-    if (nextVisible && !commentsByPostId[videoId]) {
-      await loadComments(videoId)
-    }
-  }
-
   const updateCommentTree = (comments, commentId, updater) => {
     return (comments || []).map((comment) => {
       if (comment.id === commentId) {
@@ -1305,7 +1290,7 @@ function App() {
           liked: result.liked ?? comment.liked,
         })),
       }))
-    } catch (err) {
+    } catch {
       // ignore for now
     } finally {
       setCommentLikeLoadingByCommentId((current) => ({ ...current, [commentId]: false }))
@@ -1345,7 +1330,7 @@ function App() {
       closeReplyComposer(parentComment.id)
       await loadVideoDetail(videoId, { skipViewCount: true })
       await loadFeed()
-    } catch (err) {
+    } catch {
       // ignore for now
     } finally {
       setReplyLoadingByCommentId((current) => ({ ...current, [parentComment.id]: false }))
@@ -1400,7 +1385,7 @@ function App() {
             : post,
         ),
       )
-    } catch (err) {
+    } catch {
       // ignore for now
     } finally {
       setLikeLoadingByPostId((current) => ({ ...current, [videoId]: false }))
@@ -1660,7 +1645,7 @@ function App() {
         closeDetail()
       }
       await loadFeed()
-    } catch (err) {
+    } catch {
       // ignore for now
     }
   }
@@ -1687,7 +1672,7 @@ function App() {
       if (currentVideo?.id === videoId) {
         await loadVideoDetail(videoId, { skipViewCount: true })
       }
-    } catch (err) {
+    } catch {
       // ignore for now
     }
   }
@@ -1723,7 +1708,7 @@ function App() {
       setCommentDraftsByPostId((current) => ({ ...current, [videoId]: '' }))
       await loadVideoDetail(videoId, { skipViewCount: true })
       await loadFeed()
-    } catch (err) {
+    } catch {
       // ignore for now
     } finally {
       setCommentLoadingByPostId((current) => ({ ...current, [videoId]: false }))
@@ -1743,7 +1728,7 @@ function App() {
         },
         body: JSON.stringify(identityPayload),
       })
-    } catch (err) {
+    } catch {
       // ignore bootstrap failures for now
     }
   }
@@ -2381,7 +2366,7 @@ const MODERATION_ACCENT = {
 
               {renderTagPills(post.id, adminTagEditsByPostId[post.id] || post.tags || [], { editable: true })}
 
-              {Boolean(tagsExpandedByPostId[post.id]) ? renderTagEditor(post.id, post.tags || []) : null}
+              {tagsExpandedByPostId[post.id] ? renderTagEditor(post.id, post.tags || []) : null}
 
               {renderAnalysisStatus(post)}
 
