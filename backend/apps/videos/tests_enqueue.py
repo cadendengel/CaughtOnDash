@@ -46,9 +46,10 @@ class UploadEnqueuesAnalysisTests(TestCase):
     def _create_video_record(self):
         response = self.client.post(
             '/api/videos/upload-url/',
-            data=json.dumps({'clerk_user_id': 'user_owner', 'title': 'Clip',
+            data=json.dumps({'title': 'Clip',
                              'original_filename': 'dash.mp4'}),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='user_owner',
         )
         return response.json()['video']['id']
 

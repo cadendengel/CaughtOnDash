@@ -13,8 +13,9 @@ TAKEN = {'detail': 'That username is taken. Please try again.'}
 SECOND = 'user_2second9XyZ12'
 
 
-def _post(client, path, body):
-    return client.post(path, data=json.dumps(body), content_type='application/json')
+def _post(client, path, body, caller):
+    return client.post(path, data=json.dumps(body), content_type='application/json',
+                       HTTP_X_CLERK_USER_ID=caller)
 
 
 class UniqueUsernameTests(TestCase):
@@ -26,7 +27,7 @@ class UniqueUsernameTests(TestCase):
         )
 
     def _bootstrap(self, cid, **fields):
-        return _post(self.client, '/api/auth/bootstrap/', {'clerk_user_id': cid, **fields})
+        return _post(self.client, '/api/auth/bootstrap/', fields, cid)
 
     # AC-1
     def test_second_user_with_same_name_can_bootstrap(self):
@@ -40,7 +41,7 @@ class UniqueUsernameTests(TestCase):
     # AC-2
     def test_second_user_can_request_upload_url(self):
         r = _post(self.client, '/api/videos/upload-url/',
-                  {'clerk_user_id': SECOND, 'username': 'johnsmith', 'title': 'Clip'})
+                  {'username': 'johnsmith', 'title': 'Clip'}, SECOND)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(Video.objects.filter(owner_clerk_user_id=SECOND).count(), 1)
         self.assertEqual(Profile.objects.get(clerk_user_id=SECOND).username, 'johnsmith_9xyz12')
@@ -51,7 +52,7 @@ class UniqueUsernameTests(TestCase):
         Profile.objects.create(clerk_user_id=SECOND, email='s@example.com',
                                username='keepme', display_name='Keep')
         r = _post(self.client, '/api/videos/upload-url/',
-                  {'clerk_user_id': SECOND, 'username': 'johnsmith', 'title': 'Clip'})
+                  {'username': 'johnsmith', 'title': 'Clip'}, SECOND)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(Profile.objects.get(clerk_user_id=SECOND).username, 'keepme')
 
@@ -147,8 +148,9 @@ class UniqueUsernameTests(TestCase):
         with mock.patch('apps.accounts.views.unique_username', return_value='johnsmith'):
             r = self.client.patch(
                 '/api/auth/profile/me/',
-                data=json.dumps({'clerk_user_id': SECOND, 'username': 'johnsmith'}),
+                data=json.dumps({'username': 'johnsmith'}),
                 content_type='application/json',
+                HTTP_X_CLERK_USER_ID=SECOND,
             )
         self.assertEqual(r.status_code, 409)
         self.assertEqual(r.json(), TAKEN)
@@ -157,7 +159,7 @@ class UniqueUsernameTests(TestCase):
     def test_upload_url_unresolvable_clash_answers_409_and_creates_no_video(self):
         with mock.patch('apps.videos.views.unique_username', return_value='johnsmith'):
             r = _post(self.client, '/api/videos/upload-url/',
-                      {'clerk_user_id': SECOND, 'username': 'johnsmith', 'title': 'Clip'})
+                      {'username': 'johnsmith', 'title': 'Clip'}, SECOND)
         self.assertEqual(r.status_code, 409)
         self.assertEqual(r.json(), TAKEN)
         self.assertEqual(Video.objects.count(), 0)
