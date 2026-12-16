@@ -3,6 +3,7 @@ import { SignIn, UserButton } from '@clerk/react'
 import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
+import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import {
   ACTION_ROW,
   CARD,
@@ -206,6 +207,16 @@ function App() {
   const [uploadSuccess, setUploadSuccess] = useState('')
   const [uploading, setUploading] = useState(false)
   const viewedVideoIdsRef = useRef(new Set())
+  // Feed outage retry: one pending timer at most, cleared on success, on any
+  // new loadFeed call and on unmount. mountedRef is set inside the effect (not
+  // as the initial value) so StrictMode's mount/unmount/mount keeps working.
+  const feedRetryTimerRef = useRef(null)
+  const feedRetryAttemptRef = useRef(0)
+  // Each loadFeed call takes a sequence number; only the latest call may touch
+  // feed state or schedule a retry, so a superseded in-flight request (say a
+  // slow timer retry overtaken by "Try again") cannot undo the newer outcome.
+  const feedRequestSeqRef = useRef(0)
+  const mountedRef = useRef(false)
   const [currentVideo, setCurrentVideo] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailReturnPage, setDetailReturnPage] = useState('feed')
@@ -748,24 +759,82 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      window.clearTimeout(feedRetryTimerRef.current)
+      feedRetryTimerRef.current = null
+    }
+  }, [])
+
   const loadFeed = async () => {
-    setFeedStatus((current) => (current === 'loaded' ? current : 'loading'))
-    try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      const res = await authFetch(`${API_BASE}/api/feed/`, { headers })
-      if (!res.ok) {
-        setFeedStatus('error')
-        return []
+    // Any load (timer, "Try again", or a refresh after a mutation) replaces the
+    // pending retry, so at most one timer is ever scheduled.
+    window.clearTimeout(feedRetryTimerRef.current)
+    feedRetryTimerRef.current = null
+    feedRequestSeqRef.current += 1
+    const requestSeq = feedRequestSeqRef.current
+    const isSuperseded = () => requestSeq !== feedRequestSeqRef.current
+    setFeedStatus((current) => (current === 'loaded' || current === 'unavailable' ? current : 'loading'))
+
+    // A 503 or a network failure is an outage: show the reconnecting state and
+    // try again with backoff. Only GET /api/feed/ is ever retried this way.
+    const scheduleRetry = (retryAfter) => {
+      if (!mountedRef.current || isSuperseded()) {
+        return
       }
+      setFeedStatus('unavailable')
+      window.clearTimeout(feedRetryTimerRef.current)
+      const delay = retryDelayMs(feedRetryAttemptRef.current, retryAfter)
+      feedRetryAttemptRef.current += 1
+      feedRetryTimerRef.current = window.setTimeout(() => {
+        feedRetryTimerRef.current = null
+        loadFeed()
+      }, delay)
+    }
+
+    const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
+    let res
+    try {
+      res = await authFetch(`${API_BASE}/api/feed/`, { headers })
+    } catch (err) {
+      // Only a thrown fetch means the server could not be reached: treat it as
+      // an outage and keep retrying instead of stranding the user on an error card.
+      scheduleRetry(null)
+      return []
+    }
+    if (isSuperseded()) {
+      return []
+    }
+    if (isServiceUnavailable(res)) {
+      scheduleRetry(res.headers?.get?.('Retry-After') ?? null)
+      return []
+    }
+    if (!res.ok) {
+      setFeedStatus('error')
+      return []
+    }
+    try {
       const data = await res.json()
       const items = data.items || []
+      if (isSuperseded()) {
+        // A newer load owns the feed state; hand the items back to the caller
+        // without applying them.
+        return items
+      }
+      window.clearTimeout(feedRetryTimerRef.current)
+      feedRetryTimerRef.current = null
+      feedRetryAttemptRef.current = 0
       setPosts(items)
       setFeedStatus('loaded')
       return items
     } catch (err) {
-      // A failed first load must not masquerade as an empty feed; surface it so
-      // the user can retry instead of being stuck on the empty-state.
-      setFeedStatus('error')
+      // An unreadable body on an ok response is not an outage: a failed first
+      // load must not masquerade as an empty feed, so show the error card.
+      if (!isSuperseded()) {
+        setFeedStatus('error')
+      }
     }
     return []
   }
@@ -789,6 +858,9 @@ function App() {
         { headers },
       )
 
+      if (isServiceUnavailable(response)) {
+        throw new Error('Service unavailable, please try again shortly.')
+      }
       if (!response.ok) {
         throw new Error('Could not search videos.')
       }
@@ -2551,6 +2623,15 @@ const MODERATION_ACCENT = {
             Try again
           </button>
         </div>
+      ) : posts.length === 0 && feedStatus === 'unavailable' ? (
+        <div className={`${CARD} p-6 ${CARD_COPY}`}>
+          <p className={EYEBROW}>Reconnecting</p>
+          <h3>Service unavailable, retrying</h3>
+          <p>We'll reconnect automatically.</p>
+          <button type="button" className={PRIMARY_BTN} onClick={() => loadFeed()}>
+            Try again
+          </button>
+        </div>
       ) : posts.length === 0 ? (
         <div className={`${CARD} p-6 ${CARD_COPY}`}>
           <p className={EYEBROW}>No posts yet</p>
@@ -2568,7 +2649,12 @@ const MODERATION_ACCENT = {
           </button>
         </div>
       ) : (
-        <div className="grid gap-4">{posts.map(renderPostCard)}</div>
+        <>
+          {feedStatus === 'unavailable' ? (
+            <p role="status" className={FORM_MESSAGE_ERROR}>Service unavailable, retrying</p>
+          ) : null}
+          <div className="grid gap-4">{posts.map(renderPostCard)}</div>
+        </>
       )}
     </section>
   )
