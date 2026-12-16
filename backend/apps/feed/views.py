@@ -6,23 +6,12 @@ from django.http import JsonResponse
 from django.db.models import Count, Q
 
 from apps.accounts.models import Profile
+from apps.accounts.public_identity import fallback_identity_display
 from apps.videos.classification import dashcam_classification
 from apps.videos.models import Video, VideoLike
 from apps.videos.tagging import serialize_video_tags
 from apps.videos.views import _derived_state_fields
 from apps.store import current_clerk_user_id as resolve_current_clerk_user_id, response_envelope
-
-
-def _fallback_identity_display(clerk_user_id: str) -> tuple[str, str]:
-    normalized = str(clerk_user_id or '').strip()
-    if not normalized:
-        return ('dash_user', 'Dash User')
-
-    safe_tail = normalized.split('_')[-1][-6:].lower()
-    if not safe_tail:
-        return ('dash_user', 'Dash User')
-
-    return (f'dash_{safe_tail}', f'Dash User {safe_tail.upper()}')
 
 
 MAX_PAGE_SIZE = 100
@@ -136,7 +125,7 @@ def feed_view(request):
     items = []
     for video in videos:
         profile = profiles_by_clerk_id.get(video['owner_clerk_user_id'])
-        fallback_username, fallback_display_name = _fallback_identity_display(video['owner_clerk_user_id'])
+        fallback_username, fallback_display_name = fallback_identity_display(video['owner_clerk_user_id'])
         item = {
             'id': str(video['id']),
             'owner_clerk_user_id': video['owner_clerk_user_id'],

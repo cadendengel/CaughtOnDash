@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
+from apps.accounts.public_identity import looks_like_clerk_identifier
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -67,14 +69,6 @@ def _header_value(request, *names: str) -> str:
     return ''
 
 
-def _looks_like_clerk_identifier(value: str | None) -> bool:
-    if not value:
-        return False
-
-    text = str(value).strip().lower()
-    return text.startswith('user_') or text.startswith('org_')
-
-
 def _derive_username(email: str, display_name: str) -> str:
     email_local_part = email.split('@', 1)[0].strip().lower().replace(' ', '_')
     display_slug = ''.join(character for character in display_name.lower() if character.isalnum())
@@ -82,7 +76,7 @@ def _derive_username(email: str, display_name: str) -> str:
     if display_slug:
         return display_slug
 
-    if email_local_part and not _looks_like_clerk_identifier(email_local_part):
+    if email_local_part and not looks_like_clerk_identifier(email_local_part):
         return email_local_part
 
     return 'dashuser'
@@ -159,7 +153,7 @@ def get_identity(request, payload: dict[str, Any] | None = None) -> dict[str, st
         or request.GET.get('username')
         or _derive_username(email, display_name)
     )
-    username = username_candidate if not _looks_like_clerk_identifier(username_candidate) else _derive_username(email, display_name)
+    username = username_candidate if not looks_like_clerk_identifier(username_candidate) else _derive_username(email, display_name)
     avatar_url = payload.get('avatar_url') or request.GET.get('avatar_url') or ''
 
     return {
