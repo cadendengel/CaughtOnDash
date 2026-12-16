@@ -56,6 +56,24 @@ Example:
 VITE_API_BASE=http://localhost:8000
 ```
 
+### Dev sign-in without Clerk (`VITE_DEV_AUTH_USER_ID`)
+
+To use the signed-in screens locally without a Clerk key, set `VITE_DEV_AUTH_USER_ID` to any id.
+The app skips Clerk, treats you as signed in as that id (shown as a "Dev user: <id>" badge in the
+header), and sends it to the backend in the `X-Clerk-User-Id` header with no session token.
+
+```bash
+VITE_DEV_AUTH_USER_ID=dev-qa npm run dev
+```
+
+- It works only under the Vite dev server. `vite build` ignores it: the stub is removed from
+  production builds and the variable never reaches `dist/`.
+- It needs the local backend with `REQUIRE_CLERK_JWT` off (the default with no `.env`); a backend
+  that requires a Clerk token rejects the header.
+- If the dev server runs on another origin than `http://localhost:5173`, add that origin to the
+  backend's `CORS_ALLOWED_ORIGINS`.
+- There is no sign-out: unset the variable and restart the dev server to use Clerk again.
+
 ## Notes
 
 - The app expects Clerk user identity to be available in the browser.
