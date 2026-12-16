@@ -19,6 +19,8 @@ import {
   normalizeTagText,
   removeTagAtIndex,
 } from './videoFormat'
+import { CommentNode } from './comments/CommentNode'
+import { useComments } from './comments/useComments'
 import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from './components/VideoInfo'
 import { canOpenIncident, canRequestAnalysis, canReview } from './permissions'
 import {
@@ -33,7 +35,6 @@ import {
   COMMENTS_PANEL,
   COMMENT_FORM,
   COMMENT_INPUT,
-  COMMENT_STYLES,
   DANGER_BTN,
   EYEBROW,
   FORM_ACTIONS,
@@ -92,15 +93,7 @@ function App() {
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [searchHasSearched, setSearchHasSearched] = useState(false)
-  const [commentsByPostId, setCommentsByPostId] = useState({})
-  const [commentDraftsByPostId, setCommentDraftsByPostId] = useState({})
-  const [replyDraftsByCommentId, setReplyDraftsByCommentId] = useState({})
-  const [replyComposerOpenByCommentId, setReplyComposerOpenByCommentId] = useState({})
-  const [loadingCommentsByPostId, setLoadingCommentsByPostId] = useState({})
   const [likeLoadingByPostId, setLikeLoadingByPostId] = useState({})
-  const [commentLoadingByPostId, setCommentLoadingByPostId] = useState({})
-  const [commentLikeLoadingByCommentId, setCommentLikeLoadingByCommentId] = useState({})
-  const [replyLoadingByCommentId, setReplyLoadingByCommentId] = useState({})
   const viewedVideoIdsRef = useRef(new Set())
   // Feed outage retry: one pending timer at most, cleared on success, on any
   // new loadFeed call and on unmount. mountedRef is set inside the effect (not
@@ -222,6 +215,16 @@ function App() {
     display_name: clerkDisplayName,
     avatar_url: user?.imageUrl || '',
   }
+
+  const comments = useComments({
+    authFetch,
+    apiBase: API_BASE,
+    identityPayload,
+    userId: user?.id,
+    isAdmin,
+    // An arrow, so it reads handleCommentsChanged (declared further down) at call time.
+    onChanged: (videoId) => handleCommentsChanged(videoId),
+  })
 
   const markVideoViewed = async (videoId) => {
     if (!videoId || viewedVideoIdsRef.current.has(videoId)) {
@@ -415,28 +418,6 @@ function App() {
     }
   }
 
-  const loadComments = async (videoId) => {
-    if (!videoId) {
-      return
-    }
-
-    setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: true }))
-    try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      const res = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`, { headers })
-      if (!res.ok) return
-      const data = await res.json()
-      const items = data.items || []
-      setCommentsByPostId((current) => ({ ...current, [videoId]: items }))
-      return items
-    } catch {
-      // ignore for now
-    } finally {
-      setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: false }))
-    }
-    return []
-  }
-
   const loadAdminOverview = async () => {
     const items = await loadFeed()
     setAdminTagEditsByPostId(
@@ -451,7 +432,7 @@ function App() {
         return accumulator
       }, {}),
     )
-    await Promise.all(items.map((post) => loadComments(post.id)))
+    await Promise.all(items.map((post) => comments.loadComments(post.id)))
   }
 
   // Losing admin status also moves the user off the Admin page.
@@ -518,7 +499,7 @@ function App() {
       const video = (data.payload && data.payload.video) || data.video || null
       setCurrentVideo(video)
       // preload comments for the detail page
-      await loadComments(videoId)
+      await comments.loadComments(videoId)
     } catch {
       // ignore
     } finally {
@@ -526,6 +507,19 @@ function App() {
         setDetailLoading(false)
       }
     }
+  }
+
+  // After a comment is posted, replied to or deleted: refresh the open detail
+  // (without counting a view) and the feed.
+  const handleCommentsChanged = async (videoId) => {
+    if (currentVideo?.id === videoId) {
+      await loadVideoDetail(videoId, { skipViewCount: true })
+    } else {
+      // Not the open detail (the Admin list): loadVideoDetail would have
+      // reloaded the thread, so reload it here.
+      await comments.loadComments(videoId)
+    }
+    await loadFeed()
   }
 
   const openDetail = async (videoId, options = {}) => {
@@ -719,120 +713,6 @@ function App() {
         </div>
       </div>
     )
-  }
-
-  const updateCommentTree = (comments, commentId, updater) => {
-    return (comments || []).map((comment) => {
-      if (comment.id === commentId) {
-        return updater(comment)
-      }
-
-      if (Array.isArray(comment.replies) && comment.replies.length > 0) {
-        return {
-          ...comment,
-          replies: updateCommentTree(comment.replies, commentId, updater),
-        }
-      }
-
-      return comment
-    })
-  }
-
-  const openReplyComposer = (commentId, username) => {
-    const replyHandle = username ? `@${username}` : ''
-    setReplyComposerOpenByCommentId((current) => ({ ...current, [commentId]: true }))
-    setReplyDraftsByCommentId((current) => {
-      const existingDraft = current[commentId] || ''
-      if (existingDraft.trim().length > 0) {
-        return current
-      }
-
-      return {
-        ...current,
-        [commentId]: replyHandle ? `${replyHandle} ` : '',
-      }
-    })
-  }
-
-  const closeReplyComposer = (commentId) => {
-    setReplyComposerOpenByCommentId((current) => ({ ...current, [commentId]: false }))
-  }
-
-  const toggleCommentLike = async (videoId, commentId) => {
-    if (!videoId || !commentId || commentLikeLoadingByCommentId[commentId]) {
-      return
-    }
-
-    setCommentLikeLoadingByCommentId((current) => ({ ...current, [commentId]: true }))
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/comments/${commentId}/like/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(identityPayload),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not update comment like.')
-      }
-
-      const data = await response.json()
-      const result = data.comment || {}
-
-      setCommentsByPostId((current) => ({
-        ...current,
-        [videoId]: updateCommentTree(current[videoId] || [], commentId, (comment) => ({
-          ...comment,
-          likes_count: result.likes_count ?? comment.likes_count,
-          liked: result.liked ?? comment.liked,
-        })),
-      }))
-    } catch {
-      // ignore for now
-    } finally {
-      setCommentLikeLoadingByCommentId((current) => ({ ...current, [commentId]: false }))
-    }
-  }
-
-  const handleReplySubmit = async (videoId, parentComment, event) => {
-    event.preventDefault()
-    if (!videoId || !parentComment?.id || replyLoadingByCommentId[parentComment.id]) {
-      return
-    }
-
-    const text = (replyDraftsByCommentId[parentComment.id] || '').trim()
-    if (!text) {
-      return
-    }
-
-    setReplyLoadingByCommentId((current) => ({ ...current, [parentComment.id]: true }))
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...identityPayload,
-          text,
-          parent_comment_id: parentComment.id,
-        }),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not post reply.')
-      }
-
-      setReplyDraftsByCommentId((current) => ({ ...current, [parentComment.id]: '' }))
-      closeReplyComposer(parentComment.id)
-      await loadVideoDetail(videoId, { skipViewCount: true })
-      await loadFeed()
-    } catch {
-      // ignore for now
-    } finally {
-      setReplyLoadingByCommentId((current) => ({ ...current, [parentComment.id]: false }))
-    }
   }
 
   const toggleLike = async (videoId) => {
@@ -1100,82 +980,13 @@ function App() {
       }
 
       setPosts((current) => current.filter((post) => post.id !== videoId))
-      setCommentsByPostId((current) => {
-        const next = { ...current }
-        delete next[videoId]
-        return next
-      })
+      comments.removeVideo(videoId)
       if (currentVideo?.id === videoId) {
         closeDetail()
       }
       await loadFeed()
     } catch {
       // ignore for now
-    }
-  }
-
-  const deleteAdminComment = async (videoId, commentId) => {
-    if (!isAdmin || !videoId || !commentId) {
-      return
-    }
-
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/comments/${commentId}/`, {
-        method: 'DELETE',
-        headers: {
-          'X-Clerk-User-Id': user?.id || '',
-        },
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not delete comment.')
-      }
-
-      await loadComments(videoId)
-      await loadFeed()
-      if (currentVideo?.id === videoId) {
-        await loadVideoDetail(videoId, { skipViewCount: true })
-      }
-    } catch {
-      // ignore for now
-    }
-  }
-
-  const handleCommentSubmit = async (videoId, event) => {
-    event.preventDefault()
-    if (!videoId || commentLoadingByPostId[videoId]) {
-      return
-    }
-
-    const text = (commentDraftsByPostId[videoId] || '').trim()
-    if (!text) {
-      return
-    }
-
-    setCommentLoadingByPostId((current) => ({ ...current, [videoId]: true }))
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...identityPayload,
-          text,
-        }),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not post comment.')
-      }
-
-      setCommentDraftsByPostId((current) => ({ ...current, [videoId]: '' }))
-      await loadVideoDetail(videoId, { skipViewCount: true })
-      await loadFeed()
-    } catch {
-      // ignore for now
-    } finally {
-      setCommentLoadingByPostId((current) => ({ ...current, [videoId]: false }))
     }
   }
 
@@ -1294,93 +1105,6 @@ function App() {
       onDecideApproval={(id, approve) => decideApproval(id, approve)}
     />
   )
-
-  const renderCommentNode = (comment, videoId, depth = 0, showAdminActions = false) => {
-    const handle = getHandle(comment)
-    const isReply = depth > 0
-    // The admin list is the only place showAdminActions is set, and it is
-    // also the only place the stacked styling applies, so it selects both.
-    const style = showAdminActions ? COMMENT_STYLES.admin : COMMENT_STYLES.detail
-
-    return (
-      <article
-        key={comment.id}
-        className={[
-          style.card,
-          isReply ? 'ml-[18px] border-l-2 border-l-ink/10 pl-3.5 max-[640px]:ml-3 max-[640px]:pl-2.5' : '',
-        ].join(' ')}
-      >
-        <div className={style.head}>
-          <div className={style.authorBlock}>
-            <span className={style.name}>{getDisplayName(comment)}</span>
-            <span className={style.handle}>@{handle}</span>
-          </div>
-          <span className="text-[0.82rem] text-muted">{formatTimestamp(comment.created_at, now)}</span>
-        </div>
-
-        <p className="mt-2 leading-[1.55] text-body">{comment.text}</p>
-
-        <div className="mt-2 flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={comment.liked ? `${GHOST_BTN} ${GHOST_BTN_ACTIVE}` : GHOST_BTN}
-            onClick={() => toggleCommentLike(videoId, comment.id)}
-            disabled={commentLikeLoadingByCommentId[comment.id]}
-            aria-pressed={Boolean(comment.liked)}
-          >
-            {comment.liked ? 'Unlike' : 'Like'} · {comment.likes_count || 0}
-          </button>
-
-          {!isReply ? (
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => openReplyComposer(comment.id, handle)}
-            >
-              Reply
-            </button>
-          ) : null}
-
-          {showAdminActions && isAdmin ? (
-            <button type="button" className={DANGER_BTN} onClick={() => deleteAdminComment(videoId, comment.id)}>
-              Delete
-            </button>
-          ) : null}
-        </div>
-
-        {!isReply && replyComposerOpenByCommentId[comment.id] ? (
-          <form className={`${COMMENT_FORM} mt-2`} onSubmit={(event) => handleReplySubmit(videoId, comment, event)}>
-            <textarea
-              className={COMMENT_INPUT}
-              value={replyDraftsByCommentId[comment.id] || ''}
-              onChange={(event) =>
-                setReplyDraftsByCommentId((current) => ({
-                  ...current,
-                  [comment.id]: event.target.value,
-                }))
-              }
-              rows="2"
-              placeholder={`Reply to @${handle}`}
-            />
-            <div className="mt-0 flex flex-wrap gap-2">
-              <button type="submit" className={`${PRIMARY_BTN} mt-0 justify-self-start`} disabled={replyLoadingByCommentId[comment.id]}>
-                {replyLoadingByCommentId[comment.id] ? 'Posting...' : 'Reply'}
-              </button>
-              <button type="button" className={SECONDARY_BTN} onClick={() => closeReplyComposer(comment.id)}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        ) : null}
-
-        {!isReply && Array.isArray(comment.replies) && comment.replies.length > 0 ? (
-          <div className="mt-3 grid gap-2">
-            {comment.replies.map((reply) => renderCommentNode(reply, videoId, depth + 1, showAdminActions))}
-          </div>
-        ) : null}
-      </article>
-    )
-  }
 
 const formatDuration = (seconds) => {
   const total = Number(seconds) || 0
@@ -1774,16 +1498,18 @@ const MODERATION_ACCENT = {
               </div>
 
               <div className={`${COMMENTS_PANEL} mt-0 rounded-panel p-4 max-[640px]:p-3`}>
-                {loadingCommentsByPostId[post.id] ? (
+                {comments.loadingCommentsByPostId[post.id] ? (
                   <p className={COMMENTS_EMPTY}>Loading comments...</p>
                 ) : null}
 
-                {!loadingCommentsByPostId[post.id] && (commentsByPostId[post.id] || []).length === 0 ? (
+                {!comments.loadingCommentsByPostId[post.id] && (comments.commentsByPostId[post.id] || []).length === 0 ? (
                   <p className={COMMENTS_EMPTY}>No comments yet.</p>
                 ) : null}
 
                 <div className="grid gap-2">
-                  {(commentsByPostId[post.id] || []).map((comment) => renderCommentNode(comment, post.id, 0, true))}
+                  {(comments.commentsByPostId[post.id] || []).map((comment) => (
+                    <CommentNode key={comment.id} comment={comment} videoId={post.id} showAdminActions comments={comments} now={now} />
+                  ))}
                 </div>
               </div>
             </article>
@@ -1986,33 +1712,30 @@ const MODERATION_ACCENT = {
         ) : null}
 
         <div className={`${COMMENTS_PANEL} mt-3 rounded-card p-4 max-h-[min(58vh,560px)] overflow-auto bg-white/85 shadow-[0_10px_28px_rgba(15,23,42,0.08)] backdrop-blur-md max-[640px]:max-h-[52vh] max-[640px]:rounded-card max-[640px]:p-3`}>
-          {loadingCommentsByPostId[video.id] ? (
+          {comments.loadingCommentsByPostId[video.id] ? (
             <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>Loading comments...</p>
           ) : null}
 
-          {!loadingCommentsByPostId[video.id] && (commentsByPostId[video.id] || []).length === 0 ? (
+          {!comments.loadingCommentsByPostId[video.id] && (comments.commentsByPostId[video.id] || []).length === 0 ? (
             <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>No comments yet. Be the first to reply.</p>
           ) : null}
 
           <div className="grid gap-2">
-            {(commentsByPostId[video.id] || []).map((comment) => renderCommentNode(comment, video.id))}
+            {(comments.commentsByPostId[video.id] || []).map((comment) => (
+              <CommentNode key={comment.id} comment={comment} videoId={video.id} comments={comments} now={now} />
+            ))}
           </div>
 
-          <form className={COMMENT_FORM} onSubmit={(event) => handleCommentSubmit(video.id, event)}>
+          <form className={COMMENT_FORM} onSubmit={(event) => comments.submitComment(video.id, event)}>
             <textarea
               className={COMMENT_INPUT}
-              value={commentDraftsByPostId[video.id] || ''}
-              onChange={(event) =>
-                setCommentDraftsByPostId((current) => ({
-                  ...current,
-                  [video.id]: event.target.value,
-                }))
-              }
+              value={comments.commentDraftsByPostId[video.id] || ''}
+              onChange={(event) => comments.setCommentDraft(video.id, event.target.value)}
               rows="3"
               placeholder="Add a comment..."
             />
-            <button type="submit" className={PRIMARY_BTN} disabled={commentLoadingByPostId[video.id]}>
-              {commentLoadingByPostId[video.id] ? 'Posting...' : 'Post comment'}
+            <button type="submit" className={PRIMARY_BTN} disabled={comments.commentLoadingByPostId[video.id]}>
+              {comments.commentLoadingByPostId[video.id] ? 'Posting...' : 'Post comment'}
             </button>
           </form>
         </div>
