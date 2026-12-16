@@ -2484,14 +2484,21 @@ const MODERATION_ACCENT = {
         formData.append('thumbnail', poster, 'poster.jpg')
       }
 
-      const uploadResponse = await authFetch(`${API_BASE}/api/videos/upload/`, {
-        method: 'POST',
-        body: formData,
-      })
+      try {
+        const uploadResponse = await authFetch(`${API_BASE}/api/videos/upload/`, {
+          method: 'POST',
+          body: formData,
+        })
 
-      if (!uploadResponse.ok) {
-        const failure = await uploadResponse.json().catch(() => ({}))
-        throw new Error(failure.detail || 'Upload failed.')
+        if (!uploadResponse.ok) {
+          const failure = await uploadResponse.json().catch(() => ({}))
+          throw new Error(failure.detail || 'Upload failed.')
+        }
+      } catch (err) {
+        // The record has no file, so remove it. Best effort and not awaited:
+        // the upload error must show even if this request fails or hangs.
+        authFetch(`${API_BASE}/api/videos/${video.id}/manage/`, { method: 'DELETE' }).catch(() => {})
+        throw err
       }
 
       setUploadSuccess('Video uploaded successfully.')
