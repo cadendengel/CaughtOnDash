@@ -6,15 +6,21 @@ from the environment. It returns public playback URLs for uploaded objects.
 from __future__ import annotations
 
 import os
+from io import BytesIO
 from typing import Tuple
 from urllib.parse import quote
 
 import requests
+from urllib3.filepost import encode_multipart_formdata
 
 SUPABASE_URL = os.getenv('SUPABASE_URL')
 SUPABASE_SERVICE_KEY = os.getenv('SUPABASE_SERVICE_KEY') or os.getenv('SUPABASE_SERVICE_ROLE_KEY')
 SUPABASE_BUCKET = os.getenv('SUPABASE_BUCKET', 'videos')
 SUPABASE_PROJECT_REF = SUPABASE_URL.rstrip('/').split('://', 1)[-1].split('.', 1)[0] if SUPABASE_URL else ''
+
+# (connect, read) seconds, so a stalled Supabase call cannot hold a thread forever.
+UPLOAD_TIMEOUT = (5, 120)
+SIGN_TIMEOUT = (5, 15)
 
 
 def _storage_upload_endpoint(bucket: str, object_path: str) -> str:
@@ -22,6 +28,19 @@ def _storage_upload_endpoint(bucket: str, object_path: str) -> str:
         raise RuntimeError('SUPABASE_URL is not configured')
     encoded_path = '/'.join(quote(part, safe='') for part in object_path.split('/'))
     return f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{encoded_path}"
+
+
+def _upload_body(object_path: str, data: bytes, content_type: str | None) -> tuple[BytesIO, str]:
+    """The multipart body as a file object, and its Content-Type header.
+
+    urllib3 applies the connect timeout while it sends a request body. A file
+    object is sent in small blocks, each with its own allowance; passed as
+    `files=`, the whole video would have to be sent within those 5 seconds.
+    """
+    body, header = encode_multipart_formdata(
+        {'file': (object_path, data, content_type or 'application/octet-stream')}
+    )
+    return BytesIO(body), header
 
 
 def public_object_url(bucket: str, object_path: str) -> str:
@@ -40,15 +59,13 @@ def upload_bytes_to_supabase(object_path: str, data: bytes, content_type: str | 
         raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
 
     endpoint = _storage_upload_endpoint(SUPABASE_BUCKET, object_path)
+    body, body_type = _upload_body(object_path, data, content_type)
     headers = {
         'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}',
+        'Content-Type': body_type,
     }
 
-    files = {
-        'file': (object_path, data, content_type or 'application/octet-stream'),
-    }
-
-    resp = requests.post(endpoint, headers=headers, files=files)
+    resp = requests.post(endpoint, headers=headers, data=body, timeout=UPLOAD_TIMEOUT)
     try:
         resp.raise_for_status()
     except Exception as exc:
@@ -81,10 +98,12 @@ def upload_private_bytes(object_path: str, data: bytes, content_type: str | None
     if SUPABASE_SERVICE_KEY is None:
         raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
 
+    body, body_type = _upload_body(object_path, data, content_type)
     resp = requests.post(
         _storage_upload_endpoint(SUPABASE_EVIDENCE_BUCKET, object_path),
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
-        files={'file': (object_path, data, content_type or 'application/octet-stream')},
+        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}', 'Content-Type': body_type},
+        data=body,
+        timeout=UPLOAD_TIMEOUT,
     )
     if not resp.ok:
         raise RuntimeError(
@@ -106,6 +125,7 @@ def signed_object_url(object_path: str, expires_in: int = SIGNED_URL_SECONDS) ->
         f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/sign/{SUPABASE_EVIDENCE_BUCKET}/{encoded_path}",
         headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
         json={'expiresIn': expires_in},
+        timeout=SIGN_TIMEOUT,
     )
     if not resp.ok:
         raise RuntimeError(f'Could not sign {object_path}: {resp.status_code} {resp.text}')
