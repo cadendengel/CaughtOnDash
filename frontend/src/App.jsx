@@ -5,14 +5,8 @@ import IncidentReport from './IncidentReport'
 import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import { formatTimestamp } from './time'
-import {
-  ALL_VIDEO_COLUMNS,
-  describeLastResult,
-  formatDuration,
-  MODERATION_ACCENT,
-  MODERATION_GROUPS,
-  STATE_ACCENT,
-} from './admin/adminFormat'
+import { AllVideosPanel } from './admin/AllVideosPanel'
+import { ModerationPanel } from './admin/ModerationPanel'
 import { useAdminQueues } from './admin/useAdminQueues'
 import {
   ACTION_ROW,
@@ -1996,245 +1990,6 @@ function App() {
         : 'border-ink/15 bg-white/65 text-ink',
     ].join(' ')
 
-  const renderModerationRow = (entry, groupKey) => (
-    <li key={entry.video_id} className="flex flex-wrap items-center justify-between gap-4 rounded-panel border border-[#eef1f5] bg-[#fafbfc] px-3 py-2">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-semibold text-ink">{entry.title || 'Untitled'}</span>
-        <span className="text-[0.83rem] text-muted">
-          {entry.duration_display || entry.duration_seconds ? `${entry.duration_display || `${entry.duration_seconds}s`} · ` : ''}
-          {entry.attempt_number > 1
-            ? `attempt ${entry.attempt_number}`
-            : 'first attempt'}
-          {entry.previous_attempts > 0 ? ` · ${entry.previous_attempts} before` : ''}
-        </span>
-        {entry.last_result ? (
-          <span className="text-[0.83rem] text-muted">{entry.last_result}</span>
-        ) : null}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {entry.video_url ? (
-          <a className={GHOST_BTN} href={entry.video_url} target="_blank" rel="noreferrer">
-            Preview
-          </a>
-        ) : null}
-        {groupKey === 'awaiting_review' ? (
-          <>
-            <button
-              type="button"
-              className={GHOST_BTN}
-              disabled={analysisRequestLoadingByPostId[entry.video_id]}
-              onClick={async () => {
-                await decideApproval(entry.video_id, true)
-                await loadModeration()
-              }}
-            >
-              Start
-            </button>
-            <button
-              type="button"
-              className={GHOST_BTN}
-              disabled={analysisRequestLoadingByPostId[entry.video_id]}
-              onClick={async () => {
-                await decideApproval(entry.video_id, false)
-                await loadModeration()
-              }}
-            >
-              Skip
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            className={GHOST_BTN}
-            disabled={analysisRequestLoadingByPostId[entry.video_id]}
-            onClick={() => retryAnalysis(entry.video_id)}
-          >
-            Retry
-          </button>
-        )}
-      </div>
-    </li>
-  )
-
-  // What is waiting on a moderator, above the full post list.
-  //
-  // Grouped rather than merged into one list because each group needs a
-  // different action: awaiting review needs a judgement, failed and stuck
-  // need a retry. A single "needs attention" list would hide that.
-  const renderModerationPanel = () => {
-    if (moderationError) {
-      return (
-        <div className="mb-6 rounded-panel border border-line bg-surface px-5 py-[18px]">
-          <p className="m-0 text-[0.9rem] text-[#9b2c2c]">{moderationError}</p>
-        </div>
-      )
-    }
-
-    if (!moderation) {
-      return null
-    }
-
-    if ((moderation.counts?.total || 0) === 0) {
-      return (
-        <div className="mb-6 rounded-panel border border-line bg-surface px-5 py-[18px]">
-          <h3 className="m-0 mb-1 text-[1.05rem]">Nothing needs attention</h3>
-          <p className="mt-1 mb-2.5 text-[0.85rem] text-muted">
-            No videos are waiting to start, failed, or stuck.
-          </p>
-        </div>
-      )
-    }
-
-    return (
-      <div className="mb-6 rounded-panel border border-line bg-surface px-5 py-[18px]">
-        <h3 className="m-0 mb-1 flex items-center gap-2 text-[1.05rem]">
-          Needs attention
-          <span className="rounded-full bg-brand px-2.5 py-px text-[0.8rem] text-white">{moderation.counts.total}</span>
-        </h3>
-        {MODERATION_GROUPS.map((group) => {
-          const entries = moderation.groups?.[group.key] || []
-          if (entries.length === 0) {
-            return null
-          }
-          return (
-            <div key={group.key} className="mt-4 border-t border-[#eef1f5] pt-3.5 first:mt-0 first:border-t-0 first:pt-0">
-              <h4 className="m-0 flex items-center gap-2 text-[0.95rem]">
-                {group.title}
-                <span className={`rounded-full px-2 text-[0.78rem] ${MODERATION_ACCENT[group.key] || MODERATION_ACCENT.awaiting_review}`}>{entries.length}</span>
-              </h4>
-              <p className="mt-1 mb-2.5 text-[0.85rem] text-muted">{group.blurb}</p>
-              <ul className="m-0 flex list-none flex-col gap-2 p-0">
-                {entries.map((entry) => renderModerationRow(entry, group.key))}
-              </ul>
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-
-  const renderAllVideosPanel = () => {
-    if (allVideosError) {
-      return (
-        <div className="mb-6 rounded-panel border border-line bg-surface px-5 py-[18px]">
-          <p className="m-0 text-[0.9rem] text-[#9b2c2c]">{allVideosError}</p>
-        </div>
-      )
-    }
-
-    const items = allVideos?.items || []
-    const { key: sortKey, direction } = allVideosSort
-    const column = ALL_VIDEO_COLUMNS.find((c) => c.key === sortKey)
-
-    // Sort a copy: `items` is state, and sorting in place would mutate it.
-    const sorted = [...items].sort((a, b) => {
-      const read = column?.sortValue || (() => '')
-      const left = read(a)
-      const right = read(b)
-      if (left === right) {
-        // Stable tiebreak so equal values do not shuffle between renders.
-        return (a.video_id || '').localeCompare(b.video_id || '')
-      }
-      const order = left > right ? 1 : -1
-      return direction === 'asc' ? order : -order
-    })
-
-    return (
-      <div className="mb-6 rounded-panel border border-line bg-surface px-5 py-[18px]">
-        <h3 className="m-0 mb-1 flex items-center gap-2 text-[1.05rem]">
-          All videos
-          {allVideos ? (
-            <span className="rounded-full bg-[#eef1f5] px-2.5 py-px text-[0.8rem] text-muted">{allVideos.total}</span>
-          ) : null}
-        </h3>
-        <p className="mt-1 mb-2.5 text-[0.85rem] text-muted">
-          Every video and where it stands. Click a column to sort.
-        </p>
-
-        {allVideos?.truncated ? (
-          <p className="mt-1 mb-2.5 text-[0.85rem] text-[#8a4b12]">
-            Showing the first {allVideos.count} of {allVideos.total}. This table loads everything at
-            once and has outgrown that.
-          </p>
-        ) : null}
-
-        {allVideosLoading && !allVideos ? (
-          <p className="text-[0.85rem] text-muted">Loading...</p>
-        ) : sorted.length === 0 ? (
-          <p className="text-[0.85rem] text-muted">No videos yet.</p>
-        ) : (
-          // The table can outgrow narrow screens, so it scrolls inside its own
-          // box rather than pushing the page sideways.
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-[0.85rem]">
-              <thead>
-                <tr className="border-b border-line text-left">
-                  {ALL_VIDEO_COLUMNS.map((col) => {
-                    const isSorted = col.key === sortKey
-                    const sortable = col.sortable !== false
-                    return (
-                      <th
-                        key={col.key}
-                        scope="col"
-                        aria-sort={isSorted ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'}
-                        className={`whitespace-nowrap py-2 pr-4 font-semibold ${col.numeric ? 'text-right' : ''}`}
-                      >
-                        {sortable ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleAllVideosSort(col.key)}
-                            className="inline-flex items-center gap-1 font-semibold hover:text-brand"
-                          >
-                            {col.label}
-                            <span aria-hidden="true" className={isSorted ? '' : 'opacity-25'}>
-                              {isSorted && direction === 'asc' ? '↑' : '↓'}
-                            </span>
-                          </button>
-                        ) : (
-                          col.label
-                        )}
-                      </th>
-                    )
-                  })}
-                </tr>
-              </thead>
-              <tbody>
-                {sorted.map((video) => (
-                  <tr key={video.video_id} className="border-b border-[#eef1f5] last:border-b-0">
-                    <td className="max-w-[22ch] truncate py-2 pr-4" title={video.title}>
-                      {video.title || 'Untitled'}
-                    </td>
-                    <td className="py-2 pr-4">
-                      <span className={`whitespace-nowrap rounded-full px-2 py-px text-[0.78rem] ${STATE_ACCENT[video.state] || STATE_ACCENT.not_started}`}>
-                        {video.state_label}
-                        {video.state === 'running' && video.analysis_progress
-                          ? ` ${video.analysis_progress}%`
-                          : ''}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap py-2 pr-4 text-muted">
-                      {video.analyzer_version || '--'}
-                    </td>
-                    <td className="py-2 pr-4 text-right text-muted">{video.attempt_number || 0}</td>
-                    <td className="whitespace-nowrap py-2 pr-4 text-right text-muted">
-                      {formatDuration(video.duration_seconds)}
-                    </td>
-                    <td className="whitespace-nowrap py-2 pr-4 text-muted">
-                      {formatTimestamp(video.created_at, now)}
-                    </td>
-                    <td className="max-w-[34ch] truncate py-2 text-muted" title={describeLastResult(video)}>
-                      {describeLastResult(video)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    )
-  }
-
   const renderAdminPage = () => (
     <section className={PAGE_CONTENT}>
       <div className={PAGE_HEADING}>
@@ -2242,9 +1997,27 @@ function App() {
         <p>Admin-only moderation tools for posts, comments, and replies.</p>
       </div>
 
-      {renderModerationPanel()}
+      <ModerationPanel
+        moderation={moderation}
+        error={moderationError}
+        onRetry={retryAnalysis}
+        onDecide={async (videoId, approve) => {
+          await decideApproval(videoId, approve)
+          await loadModeration()
+        }}
+        onOpenDetail={(videoId) => openDetail(videoId)}
+        busyById={analysisRequestLoadingByPostId}
+      />
 
-      {renderAllVideosPanel()}
+      <AllVideosPanel
+        allVideos={allVideos}
+        error={allVideosError}
+        loading={allVideosLoading}
+        sort={allVideosSort}
+        onSort={toggleAllVideosSort}
+        onOpenDetail={(videoId) => openDetail(videoId)}
+        now={now}
+      />
 
       {posts.length === 0 ? (
         <div className={`${CARD} p-6 ${CARD_COPY}`}>
