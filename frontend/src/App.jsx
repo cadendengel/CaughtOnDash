@@ -5,6 +5,7 @@ import { getDevAuthUserId, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import { FeedPage } from './feed/FeedPage'
 import { PostCard } from './feed/PostCard'
+import { VideoDetailPage } from './detail/VideoDetailPage'
 import { useAnalysisUpdates } from './useAnalysisUpdates'
 import PostVideoPage from './upload/PostVideoPage'
 import { useUploadForm } from './upload/useUploadForm'
@@ -21,11 +22,10 @@ import {
 } from './videoFormat'
 import { CommentNode } from './comments/CommentNode'
 import { useComments } from './comments/useComments'
-import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from './components/VideoInfo'
+import { AnalysisStatus, TagPills } from './components/VideoInfo'
 import { canOpenIncident, canRequestAnalysis, canReview } from './permissions'
 import {
   ACTION_ROW,
-  ANALYSIS_ERROR,
   AUTHOR_HANDLE,
   AUTHOR_NAME,
   CARD,
@@ -33,8 +33,6 @@ import {
   CHIP_LIST,
   COMMENTS_EMPTY,
   COMMENTS_PANEL,
-  COMMENT_FORM,
-  COMMENT_INPUT,
   DANGER_BTN,
   EYEBROW,
   FORM_ACTIONS,
@@ -52,7 +50,6 @@ import {
   TAG_ROW,
   TITLE_LINK,
   VIDEO_META,
-  VIDEO_PLACEHOLDER,
 } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
@@ -152,48 +149,6 @@ function App() {
   }
 
   useAnalysisUpdates(API_BASE, applyUpdate)
-
-  // Jump the detail player to a detected moment.
-  //
-  // The player is found by query rather than held in a ref. The page is built
-  // from plain render* functions rather than components, so the compiler
-  // cannot tell that a ref read inside this callback happens on click rather
-  // than during render, and flags the whole subtree. Only one detail player
-  // exists at a time, so a query is unambiguous and costs nothing.
-  //
-  // Seeking a video that has not loaded metadata yet silently does nothing, so
-  // wait for it rather than appear to ignore the click. play() is best-effort:
-  // browsers reject it without a user gesture, and the seek is the point.
-  const seekDetailVideo = useCallback((seconds) => {
-    const player = document.querySelector('video.detail-video')
-    if (!player) {
-      return
-    }
-
-    const jump = () => {
-      player.currentTime = seconds
-      const played = player.play()
-      if (played && typeof played.catch === 'function') {
-        played.catch(() => {})
-      }
-    }
-
-    if (player.readyState >= 1) {
-      jump()
-      return
-    }
-
-    player.addEventListener('loadedmetadata', jump, { once: true })
-
-    // readyState 0 means loading has not started, and a player that was told
-    // not to preload will never fire loadedmetadata on its own -- the listener
-    // above would wait forever. The detail player currently preloads metadata
-    // so this cannot happen today, but it costs one line to stop a change to
-    // that attribute turning every marker into a dead click.
-    if (player.readyState === 0) {
-      player.load()
-    }
-  }, [])
 
   const clerkEmail = user?.primaryEmailAddress?.emailAddress || user?.emailAddresses?.[0]?.emailAddress || ''
   const clerkFullName = [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() || user?.fullName || ''
@@ -1600,149 +1555,6 @@ const MODERATION_ACCENT = {
     </section>
   )
 
-  const renderDetailPage = () => {
-    const video = currentVideo
-    if (detailLoading) {
-      return (
-        <section className={PAGE_CONTENT}>
-          <div className={PAGE_HEADING}>
-            <h2>Loading…</h2>
-          </div>
-          <p>Loading video details…</p>
-        </section>
-      )
-    }
-
-    if (!video) {
-      return (
-        <section className={PAGE_CONTENT}>
-          <div className={PAGE_HEADING}>
-            <h2>Video not found</h2>
-          </div>
-          <p>The requested video could not be loaded.</p>
-          <div className={FORM_ACTIONS}>
-            <button type="button" className={SECONDARY_BTN} onClick={() => setActivePage('feed')}>
-              Back to Feed
-            </button>
-          </div>
-        </section>
-      )
-    }
-
-    return (
-      <section className={`${PAGE_CONTENT} video-detail-page mx-auto mt-6 max-w-[900px] px-4 max-[640px]:px-3`}>
-        <div className={PAGE_HEADING}>
-          <div className="grid gap-0.5 mb-2">
-            <span className={AUTHOR_NAME}>{getDisplayName(video)}</span>
-            <span className={AUTHOR_HANDLE}>@{getHandle(video)}</span>
-          </div>
-          <h2>{video.title}</h2>
-        </div>
-
-        <TagPills tags={video.tags || []} expanded={tagsExpandedByPostId[video.id]} onToggle={() => toggleTagExpansion(video.id)} />
-
-        <AnalysisStatus post={video} />
-
-        {video.playback_url ? (
-          <video className="detail-video w-full max-h-[560px] rounded-card bg-black shadow-card max-[640px]:max-h-[360px]" controls preload="metadata">
-            <source src={video.playback_url} type="video/mp4" />
-            Your browser does not support the video tag.
-          </video>
-        ) : (
-          <div className={VIDEO_PLACEHOLDER}>Video not available yet.</div>
-        )}
-
-        <DashcamBadge post={video} />
-        <AiSummary post={video} />
-        <DetectionTimeline video={video} onSeek={seekDetailVideo} />
-
-        <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>
-
-        <div className={`${VIDEO_META} mt-4`}>
-          <span>{video.duration_seconds ? `${video.duration_seconds}s` : 'Duration unavailable'}</span>
-          <span>{video.views} views</span>
-          <span>{video.likes_count || 0} likes</span>
-          <span>{video.comments_count || 0} comments</span>
-          <span>{video.shares_count || 0} shares</span>
-        </div>
-
-        <div className={ACTION_ROW}>
-          <button type="button" className={SECONDARY_BTN} onClick={closeDetail}>
-            Back to Feed
-          </button>
-          {canOpenIncident(video, user?.id, isAdmin) ? (
-            <button type="button" className={GHOST_BTN} onClick={() => setActivePage('incident')}>
-              Incident report
-            </button>
-          ) : null}
-          {canRequestAnalysis(video, user?.id, isAdmin, now) ? (
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => requestAnalysis(video.id)}
-              disabled={analysisRequestLoadingByPostId[video.id]}
-            >
-              {analysisRequestLoadingByPostId[video.id] ? 'Queueing...' : 'Re-analyze'}
-            </button>
-          ) : null}
-          {canReview(video, user?.id, isAdmin) ? (
-            <>
-              <button
-                type="button"
-                className={GHOST_BTN}
-                onClick={() => decideApproval(video.id, true)}
-                disabled={analysisRequestLoadingByPostId[video.id]}
-              >
-                {analysisRequestLoadingByPostId[video.id] ? 'Working...' : 'Start analysis'}
-              </button>
-              <button
-                type="button"
-                className={GHOST_BTN}
-                onClick={() => decideApproval(video.id, false)}
-                disabled={analysisRequestLoadingByPostId[video.id]}
-              >
-                Skip
-              </button>
-            </>
-          ) : null}
-        </div>
-
-        {analysisRequestErrorByPostId[video.id] ? (
-          <p className={ANALYSIS_ERROR}>{analysisRequestErrorByPostId[video.id]}</p>
-        ) : null}
-
-        <div className={`${COMMENTS_PANEL} mt-3 rounded-card p-4 max-h-[min(58vh,560px)] overflow-auto bg-white/85 shadow-[0_10px_28px_rgba(15,23,42,0.08)] backdrop-blur-md max-[640px]:max-h-[52vh] max-[640px]:rounded-card max-[640px]:p-3`}>
-          {comments.loadingCommentsByPostId[video.id] ? (
-            <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>Loading comments...</p>
-          ) : null}
-
-          {!comments.loadingCommentsByPostId[video.id] && (comments.commentsByPostId[video.id] || []).length === 0 ? (
-            <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>No comments yet. Be the first to reply.</p>
-          ) : null}
-
-          <div className="grid gap-2">
-            {(comments.commentsByPostId[video.id] || []).map((comment) => (
-              <CommentNode key={comment.id} comment={comment} videoId={video.id} comments={comments} now={now} />
-            ))}
-          </div>
-
-          <form className={COMMENT_FORM} onSubmit={(event) => comments.submitComment(video.id, event)}>
-            <textarea
-              className={COMMENT_INPUT}
-              value={comments.commentDraftsByPostId[video.id] || ''}
-              onChange={(event) => comments.setCommentDraft(video.id, event.target.value)}
-              rows="3"
-              placeholder="Add a comment..."
-            />
-            <button type="submit" className={PRIMARY_BTN} disabled={comments.commentLoadingByPostId[video.id]}>
-              {comments.commentLoadingByPostId[video.id] ? 'Posting...' : 'Post comment'}
-            </button>
-          </form>
-        </div>
-      </section>
-    )
-  }
-
   return (
     <main className={`${SCREEN} app-canvas items-start`}>
       <header className="mb-[18px] flex w-[min(1040px,100%)] items-center justify-between rounded-panel max-[860px]:grid max-[860px]:justify-items-start max-[860px]:gap-4 border border-ink/10 bg-white/70 px-5 py-3.5 backdrop-blur-md">
@@ -1815,7 +1627,26 @@ const MODERATION_ACCENT = {
                   onBack={() => setActivePage('detail')}
                 />
               )
-              : renderDetailPage()}
+              : (
+                <VideoDetailPage
+                  video={currentVideo}
+                  loading={detailLoading}
+                  comments={comments}
+                  now={now}
+                  onBack={() => closeDetail()}
+                  onBackToFeed={() => setActivePage('feed')}
+                  onOpenIncident={() => setActivePage('incident')}
+                  canOpenIncident={canOpenIncident(currentVideo, user?.id, isAdmin)}
+                  canRequestAnalysis={canRequestAnalysis(currentVideo, user?.id, isAdmin, now)}
+                  canReview={canReview(currentVideo, user?.id, isAdmin)}
+                  analysisLoading={analysisRequestLoadingByPostId[currentVideo?.id]}
+                  analysisError={analysisRequestErrorByPostId[currentVideo?.id]}
+                  onRequestAnalysis={(id) => requestAnalysis(id)}
+                  onDecideApproval={(id, approve) => decideApproval(id, approve)}
+                  tagsExpanded={tagsExpandedByPostId[currentVideo?.id]}
+                  onToggleTags={(id) => toggleTagExpansion(id)}
+                />
+              )}
     </main>
   )
 }
