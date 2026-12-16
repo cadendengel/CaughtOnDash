@@ -194,3 +194,21 @@ class UploadOwnershipTests(TestCase):
                 self.assertEqual(response.status_code, expected)
                 if expected == 200:
                     self.assertEqual(response.json()['video']['visibility'], visibility)
+
+
+class CompleteUploadEndpointRemovedTests(TestCase):
+    """The old mark-upload-complete endpoint let anyone change a video's status."""
+
+    def setUp(self):
+        self.video = Video.objects.create(
+            owner_clerk_user_id=OWNER, title='Clip', status='ready', visibility='public')
+
+    def test_post_returns_404_and_leaves_status_unchanged(self):
+        for caller, headers in (('anonymous', {}), ('owner', {'HTTP_X_CLERK_USER_ID': OWNER})):
+            with self.subTest(caller=caller):
+                response = self.client.post(
+                    '/api/videos/complete/', data=json.dumps({'video_id': str(self.video.id)}),
+                    content_type='application/json', **headers)
+                self.assertEqual(response.status_code, 404)
+                self.video.refresh_from_db()
+                self.assertEqual(self.video.status, 'ready')
