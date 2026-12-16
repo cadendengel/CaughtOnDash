@@ -27,6 +27,7 @@ from apps.accounts.auth import admin_required
 from apps.accounts.public_identity import public_profile_fields
 from apps.accounts.views import unique_username, username_conflict_response
 from apps.videos.models import Video, VideoComment, VideoCommentLike, VideoLike
+from apps.videos.serializers import serialize_video
 from apps.videos.classification import dashcam_classification
 from apps.videos.tagging import normalize_video_tags, serialize_video_tags
 from apps.store import (
@@ -468,47 +469,8 @@ def video_detail_view(request, video_id):
     except ValueError:
         return JsonResponse({'detail': 'Invalid video_id format.'}, status=400)
 
-    video = Video.objects.filter(id=video_uuid).values(
-        'id',
-        'owner_clerk_user_id',
-        'title',
-        'description',
-        'visibility',
-        'status',
-        'original_filename',
-        'upload_url',
-        'playback_url',
-        'thumbnail_url',
-        'duration_seconds',
-        'views',
-        'tags',
-        'created_at',
-        'updated_at',
-        'deleted_at',
-        # Analysis state must be selected explicitly. Without these,
-        # _serialize_video_row falls back to its defaults and every video
-        # reports 'pending' with empty AI results regardless of the database.
-        'analysis_status',
-        'analysis_stage',
-        'analysis_progress',
-        'analysis_requested_at',
-        'analysis_started_at',
-        'analysis_completed_at',
-        'analysis_failed_at',
-        'analysis_error',
-        'approval_status',
-        'approval_decided_by',
-        'approval_decided_at',
-        'worker_id',
-        'worker_name',
-        'worker_claimed_at',
-        'worker_last_seen_at',
-        'ai_summary',
-        'ai_tags',
-        'ai_events',
-        'ai_metadata',
-    ).first()
-    if video is None or video['deleted_at'] is not None:
+    video = Video.objects.filter(id=video_uuid).first()
+    if video is None or video.deleted_at is not None:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     current_clerk_user_id = resolve_current_clerk_user_id(request)
@@ -516,21 +478,24 @@ def video_detail_view(request, video_id):
     # Private videos are visible only to their owner (and admins). 'unlisted' stays
     # reachable by direct link -- that is the point of unlisted. Answer 404 rather
     # than 403 so the endpoint does not confirm that a private video exists.
-    if video['visibility'] == 'private' and not _can_view_private(current_clerk_user_id, video['owner_clerk_user_id']):
+    if video.visibility == 'private' and not _can_view_private(current_clerk_user_id, video.owner_clerk_user_id):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     if request.headers.get('X-Skip-View-Count') not in ('1', 'true', 'True'):
         # Increment view count on user-initiated opens only.
         Video.objects.filter(id=video_uuid).update(views=F('views') + 1)
-        video['views'] = (video.get('views') or 0) + 1
+        # The update does not refresh the instance.
+        video.views = (video.views or 0) + 1
 
-    video_data = _serialize_video_row(video)
-    video_data.update(_video_author_payload_from_owner(video['owner_clerk_user_id']))
-    video_data['likes_count'] = VideoLike.objects.filter(video_id=video_uuid).count()
-    video_data['comments_count'] = VideoComment.objects.filter(video_id=video_uuid).count()
-    video_data['liked'] = bool(
-        current_clerk_user_id
-        and VideoLike.objects.filter(video_id=video_uuid, user_clerk_user_id=current_clerk_user_id).exists()
+    video_data = serialize_video(
+        video,
+        profile=_profile_for_clerk_user_id(video.owner_clerk_user_id),
+        liked=bool(
+            current_clerk_user_id
+            and VideoLike.objects.filter(video_id=video_uuid, user_clerk_user_id=current_clerk_user_id).exists()
+        ),
+        likes_count=VideoLike.objects.filter(video_id=video_uuid).count(),
+        comments_count=VideoComment.objects.filter(video_id=video_uuid).count(),
     )
     video_data['shares_count'] = 0
 
@@ -646,7 +611,13 @@ def search_videos(request):
         for profile in Profile.objects.filter(clerk_user_id__in={video.owner_clerk_user_id for video in page_videos})
     }
     items = [
-        _serialize_video_card(video, liked_video_ids, profiles_by_clerk_id=profiles_by_clerk_id)
+        serialize_video(
+            video,
+            profile=profiles_by_clerk_id.get(video.owner_clerk_user_id),
+            liked=video.id in liked_video_ids,
+            likes_count=video.likes_count,
+            comments_count=video.comments_count,
+        )
         for video in page_videos
     ]
 
