@@ -3,6 +3,7 @@ import { SignIn, UserButton } from '@clerk/react'
 import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
+import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import {
   ACTION_ROW,
   CARD,
@@ -206,6 +207,12 @@ function App() {
   const [uploadSuccess, setUploadSuccess] = useState('')
   const [uploading, setUploading] = useState(false)
   const viewedVideoIdsRef = useRef(new Set())
+  // Feed outage retry: one pending timer at most, cleared on success, on any
+  // new loadFeed call and on unmount. mountedRef is set inside the effect (not
+  // as the initial value) so StrictMode's mount/unmount/mount keeps working.
+  const feedRetryTimerRef = useRef(null)
+  const feedRetryAttemptRef = useRef(0)
+  const mountedRef = useRef(false)
   const [currentVideo, setCurrentVideo] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailReturnPage, setDetailReturnPage] = useState('feed')
@@ -748,24 +755,60 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      window.clearTimeout(feedRetryTimerRef.current)
+      feedRetryTimerRef.current = null
+    }
+  }, [])
+
   const loadFeed = async () => {
-    setFeedStatus((current) => (current === 'loaded' ? current : 'loading'))
+    // Any load (timer, "Try again", or a refresh after a mutation) replaces the
+    // pending retry, so at most one timer is ever scheduled.
+    window.clearTimeout(feedRetryTimerRef.current)
+    feedRetryTimerRef.current = null
+    setFeedStatus((current) => (current === 'loaded' || current === 'unavailable' ? current : 'loading'))
+
+    // A 503 or a network failure is an outage: show the reconnecting state and
+    // try again with backoff. Only GET /api/feed/ is ever retried this way.
+    const scheduleRetry = (retryAfter) => {
+      if (!mountedRef.current) {
+        return
+      }
+      setFeedStatus('unavailable')
+      window.clearTimeout(feedRetryTimerRef.current)
+      const delay = retryDelayMs(feedRetryAttemptRef.current, retryAfter)
+      feedRetryAttemptRef.current += 1
+      feedRetryTimerRef.current = window.setTimeout(() => {
+        feedRetryTimerRef.current = null
+        loadFeed()
+      }, delay)
+    }
+
     try {
       const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
       const res = await authFetch(`${API_BASE}/api/feed/`, { headers })
+      if (isServiceUnavailable(res)) {
+        scheduleRetry(res.headers?.get?.('Retry-After') ?? null)
+        return []
+      }
       if (!res.ok) {
         setFeedStatus('error')
         return []
       }
       const data = await res.json()
       const items = data.items || []
+      feedRetryAttemptRef.current = 0
       setPosts(items)
       setFeedStatus('loaded')
       return items
     } catch (err) {
-      // A failed first load must not masquerade as an empty feed; surface it so
-      // the user can retry instead of being stuck on the empty-state.
-      setFeedStatus('error')
+      // A failed first load must not masquerade as an empty feed. A thrown
+      // fetch means the server could not be reached: treat it as an outage and
+      // keep retrying instead of stranding the user on an error card.
+      scheduleRetry(null)
     }
     return []
   }
