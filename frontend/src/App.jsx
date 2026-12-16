@@ -2594,6 +2594,15 @@ const MODERATION_ACCENT = {
             Try again
           </button>
         </div>
+      ) : posts.length === 0 && feedStatus === 'unavailable' ? (
+        <div className={`${CARD} p-6 ${CARD_COPY}`}>
+          <p className={EYEBROW}>Reconnecting</p>
+          <h3>Service unavailable, retrying</h3>
+          <p>We'll reconnect automatically.</p>
+          <button type="button" className={PRIMARY_BTN} onClick={() => loadFeed()}>
+            Try again
+          </button>
+        </div>
       ) : posts.length === 0 ? (
         <div className={`${CARD} p-6 ${CARD_COPY}`}>
           <p className={EYEBROW}>No posts yet</p>
@@ -2611,7 +2620,12 @@ const MODERATION_ACCENT = {
           </button>
         </div>
       ) : (
-        <div className="grid gap-4">{posts.map(renderPostCard)}</div>
+        <>
+          {feedStatus === 'unavailable' ? (
+            <p role="status" className={FORM_MESSAGE_ERROR}>Service unavailable, retrying</p>
+          ) : null}
+          <div className="grid gap-4">{posts.map(renderPostCard)}</div>
+        </>
       )}
     </section>
   )
