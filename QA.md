@@ -6,7 +6,8 @@ The QA checkout never has a `.env`, so everything runs locally against SQLite wi
 
 - Backend: in `backend`, set `DEBUG=True`, `SECRET_KEY=qa-local`, and
   `CORS_ALLOWED_ORIGINS=http://localhost:<frontend port>`; run `python manage.py migrate`, then
-  `python manage.py runserver <backend port>`. Under the factory use `FACTORY_PORT` for the
+  `python manage.py runserver <backend port>`, with `"$BACKEND_PYTHON"` as `python` under the
+  factory (it has the requirements installed). Under the factory use `FACTORY_PORT` for the
   frontend and `FACTORY_PORT + 1` for the backend (other runs may be going at the same time).
 - Frontend: in `frontend`, `npm ci`, then `VITE_API_BASE=http://localhost:<backend port> npx vite
   --port <frontend port> --strictPort`.

@@ -11,7 +11,9 @@ to Render, whose start command runs the migrations against the production databa
 - Backend: `cd backend`, a virtualenv (`python -m venv .venv`, `.venv/Scripts/python -m pip install
   -r requirements.txt`), then `python manage.py test apps`. With no `DATABASE_URL` it runs on
   SQLite and needs no `.env`. Also: `DEBUG=True SECRET_KEY=local python manage.py check` and
-  `python manage.py makemigrations --check --dry-run`.
+  `python manage.py makemigrations --check --dry-run`. Under the factory `BACKEND_PYTHON` names a
+  Python that already has the requirements installed: use it instead of making a virtualenv
+  (`"$BACKEND_PYTHON" manage.py test apps`), unless you changed `requirements.txt`.
 - Frontend: `cd frontend`, `npm ci`, `npx vitest run`, `npm run build`.
 - Desktop worker: .NET 8 (`desktop_worker/src`, Windows only; `dotnet build` and `dotnet test`)
   and the analyzer (`cd desktop_worker/analyzer`, `python -m unittest discover -p "test_*.py"`; its
