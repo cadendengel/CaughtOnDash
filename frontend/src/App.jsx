@@ -13,6 +13,7 @@ import {
   MODERATION_GROUPS,
   STATE_ACCENT,
 } from './admin/adminFormat'
+import { useAdminQueues } from './admin/useAdminQueues'
 import {
   ACTION_ROW,
   CARD,
@@ -176,14 +177,6 @@ function App() {
   const { getToken } = useAppAuth()
   const [activePage, setActivePage] = useState('feed')
   const [isAdmin, setIsAdmin] = useState(false)
-  const [moderation, setModeration] = useState(null)
-  const [moderationError, setModerationError] = useState('')
-  const [allVideos, setAllVideos] = useState(null)
-  const [allVideosError, setAllVideosError] = useState('')
-  const [allVideosLoading, setAllVideosLoading] = useState(false)
-  // Newest first by default: the video you just uploaded is the one you are
-  // most likely looking for.
-  const [allVideosSort, setAllVideosSort] = useState({ key: 'created_at', direction: 'desc' })
   const [posts, setPosts] = useState([])
   // Cursor for the next feed page (null: no more pages). Only a successful
   // first-page load or a Load more replaces it.
@@ -288,6 +281,19 @@ function App() {
     },
     [getToken, refreshNow],
   )
+
+  const {
+    moderation,
+    moderationError,
+    setModerationError,
+    allVideos,
+    allVideosError,
+    allVideosLoading,
+    allVideosSort,
+    loadModeration,
+    loadAllVideos,
+    toggleAllVideosSort,
+  } = useAdminQueues({ authFetch, apiBase: API_BASE, active: activePage === 'admin' && isAdmin })
 
   // Live analysis updates.
   //
@@ -1489,57 +1495,6 @@ function App() {
     return post.owner_clerk_user_id === user.id || isAdmin
   }
 
-  // Everything waiting on a moderator, in three groups.
-  //
-  // Fetched separately from the feed rather than derived from it: the feed is
-  // capped and ordered for reading, while this needs every video in a given
-  // state regardless of age -- a video stuck three weeks ago is exactly the
-  // one worth surfacing.
-  const loadModeration = useCallback(async () => {
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/moderation/`)
-      if (!response.ok) {
-        setModerationError('Could not load the moderation queue.')
-        return
-      }
-      setModeration(await response.json())
-      setModerationError('')
-    } catch {
-      setModerationError('Could not reach the server.')
-    }
-  }, [authFetch, API_BASE])
-
-  // Every video and its state, for the all-videos table. Separate from both the
-  // feed (capped, ordered for reading) and the moderation groups (only things
-  // needing a decision): this one is deliberately unfiltered, because the
-  // question it answers is "where does everything stand", including the videos
-  // that are perfectly fine.
-  const loadAllVideos = useCallback(async () => {
-    setAllVideosLoading(true)
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/all/`)
-      if (!response.ok) {
-        setAllVideosError('Could not load the video list.')
-        return
-      }
-      setAllVideos(await response.json())
-      setAllVideosError('')
-    } catch {
-      setAllVideosError('Could not reach the server.')
-    } finally {
-      setAllVideosLoading(false)
-    }
-  }, [authFetch, API_BASE])
-
-  // Clicking a column sorts by it; clicking the same one again reverses it.
-  const toggleAllVideosSort = (key) => {
-    setAllVideosSort((current) =>
-      current.key === key
-        ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
-        : { key, direction: ALL_VIDEO_COLUMNS.find((c) => c.key === key)?.defaultDirection || 'asc' },
-    )
-  }
-
   const retryAnalysis = async (videoId) => {
     if (!videoId || analysisRequestLoadingByPostId[videoId]) {
       return
@@ -1817,30 +1772,6 @@ function App() {
 
     syncAndLoad()
   }, [isSignedIn, user?.id])
-
-  // Load the queue when the admin page opens, and again on each visit rather
-  // than once: what is stuck or awaiting review changes while you are away,
-  // and a stale queue is worse than none -- it says "nothing to do" when
-  // there is.
-  useEffect(() => {
-    if (activePage !== 'admin' || !isAdmin) {
-      return undefined
-    }
-
-    let cancelled = false
-    const run = async () => {
-      if (!cancelled) {
-        await loadModeration()
-      }
-    }
-    run()
-
-    // Leaving the page mid-fetch should not write into state that no longer
-    // matters, and would otherwise resurrect a stale queue on the next visit.
-    return () => {
-      cancelled = true
-    }
-  }, [activePage, isAdmin, loadModeration])
 
   if (!isLoaded) {
     return (
