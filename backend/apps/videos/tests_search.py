@@ -11,7 +11,6 @@ class VideoSearchTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'search-user',
                     'title': 'Unique Brake Check Event',
                     'description': 'test description',
                     'original_filename': 'dashcam.mp4',
@@ -19,6 +18,7 @@ class VideoSearchTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='search-user',
         )
 
         self.assertEqual(create_response.status_code, 200)
