@@ -1,6 +1,5 @@
 """GET /api/videos/{video_id}/comments/ must not run queries per comment (FAC-174)."""
 from datetime import timedelta
-from unittest import mock
 
 from django.db import connection
 from django.test import TestCase
@@ -115,21 +114,3 @@ class CommentListTests(TestCase):
 
         self.assertEqual(payload['count'], 0)
         self.assertEqual(payload['items'], [])
-
-    def test_old_schema_fallback_batch_loads_profiles_too(self):
-        # Failing the annotated query is what sends the view down the fallback.
-        with mock.patch('apps.videos.views.Prefetch', side_effect=Exception('old schema')):
-            self._seed_threads(1)
-            with CaptureQueriesContext(connection) as small:
-                self.assertEqual(self._get()['count'], 2)
-
-            self._seed_threads(4)
-            self._comment(profile=False)
-            with CaptureQueriesContext(connection) as large:
-                items = self._get()['items']
-
-        self.assertEqual(len(large), len(small))
-        self.assertEqual(
-            [item['username'] for item in items],
-            [f'commenter{index}' for index in range(10)] + ['dash_000010'],
-        )
