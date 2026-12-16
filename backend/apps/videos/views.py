@@ -111,26 +111,6 @@ def _serialize_comment(
     }
 
 
-def _serialize_comment_row(row: dict, *, profiles_by_clerk_id: dict[str, Profile] | None = None) -> dict:
-    profile = _owner_profile(row['user_clerk_user_id'], profiles_by_clerk_id)
-    username, display_name, avatar_url = public_profile_fields(row['user_clerk_user_id'], profile)
-    return {
-        'id': str(row['id']),
-        'video_id': str(row['video_id']),
-        'parent_comment_id': None,
-        'user_clerk_user_id': row['user_clerk_user_id'],
-        'username': username,
-        'display_name': display_name,
-        'avatar_url': avatar_url,
-        'text': row['text'],
-        'likes_count': 0,
-        'liked': False,
-        'replies': [],
-        'created_at': row['created_at'].isoformat() if hasattr(row['created_at'], 'isoformat') else row['created_at'],
-        'updated_at': row['updated_at'].isoformat() if hasattr(row['updated_at'], 'isoformat') else row['updated_at'],
-    }
-
-
 def _owner_profile(owner_clerk_user_id: str, profiles_by_clerk_id: dict[str, Profile] | None) -> Profile | None:
     """The profile of a video's owner or a comment's author.
 
@@ -770,49 +750,38 @@ def video_comments_view(request, video_id):
     current_clerk_user_id = resolve_current_clerk_user_id(request)
 
     if request.method == 'GET':
-        try:
-            top_level_comments = list(
-                VideoComment.objects.filter(video_id=video_uuid, parent_comment__isnull=True)
-                .annotate(likes_count=Count('likes', distinct=True))
-                .prefetch_related(
-                    Prefetch(
-                        'replies',
-                        queryset=VideoComment.objects.annotate(likes_count=Count('likes', distinct=True)).order_by('created_at'),
-                    )
+        top_level_comments = list(
+            VideoComment.objects.filter(video_id=video_uuid, parent_comment__isnull=True)
+            .annotate(likes_count=Count('likes', distinct=True))
+            .prefetch_related(
+                Prefetch(
+                    'replies',
+                    queryset=VideoComment.objects.annotate(likes_count=Count('likes', distinct=True)).order_by('created_at'),
                 )
-                .order_by('created_at')
+            )
+            .order_by('created_at')
+        )
+
+        all_comments = list(top_level_comments)
+        for comment in top_level_comments:
+            all_comments.extend(comment.replies.all())
+        comment_ids = {comment.id for comment in all_comments}
+
+        liked_comment_ids = set()
+        if current_clerk_user_id and comment_ids:
+            liked_comment_ids = set(
+                VideoCommentLike.objects.filter(
+                    comment_id__in=comment_ids,
+                    user_clerk_user_id=current_clerk_user_id,
+                ).values_list('comment_id', flat=True)
             )
 
-            all_comments = list(top_level_comments)
-            for comment in top_level_comments:
-                all_comments.extend(comment.replies.all())
-            comment_ids = {comment.id for comment in all_comments}
-
-            liked_comment_ids = set()
-            if current_clerk_user_id and comment_ids:
-                liked_comment_ids = set(
-                    VideoCommentLike.objects.filter(
-                        comment_id__in=comment_ids,
-                        user_clerk_user_id=current_clerk_user_id,
-                    ).values_list('comment_id', flat=True)
-                )
-
-            profiles_by_clerk_id = _profiles_by_clerk_id({comment.user_clerk_user_id for comment in all_comments})
-            comments = [
-                _serialize_comment(comment, liked_comment_ids, profiles_by_clerk_id=profiles_by_clerk_id)
-                for comment in top_level_comments
-            ]
-            count = len(comment_ids)
-        except Exception:
-            # Production fallback for deployments that have the older comment schema.
-            rows = list(
-                VideoComment.objects.filter(video_id=video_uuid)
-                .order_by('created_at')
-                .values('id', 'video_id', 'user_clerk_user_id', 'text', 'created_at', 'updated_at')
-            )
-            profiles_by_clerk_id = _profiles_by_clerk_id({row['user_clerk_user_id'] for row in rows})
-            comments = [_serialize_comment_row(row, profiles_by_clerk_id=profiles_by_clerk_id) for row in rows]
-            count = len(comments)
+        profiles_by_clerk_id = _profiles_by_clerk_id({comment.user_clerk_user_id for comment in all_comments})
+        comments = [
+            _serialize_comment(comment, liked_comment_ids, profiles_by_clerk_id=profiles_by_clerk_id)
+            for comment in top_level_comments
+        ]
+        count = len(comment_ids)
 
         return JsonResponse(
             response_envelope(
