@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { SignIn, UserButton, useAuth, useUser } from '@clerk/react'
+import { SignIn, UserButton } from '@clerk/react'
+import { getDevAuthUserId, useAppAuth, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import {
   ACTION_ROW,
@@ -153,8 +154,8 @@ const ANALYSIS_ERROR = 'mt-2 text-[0.85rem] text-bad'
 const TITLE_LINK = 'cursor-pointer text-left hover:text-brand hover:underline focus-visible:underline'
 
 function App() {
-  const { isLoaded, isSignedIn, user } = useUser()
-  const { getToken } = useAuth()
+  const { isLoaded, isSignedIn, user } = useAppUser()
+  const { getToken } = useAppAuth()
   const [activePage, setActivePage] = useState('feed')
   const [isAdmin, setIsAdmin] = useState(false)
   const [moderation, setModeration] = useState(null)
@@ -227,6 +228,12 @@ function App() {
       const headers = { ...(options.headers || {}) }
       if (token) {
         headers.Authorization = `Bearer ${token}`
+      }
+      // Dev sign-in stub (Vite dev server only): the local backend identifies
+      // the caller from this header while REQUIRE_CLERK_JWT is off.
+      const devAuthUserId = import.meta.env.DEV && getDevAuthUserId()
+      if (devAuthUserId && !Object.keys(headers).some((name) => name.toLowerCase() === 'x-clerk-user-id')) {
+        headers['X-Clerk-User-Id'] = devAuthUserId
       }
 
       return fetch(url, { ...options, headers })
@@ -2830,7 +2837,16 @@ const MODERATION_ACCENT = {
         </nav>
 
         <div className="flex items-center gap-3">
-          <UserButton afterSignOutUrl="/" />
+          {import.meta.env.DEV && getDevAuthUserId() ? (
+            <span
+              data-testid="dev-auth-badge"
+              className="max-w-[12rem] truncate rounded-full bg-ink/[0.06] px-2.5 py-1 text-[0.82rem] text-ink"
+            >
+              Dev user: {getDevAuthUserId()}
+            </span>
+          ) : (
+            <UserButton afterSignOutUrl="/" />
+          )}
           <span>{user?.firstName || user?.emailAddresses?.[0]?.emailAddress}</span>
         </div>
       </header>
