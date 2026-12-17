@@ -16,7 +16,13 @@ from dotenv import load_dotenv
 import dj_database_url
 from corsheaders.defaults import default_headers
 
-from caughtondash.env import get_allowed_hosts, get_bool, get_int, get_secret_key
+from caughtondash.env import (
+    get_allowed_hosts,
+    get_bool,
+    get_int,
+    get_require_clerk_jwt,
+    get_secret_key,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
@@ -253,9 +259,12 @@ CLERK_SECRET_KEY = os.getenv('CLERK_SECRET_KEY', '')
 CLERK_ISSUER = os.getenv('CLERK_ISSUER', '').strip().rstrip('/')
 
 # When True, a verified bearer token is the ONLY accepted identity and the
-# X-Clerk-User-Id header is ignored. Leave False until the frontend ships tokens,
-# then flip it -- the header is trivially forgeable and must not remain accepted.
-REQUIRE_CLERK_JWT = os.getenv('REQUIRE_CLERK_JWT', 'False').lower() in {'1', 'true', 'yes'}
+# X-Clerk-User-Id header is ignored. It defaults to on whenever DEBUG is off, and
+# with DEBUG off startup refuses the flag off or an empty CLERK_ISSUER: the header
+# is trivially forgeable, so its fallback exists only for DEBUG-on local
+# development and QA. `manage.py test` is exempt, as for get_secret_key. See
+# caughtondash/env.py.
+REQUIRE_CLERK_JWT = get_require_clerk_jwt(DEBUG, RUNNING_TESTS, CLERK_ISSUER)
 
 # Fernet keys for incident details (other-party names, licence numbers, notes),
 # comma-separated, newest first. Unset leaves the rest of the site working and
