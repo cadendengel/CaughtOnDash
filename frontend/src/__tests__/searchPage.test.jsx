@@ -56,7 +56,7 @@ describe('SearchPage', () => {
   })
 
   it('shows the count, the query and one card per result', () => {
-    const { container } = renderSearch({ query: 'brake', results: twoPosts, hasSearched: true })
+    const { container } = renderSearch({ query: 'brake', searchedQuery: 'brake', results: twoPosts, hasSearched: true })
     expect(screen.getByText('2 results')).toBeTruthy()
     expect(screen.getByText('for “brake”')).toBeTruthy()
     expect(container.querySelectorAll('article')).toHaveLength(2)
@@ -64,6 +64,18 @@ describe('SearchPage', () => {
     expect(screen.getByText('Second clip')).toBeTruthy()
     expect(screen.queryByText('Search the video catalog')).toBe(null)
     expect(screen.queryByText('Nothing matched your search')).toBe(null)
+  })
+
+  it('names the searched text, not the text now in the box', () => {
+    renderSearch({ query: 'merge', searchedQuery: 'brake', results: twoPosts, hasSearched: true })
+    expect(screen.getByText('for “brake”')).toBeTruthy()
+    expect(screen.queryByText('for “merge”')).toBe(null)
+  })
+
+  it('leaves out the query line when the search text was empty', () => {
+    renderSearch({ query: 'merge', searchedQuery: '', hasSearched: true })
+    expect(screen.getByText('0 results')).toBeTruthy()
+    expect(screen.queryByText(/^for /)).toBe(null)
   })
 
   it('shows the no-matches card when a search finds nothing', () => {

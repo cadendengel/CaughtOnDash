@@ -157,6 +157,21 @@ describe('Search UI', () => {
     expect(screen.getByText(/Brake Check Near Miss/i)).toBeTruthy()
   })
 
+  it('keeps the result line on the searched text while the box is edited', async () => {
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const input = screen.getByPlaceholderText(/freeway merge, near miss, brake check/i)
+    fireEvent.change(input, { target: { value: '  brake ' } })
+    fireEvent.submit(input.closest('form'))
+    expect(await screen.findByText(/Brake Check Near Miss/i)).toBeTruthy()
+    expect(screen.getByText('for “brake”')).toBeTruthy()
+
+    fireEvent.change(input, { target: { value: 'merge' } })
+    expect(screen.getByText('for “brake”')).toBeTruthy()
+    expect(screen.queryByText('for “merge”')).toBe(null)
+  })
+
   it('ignores a search answer that arrives after Clear', async () => {
     const searchFetch = globalThis.fetch.getMockImplementation()
     let releaseSearch
