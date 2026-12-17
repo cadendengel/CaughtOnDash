@@ -22,7 +22,7 @@ const updateCommentTree = (comments, commentId, updater) => {
 // Comment state and requests shared by the detail page and the admin list.
 // After a posted comment, reply or admin delete it awaits onChanged(videoId)
 // so the caller can refresh the detail and the feed.
-export function useComments({ authFetch, apiBase, identityPayload, userId, isAdmin, onChanged }) {
+export function useComments({ authFetch, apiBase, identityPayload, isAdmin, onChanged }) {
   const [commentsByPostId, setCommentsByPostId] = useState({})
   const [commentDraftsByPostId, setCommentDraftsByPostId] = useState({})
   const [replyDraftsByCommentId, setReplyDraftsByCommentId] = useState({})
@@ -39,8 +39,7 @@ export function useComments({ authFetch, apiBase, identityPayload, userId, isAdm
 
     setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: true }))
     try {
-      const headers = userId ? { 'X-Clerk-User-Id': userId } : {}
-      const res = await authFetch(`${apiBase}/api/videos/${videoId}/comments/`, { headers })
+      const res = await authFetch(`${apiBase}/api/videos/${videoId}/comments/`)
       if (!res.ok) return
       const data = await res.json()
       const items = data.items || []
@@ -166,9 +165,6 @@ export function useComments({ authFetch, apiBase, identityPayload, userId, isAdm
     try {
       const response = await authFetch(`${apiBase}/api/videos/admin/comments/${commentId}/`, {
         method: 'DELETE',
-        headers: {
-          'X-Clerk-User-Id': userId || '',
-        },
       })
 
       if (!response.ok) {
