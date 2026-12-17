@@ -991,12 +991,13 @@ def video_update_delete_view(request, video_id):
                 return JsonResponse({'detail': 'visibility must be public, unlisted or private.'}, status=400)
             video.visibility = visibility
             updated_fields.append('visibility')
-        if 'title' in payload:
-            title = str(payload.get('title', video.title)).strip()
+        # A null title or description counts as not sent: str(None) would save 'None'.
+        if payload.get('title') is not None:
+            title = str(payload['title']).strip()
             video.title = _fit_video_field('title', title) or video.title
             updated_fields.append('title')
-        if 'description' in payload:
-            video.description = str(payload.get('description', video.description)).strip()
+        if payload.get('description') is not None:
+            video.description = str(payload['description']).strip()
             updated_fields.append('description')
         if 'tags' in payload and isinstance(payload.get('tags'), list):
             tags = _normalize_video_payload_tags(payload, default_source='user')
