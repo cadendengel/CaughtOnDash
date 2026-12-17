@@ -17,7 +17,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -26,6 +25,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
 
         self.assertEqual(response.status_code, 200)
@@ -48,7 +48,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -57,6 +56,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -127,7 +127,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -135,6 +134,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -164,7 +164,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -172,6 +171,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -197,7 +197,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -205,6 +204,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -212,11 +212,11 @@ class VideoUploadFlowTests(TestCase):
             f'/api/videos/{video_id}/comments/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'comment-user',
                     'text': 'Nice catch.',
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='comment-user',
         )
 
         self.assertEqual(post_response.status_code, 201)
@@ -230,12 +230,12 @@ class VideoUploadFlowTests(TestCase):
             f'/api/videos/{video_id}/comments/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'reply-user',
                     'parent_comment_id': post_payload['comment']['id'],
                     'text': '@commenter Totally agree.',
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='reply-user',
         )
 
         self.assertEqual(reply_response.status_code, 201)
@@ -262,7 +262,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -270,6 +269,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -277,18 +277,19 @@ class VideoUploadFlowTests(TestCase):
             f'/api/videos/{video_id}/comments/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'comment-user',
                     'text': 'Nice catch.',
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='comment-user',
         )
         comment_id = comment_response.json()['comment']['id']
 
         like_response = self.client.post(
             f'/api/videos/comments/{comment_id}/like/',
-            data=json.dumps({'clerk_user_id': 'liker-user'}),
+            data=json.dumps({}),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='liker-user',
         )
 
         self.assertEqual(like_response.status_code, 200)
@@ -299,8 +300,9 @@ class VideoUploadFlowTests(TestCase):
 
         unlike_response = self.client.post(
             f'/api/videos/comments/{comment_id}/like/',
-            data=json.dumps({'clerk_user_id': 'liker-user'}),
+            data=json.dumps({}),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='liker-user',
         )
 
         self.assertEqual(unlike_response.status_code, 200)
@@ -313,7 +315,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -321,13 +322,15 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
         like_response = self.client.post(
             f'/api/videos/{video_id}/like/',
-            data=json.dumps({'clerk_user_id': 'liker-user'}),
+            data=json.dumps({}),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='liker-user',
         )
 
         self.assertEqual(like_response.status_code, 200)
@@ -337,8 +340,9 @@ class VideoUploadFlowTests(TestCase):
 
         unlike_response = self.client.post(
             f'/api/videos/{video_id}/like/',
-            data=json.dumps({'clerk_user_id': 'liker-user'}),
+            data=json.dumps({}),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='liker-user',
         )
 
         self.assertEqual(unlike_response.status_code, 200)
@@ -358,7 +362,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -366,6 +369,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -373,11 +377,11 @@ class VideoUploadFlowTests(TestCase):
             f'/api/videos/{video_id}/comments/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'comment-user',
                     'text': 'Nice catch.',
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='comment-user',
         )
         comment_id = comment_response.json()['comment']['id']
 
@@ -385,12 +389,12 @@ class VideoUploadFlowTests(TestCase):
             f'/api/videos/{video_id}/comments/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'reply-user',
                     'parent_comment_id': comment_id,
                     'text': 'Reply text',
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='reply-user',
         )
         reply_id = reply_response.json()['comment']['id']
 
@@ -414,7 +418,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -422,6 +425,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -438,7 +442,6 @@ class VideoUploadFlowTests(TestCase):
             '/api/videos/upload-url/',
             data=json.dumps(
                 {
-                    'clerk_user_id': 'test-user',
                     'title': 'Test clip',
                     'description': 'demo',
                     'original_filename': 'dashcam.mp4',
@@ -446,6 +449,7 @@ class VideoUploadFlowTests(TestCase):
                 }
             ),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
         video_id = create_response.json()['video']['id']
 
@@ -466,8 +470,9 @@ class UploadDurationTests(TestCase):
         # Infinity literals, which the server's json.loads accepts.
         return self.client.post(
             '/api/videos/upload-url/',
-            data=json.dumps({'clerk_user_id': 'test-user', **fields}),
+            data=json.dumps(fields),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
         )
 
     def test_invalid_duration_answers_400_and_creates_nothing(self):

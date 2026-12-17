@@ -1,5 +1,5 @@
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, cleanup } from '@testing-library/react'
+import { render, screen, waitFor, cleanup, act } from '@testing-library/react'
 
 // Clerk mode's mocked hooks. Dev mode must never call them: with no
 // ClerkProvider the real ones throw.
@@ -53,6 +53,9 @@ describe('getDevAuthUserId', () => {
 })
 
 describe('App sign-in', () => {
+  // Roots created by src/main.jsx, which exports nothing to unmount.
+  const mainRoots = []
+
   beforeEach(() => {
     clerk.useUser.mockClear()
     clerk.useAuth.mockClear()
@@ -64,7 +67,15 @@ describe('App sign-in', () => {
     })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // A root left mounted keeps running into the next test and calls its fetch
+    // mock. Unmounting does not cancel App's sign-in requests, so the timeout
+    // lets them finish against this test's mock and env.
+    await act(async () => {
+      mainRoots.splice(0).forEach((mainRoot) => mainRoot.unmount())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    vi.doUnmock('react-dom/client')
     cleanup()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
@@ -115,7 +126,19 @@ describe('App sign-in', () => {
     document.body.appendChild(root)
 
     vi.resetModules()
+    vi.doMock('react-dom/client', async (importOriginal) => {
+      const actual = await importOriginal()
+      return {
+        ...actual,
+        createRoot: (element, options) => {
+          const mainRoot = actual.createRoot(element, options)
+          mainRoots.push(mainRoot)
+          return mainRoot
+        },
+      }
+    })
     await import('../main.jsx')
+    expect(mainRoots).toHaveLength(1)
 
     await waitFor(() => expect(root.querySelector('[data-testid="dev-auth-badge"]')).not.toBeNull())
     expect(root.querySelector('[data-testid="clerk-provider"]')).toBeNull()

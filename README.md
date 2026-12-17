@@ -31,7 +31,8 @@ Backend:
 - `DJANGO_ALLOWED_HOSTS` — comma separated. Defaults to loopback only, so a
   deployment that omits it answers 400 rather than serving any host.
 - `CORS_ALLOWED_ORIGINS`
-- `DATABASE_URL` for Supabase PostgreSQL Session Pooler
+- `DATABASE_URL` for the Supabase PostgreSQL pooler URL (the Transaction Pooler on port 6543, see
+  Deployment Notes)
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_KEY`
 - `SUPABASE_BUCKET`
@@ -49,13 +50,22 @@ Backend:
   session-token verification; without it no token can be verified.
 - `CLERK_SECRET_KEY` — used by `sync_profiles_from_clerk`.
 - `REQUIRE_CLERK_JWT` — when true, a verified token is the only accepted
-  identity and the `X-Clerk-User-Id` header is ignored.
+  identity and the `X-Clerk-User-Id` header is ignored. Defaults to `False`.
+  **Production must set `REQUIRE_CLERK_JWT=True`**: while it is off, the
+  unverified `X-Clerk-User-Id` header is accepted as the caller's identity.
+  Local development may leave it off.
 - `DB_CONN_MAX_AGE` — seconds to keep a database connection open, default `0`
   (close after each request). Leave it at 0 behind a connection pooler: the
   pooler is the pool, and under ASGI every thread that touches the ORM holds
   its own connection, so a non-zero value can exhaust the pooler's client
   limit and fail every request with EMAXCONNSESSION. Raise it only on a direct
   connection.
+- `DB_CONNECT_TIMEOUT` — seconds to wait for a Postgres connection before giving up, default `5`; a failed connection answers a JSON 503.
+- `MAX_UPLOAD_BYTES` — largest video file `POST /api/videos/upload/` accepts,
+  in bytes, default `52428800` (50 MiB), the Supabase free plan's object limit.
+  A larger file gets a 413 before it is read. Raise it only if the storage
+  bucket's file size limit is raised too. A request whose Content-Length is
+  more than 5 MiB over it is refused before its body is parsed.
 - `ASGI_THREADS` — size of the thread pool running synchronous ORM calls,
   default `8`. Each busy thread can hold a database connection, so this
   effectively caps concurrent connections.
@@ -68,6 +78,8 @@ Optional transport security (applied only when `DEBUG` is off):
 Frontend:
 - `VITE_API_BASE`
 - `VITE_CLERK_PUBLISHABLE_KEY`
+- `VITE_MAX_UPLOAD_BYTES` (optional): the largest video the upload form accepts, in bytes, default
+  `52428800` (50 MB). It is read at build time and must match the backend's `MAX_UPLOAD_BYTES`.
 - `VITE_DEV_AUTH_USER_ID` (optional, local development only): signs the app in as this id without
   Clerk. It works only under the Vite dev server (`npm run dev`); `vite build` ignores it. It needs
   the local backend with `REQUIRE_CLERK_JWT` off, and the backend's `CORS_ALLOWED_ORIGINS` must
@@ -77,7 +89,7 @@ Frontend:
 
 ```powershell
 cd backend
-python manage.py test apps.videos
+python manage.py test apps
 python manage.py check
 ```
 
@@ -175,6 +187,17 @@ For a post-deploy check by hand, `backend/scripts/smoke.sh [base-url]` hits
 health and the WebSocket upgrade and exits non-zero if either fails. It
 defaults to production.
 
+## Purging deleted videos
+
+Deleting a video as its owner only hides it. Run
+`python manage.py purge_deleted_videos` (from `backend/`) to permanently remove
+videos deleted more than 30 days ago: their stored files, then their rows with
+the comments, likes, evidence and incident records. It cannot be undone. It is
+meant to run daily as a Render cron job, which needs the same environment
+variables as the backend service. `--dry-run` only counts what would be purged,
+and `--older-than-days N` changes the 30 days (minimum 1). A video whose files
+storage will not delete is kept and tried again on the next run.
+
 ## Deployment Notes
 
 - Use the Supabase **Transaction Pooler** URL for `DATABASE_URL` (port 6543).
@@ -184,6 +207,9 @@ defaults to production.
   settings to suit it; both are harmless on the session pooler, so the same
   settings work with either URL.
 - Keep `SUPABASE_SERVICE_KEY` server-side only.
+- Set `REQUIRE_CLERK_JWT=True` together with `CLERK_ISSUER`. It defaults to
+  `False`, which accepts the unverified `X-Clerk-User-Id` header; with it on and
+  no issuer, no token can be verified and every caller is treated as anonymous.
 - Set `CORS_ALLOWED_ORIGINS` to the deployed frontend origin.
 - Migrations run from the start command (see Serving), so a deploy applies them
   before daphne binds the port. Nothing manual is needed on a normal deploy.

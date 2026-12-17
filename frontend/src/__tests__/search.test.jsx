@@ -1,4 +1,3 @@
-import React from 'react'
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 
@@ -18,7 +17,7 @@ import App from '../App'
 describe('Search UI', () => {
   beforeEach(() => {
     // Simple fetch mock that returns different payloads based on URL
-    global.fetch = vi.fn((url) => {
+    globalThis.fetch = vi.fn((url) => {
       if (String(url).includes('/api/videos/search')) {
         return Promise.resolve({
           ok: true,
@@ -77,7 +76,7 @@ describe('Search UI', () => {
     fireEvent.click(searchButton)
 
     // Wait for async results to appear
-    await waitFor(() => expect(global.fetch).toHaveBeenCalled())
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
 
     const resultTitle = await screen.findByText(/Brake Check Near Miss/i)
     expect(resultTitle).toBeTruthy()
@@ -123,7 +122,7 @@ describe('Search UI', () => {
     const searchButton = buttons[1]
     fireEvent.click(searchButton)
 
-    await waitFor(() => expect(global.fetch).toHaveBeenCalled())
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled())
     const resultTitle = await screen.findByText(/Brake Check Near Miss/i)
     expect(resultTitle).toBeTruthy()
 

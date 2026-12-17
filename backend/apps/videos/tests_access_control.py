@@ -181,8 +181,9 @@ class CommentsMethodHandlingTests(TestCase):
     def test_get_and_post_still_work(self):
         post = self.client.post(
             f'/api/videos/{self.video.id}/comments/',
-            data=json.dumps({'text': 'hello', 'clerk_user_id': OWNER}),
+            data=json.dumps({'text': 'hello'}),
             content_type='application/json',
+            HTTP_X_CLERK_USER_ID=OWNER,
         )
         self.assertEqual(post.status_code, 201)
 
