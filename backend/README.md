@@ -20,7 +20,8 @@ PostgreSQL and Storage and Clerk sign-in.
 
 ## Local setup
 
-No `.env` file is needed. CI runs Python 3.13. From the repository root, in PowerShell:
+No `.env` file is needed. The backend uses Python 3.13, set in `backend/.python-version`, which CI
+reads. From the repository root, in PowerShell:
 
 ```powershell
 cd backend
