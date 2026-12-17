@@ -156,4 +156,34 @@ describe('Search UI', () => {
     expect(screen.getByPlaceholderText(/freeway merge/i).value).toBe('brake')
     expect(screen.getByText(/Brake Check Near Miss/i)).toBeTruthy()
   })
+
+  it('ignores a search answer that arrives after Clear', async () => {
+    const searchFetch = globalThis.fetch.getMockImplementation()
+    let releaseSearch
+    globalThis.fetch = vi.fn((url, init) => {
+      if (String(url).includes('/api/videos/search')) {
+        return new Promise((resolve) => {
+          releaseSearch = () => resolve(searchFetch(url, init))
+        })
+      }
+      return searchFetch(url, init)
+    })
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const input = screen.getByPlaceholderText(/freeway merge, near miss, brake check/i)
+    fireEvent.change(input, { target: { value: 'brake' } })
+    fireEvent.submit(input.closest('form'))
+    await waitFor(() => expect(releaseSearch).toBeTypeOf('function'))
+
+    fireEvent.click(screen.getByRole('button', { name: /clear/i }))
+    expect(input.value).toBe('')
+
+    releaseSearch()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(screen.queryByText(/Brake Check Near Miss/i)).toBe(null)
+    expect(input.value).toBe('')
+    expect(screen.getByText(/Search the video catalog/i)).toBeTruthy()
+  })
 })
