@@ -38,6 +38,20 @@ Windows) and use `export DEBUG=True`.
 `runserver` serves ASGI through daphne, so WebSockets work locally. With `DATABASE_URL` unset the
 database is SQLite, in `backend/db.sqlite3`. Storing uploaded files needs the Supabase variables.
 
+## Dependencies
+
+`requirements.in` holds the version ranges and is the file to edit. `requirements.txt` is generated
+from it, pins every direct and transitive package, and is not edited by hand. To update the pins, run
+these in `backend/` with Python 3.13:
+
+```powershell
+pip install pip-tools
+pip-compile --strip-extras --output-file=requirements.txt requirements.in
+```
+
+pip-compile keeps the current pins that still fit the ranges; add `--upgrade` to move to the newest
+versions.
+
 ## Tests and checks
 
 Run these from `backend/`, with `DEBUG=True` still set:
