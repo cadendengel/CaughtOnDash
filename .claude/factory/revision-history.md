@@ -1,5 +1,14 @@
 # Revision history
 
+## 2026-12-16 · FAC-192 · round 1
+**Found:** AC-7 failed: the Admin page went blank when a moderation queue entry had a finished analysis attempt.
+**Root cause:** ModerationPanel rendered entry.last_result directly, but the API sends it as an object, and the test fixture used a string, which hid the crash.
+**Fix:** the row turns the object into a sentence with describeLastResult (null or empty shows no line), and adminPanels.test.jsx now uses the API's object shape.
+
+## 2026-12-16 · FAC-192 · round 0
+**Found:** AC-1 failed: AllVideosPanel imported formatTimestamp from src/time.js, but the criterion allows only src/ui.js, src/admin/adminFormat.js, src/videoFormat.js and react.
+**Root cause:** the criterion was written before formatTimestamp moved to src/time.js (FAC-177), and the build followed the plan's note to import it from '../time'.
+**Fix:** adminFormat.js re-exports formatTimestamp from '../time', and AllVideosPanel imports it from './adminFormat'.
 ## 2026-12-16 · FAC-163 · round 1
 **Found:** AC-2's grep still matched X-Clerk-User-Id in the dev-only sign-in stub (frontend/src/api.js:31, devAuth.js:5), yet QA passed the card.
 **Root cause:** the criterion was written against all of frontend/src while FACTORY.md sanctions the import.meta.env.DEV fallback; the stub was never in scope, and the production build never contained the header.
