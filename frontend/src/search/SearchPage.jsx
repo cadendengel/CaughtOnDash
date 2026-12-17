@@ -16,6 +16,7 @@ import {
 
 export function SearchPage({
   query,
+  searchedQuery = '',
   results,
   loading,
   error,
@@ -73,7 +74,7 @@ export function SearchPage({
       {hasSearched && !loading && !error ? (
         <div className="flex flex-wrap items-center gap-2 text-[0.94rem] text-muted">
           <span>{results.length} result{results.length === 1 ? '' : 's'}</span>
-          {query.trim() ? <span>for “{query.trim()}”</span> : null}
+          {searchedQuery ? <span>for “{searchedQuery}”</span> : null}
         </div>
       ) : null}
 

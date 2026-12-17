@@ -54,6 +54,8 @@ function AppContent() {
   const [feedStatus, setFeedStatus] = useState('loading')
   const [tagsExpandedByPostId, setTagsExpandedByPostId] = useState({})
   const [searchQuery, setSearchQuery] = useState('')
+  // The text of the search the results belong to; the box can change after it.
+  const [searchedQuery, setSearchedQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
@@ -324,6 +326,7 @@ function AppContent() {
 
     setSearchError('')
     setSearchHasSearched(true)
+    setSearchedQuery(normalizedQuery)
 
     if (!normalizedQuery) {
       setSearchResults([])
@@ -907,6 +910,7 @@ function AppContent() {
           ? (
             <SearchPage
               query={searchQuery}
+              searchedQuery={searchedQuery}
               results={searchResults}
               loading={searchLoading}
               error={searchError}
@@ -917,6 +921,7 @@ function AppContent() {
                 searchRequestSeqRef.current += 1
                 setSearchLoading(false)
                 setSearchQuery('')
+                setSearchedQuery('')
                 setSearchResults([])
                 setSearchError('')
                 setSearchHasSearched(false)
