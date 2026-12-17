@@ -181,4 +181,9 @@ class UniqueUsernameTests(TestCase):
         self._bootstrap(SECOND, username='johnsmith')
         r = self.client.get('/api/auth/profiles/johnsmith/')
         self.assertEqual(r.status_code, 200)
-        self.assertIn('user_firstAAA', r.content.decode())
+        # The public profile carries no Clerk id (FAC-50): tell the first user by display name.
+        profile = r.json()['profile']
+        self.assertEqual(profile['username'], 'johnsmith')
+        self.assertEqual(profile['display_name'], 'John Smith')
+        self.assertNotIn('user_firstAAA', r.content.decode())
+        self.assertNotIn(SECOND, r.content.decode())
