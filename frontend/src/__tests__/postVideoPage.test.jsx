@@ -1,5 +1,5 @@
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 
 vi.mock('@clerk/react', () => import('./helpers/clerkStub'))
 
@@ -140,5 +140,98 @@ describe('PostVideoPage', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /post video/i })[0])
     expect(screen.getByLabelText('Title').value).toBe('Draft')
+  })
+})
+
+describe('Post Video page opened from App', () => {
+  const SUCCESS = 'Video uploaded successfully.'
+  let uploadAnswer
+  let feedAnswer
+  let feedItems
+
+  beforeEach(() => {
+    feedItems = []
+    uploadAnswer = () => ok({})
+    feedAnswer = () => ok({ items: feedItems })
+    globalThis.fetch = vi.fn((url) => {
+      const path = String(url)
+      if (path.includes('/api/videos/upload-url/')) return ok({ video: { id: 'v1' } })
+      if (path.includes('/api/videos/upload/')) return uploadAnswer()
+      if (path.includes('/api/feed/')) return feedAnswer()
+      return ok({})
+    })
+    installVideoStub()
+  })
+
+  afterEach(() => {
+    restoreVideoStub()
+    vi.restoreAllMocks()
+  })
+
+  const openPostVideo = () => fireEvent.click(screen.getAllByRole('button', { name: /post video/i })[0])
+
+  const submitUpload = (title) => {
+    openPostVideo()
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: title } })
+    const fileInput = document.querySelector('input[type="file"]')
+    fireEvent.change(fileInput, { target: { files: [new File(['x'], 'dash.mov', { type: 'video/quicktime' })] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
+  }
+
+  it('shows a clean form when Post Video is opened from the navigation after an upload', async () => {
+    render(<App />)
+    submitUpload('First')
+    await screen.findByRole('heading', { name: 'Feed' })
+
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Post Video' }))
+
+    expect(screen.getByLabelText('Title').value).toBe('')
+    expect(screen.queryByText(SUCCESS)).toBeNull()
+  })
+
+  it("shows a clean form when the empty feed's Go to Post Video is clicked after an upload", async () => {
+    render(<App />)
+    submitUpload('First')
+    await screen.findByRole('button', { name: 'Go to Post Video' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Post Video' }))
+
+    expect(screen.getByLabelText('Title')).toBeTruthy()
+    expect(screen.queryByText(SUCCESS)).toBeNull()
+  })
+
+  it('still shows the success message while the feed reloads, then moves to the Feed', async () => {
+    let releaseFeed
+    uploadAnswer = () => {
+      // From here on the feed reload after the upload waits for the test.
+      feedAnswer = () => new Promise((resolve) => {
+        releaseFeed = () => resolve({ ok: true, json: async () => ({ items: [] }) })
+      })
+      return ok({})
+    }
+    render(<App />)
+    submitUpload('First')
+
+    expect(await screen.findByText(SUCCESS)).toBeTruthy()
+    expect(screen.getByLabelText('Title')).toBeTruthy()
+
+    await waitFor(() => expect(releaseFeed).toBeTypeOf('function'))
+    releaseFeed()
+    expect(await screen.findByRole('heading', { name: 'Feed' })).toBeTruthy()
+    expect(screen.queryByLabelText('Title')).toBeNull()
+  })
+
+  it('keeps the draft and the upload error when the page is left and reopened', async () => {
+    uploadAnswer = () => Promise.resolve({ ok: false, status: 400, json: async () => ({ detail: 'Too big' }) })
+    render(<App />)
+    submitUpload('Keep me')
+    expect(await screen.findByText('Too big')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Feed' }))
+    await waitFor(() => expect(screen.queryByLabelText('Title')).toBeNull())
+    openPostVideo()
+
+    expect(screen.getByText('Too big')).toBeTruthy()
+    expect(screen.getByLabelText('Title').value).toBe('Keep me')
   })
 })
