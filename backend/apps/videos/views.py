@@ -285,10 +285,10 @@ def upload_file_view(request):
 
     content_type = upload_file.content_type if hasattr(upload_file, 'content_type') else None
 
-    # Private and unlisted videos go to the private bucket: only the object
-    # paths are stored and links are signed each time the video is sent out
-    # (apps.videos.media). A public bucket URL would be one guess away.
-    private_media = video.visibility in ('private', 'unlisted')
+    # Only public videos go to the public bucket. For everything else only the
+    # object paths are stored and links are signed each time the video is sent
+    # out (apps.videos.media). A public bucket URL would be one guess away.
+    private_media = video.visibility != 'public'
     if private_media:
         video_object_path = f"videos/{video.id}/{upload_file.name}"
     else:
@@ -386,10 +386,12 @@ def video_detail_view(request, video_id):
 
     current_clerk_user_id = resolve_current_clerk_user_id(request)
 
-    # Private videos are visible only to their owner (and admins). 'unlisted' stays
-    # reachable by direct link -- that is the point of unlisted. Answer 404 rather
-    # than 403 so the endpoint does not confirm that a private video exists.
-    if video.visibility == 'private' and not _can_view_private(current_clerk_user_id, video.owner_clerk_user_id):
+    # Only public and unlisted videos are open by direct link. Anything else is
+    # visible only to its owner (and admins), including a value stored before
+    # edits were validated, such as 'Private'. Answer 404 rather than 403 so the
+    # endpoint does not confirm that a private video exists.
+    if video.visibility not in ('public', 'unlisted') and not _can_view_private(
+            current_clerk_user_id, video.owner_clerk_user_id):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     if request.headers.get('X-Skip-View-Count') not in ('1', 'true', 'True'):

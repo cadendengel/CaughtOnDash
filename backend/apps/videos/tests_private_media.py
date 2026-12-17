@@ -146,6 +146,18 @@ class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
         self.assertEqual(video.media_bucket, 'private')
         self.assertEqual(video.playback_url, '')
 
+    def test_upload_with_an_unknown_stored_visibility_goes_to_the_private_bucket(self):
+        video = self._pending_video('Private')
+
+        response, private_upload, public_upload = self._upload(video)
+
+        self.assertEqual(response.status_code, 200)
+        public_upload.assert_not_called()
+        self.assertEqual(private_upload.call_count, 2)
+        video.refresh_from_db()
+        self.assertEqual(video.media_bucket, 'private')
+        self.assertEqual(video.playback_url, '')
+
     def test_private_upload_without_a_poster_records_no_poster_path(self):
         video = self._pending_video('private')
 
