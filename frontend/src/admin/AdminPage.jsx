@@ -82,7 +82,7 @@ export function AdminPage({
       ) : (
         <div className="grid gap-4">
           {posts.map((post) => (
-            <article key={post.id} className={`${CARD} grid gap-3 overflow-hidden p-5 max-[640px]:p-5`}>
+            <article key={post.id} className={`${CARD} grid grid-cols-1 gap-3 overflow-hidden p-5 max-[640px]:p-5`}>
               <div className="flex items-start justify-between gap-2 pb-0.5 max-[640px]:flex-col max-[640px]:gap-3">
                 <div className="grid gap-0.5">
                   <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
@@ -91,7 +91,7 @@ export function AdminPage({
                 <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
               </div>
 
-              <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => onOpenDetail(post.id)}>{post.title}</button></h2>
+              <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={`${TITLE_LINK} wrap-anywhere`} onClick={() => onOpenDetail(post.id)}>{post.title}</button></h2>
 
               <TagPills tags={adminPosts.adminTagEditsByPostId[post.id] || post.tags || []} editable expanded={tagsExpandedByPostId[post.id]} onToggle={() => onToggleTags(post.id)} />
 

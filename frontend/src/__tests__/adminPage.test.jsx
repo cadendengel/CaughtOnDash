@@ -310,6 +310,14 @@ describe('AdminPage', () => {
     expect(page.className.split(' ')).toContain('grid-cols-1')
   })
 
+  it('wraps a file-name title instead of letting it widen the card', () => {
+    const title = '20261216_142233_front_camera_export_final_version_highway_12.mp4'
+    const { container } = setup({ posts: [{ ...OLD_POST, title }] })
+
+    expect(screen.getByRole('button', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+    expect(container.querySelector('article').className.split(' ')).toContain('grid-cols-1')
+  })
+
   it('keeps the narrow-screen padding on the card and its comment panel', () => {
     const { container } = setup()
 
