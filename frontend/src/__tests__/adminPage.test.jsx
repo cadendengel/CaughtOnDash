@@ -21,6 +21,7 @@ const OLD_POST = { id: 'p1', title: 'Old upload', created_at: '2026-01-01T00:00:
 const fakeComments = (overrides = {}) => ({
   isAdmin: true,
   commentsByPostId: {},
+  commentsErrorByPostId: {},
   loadingCommentsByPostId: {},
   commentLikeLoadingByCommentId: {},
   replyComposerOpenByCommentId: {},
@@ -77,12 +78,17 @@ function Harness({ initialPosts, authFetch, loadFeed, comments, closeDetail, set
   )
 }
 
-const setup = ({ posts = [OLD_POST], authFetch = vi.fn(async () => okJson({})), currentVideoId = null } = {}) => {
+const setup = ({
+  posts = [OLD_POST],
+  authFetch = vi.fn(async () => okJson({})),
+  currentVideoId = null,
+  comments = fakeComments(),
+} = {}) => {
   const props = {
     initialPosts: posts,
     authFetch,
     loadFeed: vi.fn(async () => []),
-    comments: fakeComments(),
+    comments,
     closeDetail: vi.fn(),
     setCurrentVideo: vi.fn(),
     currentVideoId,
@@ -176,6 +182,48 @@ describe('AdminPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete post' }))
 
     await waitFor(() => expect(closeDetail).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows the load error only on the post whose comments failed, and retries just that post', () => {
+    const comments = fakeComments({ commentsErrorByPostId: { p1: true } })
+    const { container } = setup({
+      posts: [OLD_POST, { id: 'p2', title: 'Second upload', created_at: '2026-01-02T00:00:00Z' }],
+      comments,
+    })
+
+    const [first, second] = container.querySelectorAll('article')
+    expect(within(first).getByRole('alert').textContent).toBe('Couldn’t load comments.')
+    expect(within(first).queryByText('No comments yet.')).toBeNull()
+    expect(within(second).queryByRole('alert')).toBeNull()
+    expect(within(second).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(within(second).getByText('No comments yet.')).toBeTruthy()
+
+    fireEvent.click(within(first).getByRole('button', { name: 'Try again' }))
+    expect(comments.loadComments).toHaveBeenCalledTimes(1)
+    expect(comments.loadComments).toHaveBeenCalledWith('p1')
+  })
+
+  it('keeps loaded comments below the error, and shows no error while loading or after an empty load', () => {
+    const failed = fakeComments({
+      commentsErrorByPostId: { p1: true },
+      commentsByPostId: { p1: [{ id: 'c1', text: 'Still here', username: 'alice' }] },
+    })
+    const first = setup({ comments: failed })
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByText('Still here')).toBeTruthy()
+    first.unmount()
+
+    const loading = setup({
+      comments: fakeComments({ commentsErrorByPostId: { p1: true }, loadingCommentsByPostId: { p1: true } }),
+    })
+    expect(screen.getByText('Loading comments...')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    loading.unmount()
+
+    setup({ comments: fakeComments({ commentsByPostId: { p1: [] }, commentsErrorByPostId: { p1: false } }) })
+    expect(screen.getByText('No comments yet.')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
   it('keeps the narrow-screen padding on the card and its comment panel', () => {
