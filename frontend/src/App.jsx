@@ -25,6 +25,10 @@ function App() {
   const { isLoaded, isSignedIn, user } = useAppUser()
   const userId = user?.id
   const [activePage, setActivePage] = useState('feed')
+  // The "uploaded" notice shown on the Feed. It lives until the user leaves
+  // the Feed: goToPage and openDetail clear it in the handlers (an effect in
+  // FeedPage would erase it as soon as it mounts under StrictMode).
+  const [feedNotice, setFeedNotice] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
   const [posts, setPosts] = useState([])
   // Cursor for the next feed page (null: no more pages). Only a successful
@@ -236,6 +240,14 @@ function App() {
     return []
   }
 
+  // Switches page; leaving the Feed drops its upload notice.
+  const goToPage = (page) => {
+    if (page !== 'feed') {
+      setFeedNotice('')
+    }
+    setActivePage(page)
+  }
+
   // Called here rather than in PostVideoPage so a draft survives switching pages.
   const uploadForm = useUploadForm({
     authFetch,
@@ -244,6 +256,7 @@ function App() {
     userId: user?.id,
     onUploaded: async () => {
       await loadFeed()
+      setFeedNotice('Video uploaded successfully.')
       setActivePage('feed')
     },
   })
@@ -252,7 +265,7 @@ function App() {
   // message (the draft and any upload error stay), then show the page.
   const openPostVideo = () => {
     uploadForm.clearUploadSuccess()
-    setActivePage('post-video')
+    goToPage('post-video')
   }
 
   // Appends the next feed page. It never touches feedStatus or the outage retry
@@ -421,7 +434,7 @@ function App() {
     const returnPage = activePage === 'detail' ? detailReturnPage : activePage
 
     setDetailReturnPage(returnPage || 'feed')
-    setActivePage('detail')
+    goToPage('detail')
     if (updateHistory && typeof window !== 'undefined') {
       window.history.pushState({}, '', getDetailUrl(videoId))
     }
@@ -456,7 +469,7 @@ function App() {
       return
     }
 
-    setActivePage('admin')
+    goToPage('admin')
     await Promise.all([adminPosts.loadAdminOverview(), loadAllVideos()])
   }
 
@@ -832,7 +845,7 @@ function App() {
           <button type="button" className={navButtonClass('feed')} onClick={() => setActivePage('feed')}>
             Feed
           </button>
-          <button type="button" className={navButtonClass('search')} onClick={() => setActivePage('search')}>
+          <button type="button" className={navButtonClass('search')} onClick={() => goToPage('search')}>
             Search
           </button>
           <button type="button" className={navButtonClass('post-video')} onClick={openPostVideo}>
@@ -867,6 +880,7 @@ function App() {
             feedStatus={feedStatus}
             onRetry={() => loadFeed()}
             onGoToPostVideo={openPostVideo}
+            notice={feedNotice}
             renderPost={renderPost}
             hasMore={Boolean(feedNextCursor)}
             loadingMore={feedLoadingMore}
