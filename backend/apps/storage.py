@@ -23,11 +23,27 @@ UPLOAD_TIMEOUT = (5, 120)
 SIGN_TIMEOUT = (5, 15)
 
 
-def _storage_upload_endpoint(bucket: str, object_path: str) -> str:
+def _base_url() -> str:
+    """The Supabase project URL without a trailing slash. Read at call time, never cached."""
     if not SUPABASE_URL:
         raise RuntimeError('SUPABASE_URL is not configured')
-    encoded_path = '/'.join(quote(part, safe='') for part in object_path.split('/'))
-    return f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}/{encoded_path}"
+    return SUPABASE_URL.rstrip('/')
+
+
+def _auth_headers() -> dict[str, str]:
+    """A new Authorization header dict for the service key. Read at call time, never cached."""
+    if SUPABASE_SERVICE_KEY is None:
+        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    return {'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'}
+
+
+def _encode_path(object_path: str) -> str:
+    """Percent-encode each '/'-separated part of an object path."""
+    return '/'.join(quote(part, safe='') for part in object_path.split('/'))
+
+
+def _storage_upload_endpoint(bucket: str, object_path: str) -> str:
+    return f"{_base_url()}/storage/v1/object/{bucket}/{_encode_path(object_path)}"
 
 
 def _upload_body(object_path: str, data: bytes, content_type: str | None) -> tuple[BytesIO, str]:
@@ -45,9 +61,7 @@ def _upload_body(object_path: str, data: bytes, content_type: str | None) -> tup
 
 def public_object_url(bucket: str, object_path: str) -> str:
     """Return the public URL for an object in a public bucket."""
-    if not SUPABASE_URL:
-        raise RuntimeError('SUPABASE_URL is not configured')
-    return f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/public/{bucket}/{object_path}"
+    return f"{_base_url()}/storage/v1/object/public/{bucket}/{object_path}"
 
 
 def upload_bytes_to_supabase(object_path: str, data: bytes, content_type: str | None = None) -> str:
@@ -55,15 +69,11 @@ def upload_bytes_to_supabase(object_path: str, data: bytes, content_type: str | 
 
     object_path: path inside bucket, e.g. 'videos/<uuid>/file.mp4'
     """
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    headers = _auth_headers()
 
     endpoint = _storage_upload_endpoint(SUPABASE_BUCKET, object_path)
     body, body_type = _upload_body(object_path, data, content_type)
-    headers = {
-        'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}',
-        'Content-Type': body_type,
-    }
+    headers['Content-Type'] = body_type
 
     resp = requests.post(endpoint, headers=headers, data=body, timeout=UPLOAD_TIMEOUT)
     try:
@@ -106,13 +116,13 @@ def upload_private_bytes(
     read time.
     """
     bucket = bucket or SUPABASE_EVIDENCE_BUCKET
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    headers = _auth_headers()
 
     body, body_type = _upload_body(object_path, data, content_type)
+    headers['Content-Type'] = body_type
     resp = requests.post(
         _storage_upload_endpoint(bucket, object_path),
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}', 'Content-Type': body_type},
+        headers=headers,
         data=body,
         timeout=UPLOAD_TIMEOUT,
     )
@@ -127,15 +137,12 @@ def upload_private_bytes(
 def signed_object_url(object_path: str, expires_in: int = SIGNED_URL_SECONDS, *, bucket: str | None = None) -> str:
     """A time-limited URL for one object in a private bucket (the evidence bucket by default)."""
     bucket = bucket or SUPABASE_EVIDENCE_BUCKET
-    if not SUPABASE_URL:
-        raise RuntimeError('SUPABASE_URL is not configured')
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    base = _base_url()
+    headers = _auth_headers()
 
-    encoded_path = '/'.join(quote(part, safe='') for part in object_path.split('/'))
     resp = requests.post(
-        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/sign/{bucket}/{encoded_path}",
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        f"{base}/storage/v1/object/sign/{bucket}/{_encode_path(object_path)}",
+        headers=headers,
         json={'expiresIn': expires_in},
         timeout=SIGN_TIMEOUT,
     )
@@ -143,7 +150,7 @@ def signed_object_url(object_path: str, expires_in: int = SIGNED_URL_SECONDS, *,
         raise RuntimeError(f'Could not sign {object_path}: {resp.status_code} {resp.text}')
 
     # Supabase answers with a path relative to /storage/v1.
-    return f"{SUPABASE_URL.rstrip('/')}/storage/v1{resp.json()['signedURL']}"
+    return f"{base}/storage/v1{resp.json()['signedURL']}"
 
 
 def delete_private_objects(object_paths: list[str], *, bucket: str | None = None) -> None:
@@ -156,14 +163,12 @@ def delete_private_objects(object_paths: list[str], *, bucket: str | None = None
     paths = [path for path in object_paths if path]
     if not paths:
         return
-    if not SUPABASE_URL:
-        raise RuntimeError('SUPABASE_URL is not configured')
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    base = _base_url()
+    headers = _auth_headers()
 
     resp = requests.delete(
-        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}",
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        f"{base}/storage/v1/object/{bucket}",
+        headers=headers,
         json={'prefixes': paths},
         timeout=60,
     )
@@ -181,15 +186,12 @@ def signed_object_urls(object_paths: list[str], *, bucket: str, expires_in: int)
     paths = [path for path in object_paths if path]
     if not paths:
         return {}
-    if not SUPABASE_URL:
-        raise RuntimeError('SUPABASE_URL is not configured')
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    base = _base_url()
+    headers = _auth_headers()
 
-    base = SUPABASE_URL.rstrip('/')
     resp = requests.post(
         f"{base}/storage/v1/object/sign/{bucket}",
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        headers=headers,
         json={'expiresIn': expires_in, 'paths': paths},
         timeout=30,
     )
@@ -209,14 +211,12 @@ def signed_object_urls(object_paths: list[str], *, bucket: str, expires_in: int)
 
 def move_object(source_bucket: str, source_path: str, destination_bucket: str, destination_path: str) -> None:
     """Move one object, possibly into another bucket. Raises on failure."""
-    if not SUPABASE_URL:
-        raise RuntimeError('SUPABASE_URL is not configured')
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    base = _base_url()
+    headers = _auth_headers()
 
     resp = requests.post(
-        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/move",
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        f"{base}/storage/v1/object/move",
+        headers=headers,
         json={
             'bucketId': source_bucket,
             'sourceKey': source_path,
@@ -253,14 +253,12 @@ def delete_public_objects(object_paths: list[str]) -> None:
     paths = [path for path in object_paths if path]
     if not paths:
         return
-    if not SUPABASE_URL:
-        raise RuntimeError('SUPABASE_URL is not configured')
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    base = _base_url()
+    headers = _auth_headers()
 
     resp = requests.delete(
-        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_BUCKET}",
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        f"{base}/storage/v1/object/{SUPABASE_BUCKET}",
+        headers=headers,
         json={'prefixes': paths},
         timeout=60,
     )
@@ -270,15 +268,12 @@ def delete_public_objects(object_paths: list[str]) -> None:
 
 def download_private_bytes(object_path: str) -> bytes:
     """Fetch one object from the private evidence bucket, server-side."""
-    if not SUPABASE_URL:
-        raise RuntimeError('SUPABASE_URL is not configured')
-    if SUPABASE_SERVICE_KEY is None:
-        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+    url = _storage_upload_endpoint(SUPABASE_EVIDENCE_BUCKET, object_path)
+    headers = _auth_headers()
 
-    encoded_path = '/'.join(quote(part, safe='') for part in object_path.split('/'))
     resp = requests.get(
-        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_EVIDENCE_BUCKET}/{encoded_path}",
-        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        url,
+        headers=headers,
         timeout=60,
     )
     if not resp.ok:
