@@ -13,6 +13,7 @@ from caughtondash.env import (
     INSECURE_SECRET_KEY,
     get_allowed_hosts,
     get_bool,
+    get_require_clerk_jwt,
     get_secret_key,
 )
 
@@ -76,3 +77,47 @@ class GetAllowedHostsTests(TestCase):
         hosts = get_allowed_hosts(debug=False, environ={})
         self.assertEqual(hosts, ['localhost', '127.0.0.1', '[::1]'])
         self.assertNotIn('*', hosts)
+
+
+class GetRequireClerkJwtTests(TestCase):
+    """With the flag off, apps/store.py trusts the forgeable X-Clerk-User-Id header."""
+
+    ISSUER = 'https://example.clerk.accounts.dev'
+
+    def test_debug_off_and_flag_unset_with_issuer_defaults_on(self):
+        self.assertTrue(get_require_clerk_jwt(
+            debug=False, running_tests=False, issuer=self.ISSUER, environ={}))
+
+    def test_debug_off_and_flag_unset_without_issuer_raises(self):
+        for issuer in ('', '   '):
+            with self.subTest(issuer=issuer):
+                with self.assertRaisesMessage(ImproperlyConfigured, 'CLERK_ISSUER'):
+                    get_require_clerk_jwt(
+                        debug=False, running_tests=False, issuer=issuer, environ={})
+
+    def test_debug_off_and_flag_explicitly_false_raises(self):
+        with self.assertRaisesMessage(ImproperlyConfigured, 'REQUIRE_CLERK_JWT'):
+            get_require_clerk_jwt(
+                debug=False, running_tests=False, issuer=self.ISSUER,
+                environ={'REQUIRE_CLERK_JWT': 'false'})
+
+    def test_misspelled_flag_raises_even_with_debug_on(self):
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                with self.assertRaisesMessage(ImproperlyConfigured, "'ture'"):
+                    get_require_clerk_jwt(
+                        debug=debug, running_tests=False, issuer=self.ISSUER,
+                        environ={'REQUIRE_CLERK_JWT': 'ture'})
+
+    def test_debug_on_with_nothing_set_is_off(self):
+        self.assertFalse(get_require_clerk_jwt(
+            debug=True, running_tests=False, issuer='', environ={}))
+
+    def test_debug_on_with_flag_on_is_on(self):
+        self.assertTrue(get_require_clerk_jwt(
+            debug=True, running_tests=False, issuer='',
+            environ={'REQUIRE_CLERK_JWT': 'on'}))
+
+    def test_test_runner_with_debug_off_and_nothing_set_is_off(self):
+        self.assertFalse(get_require_clerk_jwt(
+            debug=False, running_tests=True, issuer='', environ={}))

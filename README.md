@@ -47,13 +47,17 @@ Backend:
   key while rows encrypted with it remain** — they become unreadable.
 - `WORKER_API_TOKEN` — shared bearer token for the desktop worker API.
 - `CLERK_ISSUER` — e.g. `https://<slug>.clerk.accounts.dev`. Required for
-  session-token verification; without it no token can be verified.
+  session-token verification; without it no token can be verified. **Required
+  whenever `DEBUG` is off**: a non-debug server refuses to start without it.
 - `CLERK_SECRET_KEY` — used by `sync_profiles_from_clerk`.
 - `REQUIRE_CLERK_JWT` — when true, a verified token is the only accepted
-  identity and the `X-Clerk-User-Id` header is ignored. Defaults to `False`.
-  **Production must set `REQUIRE_CLERK_JWT=True`**: while it is off, the
-  unverified `X-Clerk-User-Id` header is accepted as the caller's identity.
-  Local development may leave it off.
+  identity and the `X-Clerk-User-Id` header is ignored. **Defaults to on when
+  `DEBUG` is off** and to off when `DEBUG` is on. A non-debug server refuses to
+  start with it off or with `CLERK_ISSUER` empty, so the unverified
+  `X-Clerk-User-Id` header fallback exists only with `DEBUG` on (local
+  development and QA). Accepted values are `1/true/yes/on` and `0/false/no/off`;
+  anything else (a typo such as `ture`) refuses to start. `manage.py test` keeps
+  it off by default and is exempt from the startup check.
 - `DB_CONN_MAX_AGE` — seconds to keep a database connection open, default `0`
   (close after each request). Leave it at 0 behind a connection pooler: the
   pooler is the pool, and under ASGI every thread that touches the ORM holds
@@ -207,9 +211,10 @@ storage will not delete is kept and tried again on the next run.
   settings to suit it; both are harmless on the session pooler, so the same
   settings work with either URL.
 - Keep `SUPABASE_SERVICE_KEY` server-side only.
-- Set `REQUIRE_CLERK_JWT=True` together with `CLERK_ISSUER`. It defaults to
-  `False`, which accepts the unverified `X-Clerk-User-Id` header; with it on and
-  no issuer, no token can be verified and every caller is treated as anonymous.
+- Set `CLERK_ISSUER`, and leave `REQUIRE_CLERK_JWT` unset or true: with `DEBUG`
+  off it defaults to on, and the server refuses to start with it off or with
+  `CLERK_ISSUER` empty rather than accept the unverified `X-Clerk-User-Id`
+  header.
 - Set `CORS_ALLOWED_ORIGINS` to the deployed frontend origin.
 - Migrations run from the start command (see Serving), so a deploy applies them
   before daphne binds the port. Nothing manual is needed on a normal deploy.

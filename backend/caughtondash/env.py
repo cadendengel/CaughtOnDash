@@ -82,6 +82,41 @@ def get_secret_key(debug: bool, environ: dict | None = None) -> str:
     return secret_key
 
 
+def get_require_clerk_jwt(
+    debug: bool, running_tests: bool, issuer: str, environ: dict | None = None
+) -> bool:
+    """Whether a verified Clerk token is the only accepted identity.
+
+    Defaults to on whenever DEBUG is off. Outside DEBUG (and the test runner,
+    which is exempt exactly as get_secret_key is) the flag cannot be turned off
+    and CLERK_ISSUER must be set: with the flag off the forgeable
+    X-Clerk-User-Id header is trusted, and without an issuer no token can be
+    verified.
+    """
+    exempt = debug or running_tests
+    # Parsed first, so a typo such as 'ture' is refused even with DEBUG on.
+    required = get_bool('REQUIRE_CLERK_JWT', default=not exempt, environ=environ)
+
+    if exempt:
+        return required
+
+    if not required:
+        raise ImproperlyConfigured(
+            'REQUIRE_CLERK_JWT is off while DEBUG is off. Set REQUIRE_CLERK_JWT '
+            'to true or leave it unset: with it off the forgeable X-Clerk-User-Id '
+            'header is trusted, so anyone could act as any user.'
+        )
+
+    if not (issuer or '').strip():
+        raise ImproperlyConfigured(
+            'CLERK_ISSUER must be set when DEBUG is off. Set it to the Clerk '
+            'Frontend API origin (e.g. https://<slug>.clerk.accounts.dev); '
+            'without it no session token can be verified.'
+        )
+
+    return True
+
+
 def get_allowed_hosts(debug: bool, environ: dict | None = None) -> list[str]:
     """Hosts Django will serve.
 
