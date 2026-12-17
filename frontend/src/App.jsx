@@ -3,8 +3,12 @@ import { SignIn, UserButton } from '@clerk/react'
 import { API_BASE, useAuthFetch } from './api'
 import { getDevAuthUserId, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
+import { FeedPage } from './feed/FeedPage'
+import { PostCard } from './feed/PostCard'
+import { VideoDetailPage } from './detail/VideoDetailPage'
 import { useAnalysisUpdates } from './useAnalysisUpdates'
-import { MAX_UPLOAD_BYTES, tooLargeMessage } from './uploadLimits'
+import PostVideoPage from './upload/PostVideoPage'
+import { useUploadForm } from './upload/useUploadForm'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import { AllVideosPanel } from './admin/AllVideosPanel'
 import { ModerationPanel } from './admin/ModerationPanel'
@@ -19,11 +23,12 @@ import {
   normalizeTagText,
   removeTagAtIndex,
 } from './videoFormat'
-import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from './components/VideoInfo'
+import { CommentNode } from './comments/CommentNode'
+import { useComments } from './comments/useComments'
+import { AnalysisStatus, TagPills } from './components/VideoInfo'
 import { canOpenIncident, canRequestAnalysis, canReview } from './permissions'
 import {
   ACTION_ROW,
-  ANALYSIS_ERROR,
   AUTHOR_HANDLE,
   AUTHOR_NAME,
   CARD,
@@ -31,16 +36,11 @@ import {
   CHIP_LIST,
   COMMENTS_EMPTY,
   COMMENTS_PANEL,
-  COMMENT_FORM,
-  COMMENT_INPUT,
-  COMMENT_STYLES,
   DANGER_BTN,
   EYEBROW,
   FORM_ACTIONS,
   FORM_MESSAGE_ERROR,
-  FORM_MESSAGE_SUCCESS,
   GHOST_BTN,
-  GHOST_BTN_ACTIVE,
   PAGE_CONTENT,
   PAGE_HEADING,
   PRIMARY_BTN,
@@ -51,19 +51,11 @@ import {
   TAG_PILL,
   TAG_ROW,
   TITLE_LINK,
-  UPLOAD_FIELDS,
-  VIDEO,
   VIDEO_META,
-  VIDEO_PLACEHOLDER,
-  VISIBILITY_OPTIONS,
 } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
 const FEED_PAGE_SIZE = 24
-
-// The error for a video over the limit, naming the file's own size.
-const oversizedFileMessage = (file) =>
-  `${tooLargeMessage(MAX_UPLOAD_BYTES)} This one is ${(file.size / 1048576).toFixed(1)} MB.`
 
 function App() {
   const { isLoaded, isSignedIn, user } = useAppUser()
@@ -84,8 +76,6 @@ function App() {
   // right after sign-in until a manual reload (QA ISSUE-5).
   const [feedStatus, setFeedStatus] = useState('loading')
   const [tagsExpandedByPostId, setTagsExpandedByPostId] = useState({})
-  const [uploadTags, setUploadTags] = useState([])
-  const [uploadTagDraft, setUploadTagDraft] = useState('')
   const [adminTagEditsByPostId, setAdminTagEditsByPostId] = useState({})
   const [adminTagDraftsByPostId, setAdminTagDraftsByPostId] = useState({})
   const [adminTagSavingByPostId, setAdminTagSavingByPostId] = useState({})
@@ -94,22 +84,7 @@ function App() {
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [searchHasSearched, setSearchHasSearched] = useState(false)
-  const [commentsByPostId, setCommentsByPostId] = useState({})
-  const [commentDraftsByPostId, setCommentDraftsByPostId] = useState({})
-  const [replyDraftsByCommentId, setReplyDraftsByCommentId] = useState({})
-  const [replyComposerOpenByCommentId, setReplyComposerOpenByCommentId] = useState({})
-  const [loadingCommentsByPostId, setLoadingCommentsByPostId] = useState({})
   const [likeLoadingByPostId, setLikeLoadingByPostId] = useState({})
-  const [commentLoadingByPostId, setCommentLoadingByPostId] = useState({})
-  const [commentLikeLoadingByCommentId, setCommentLikeLoadingByCommentId] = useState({})
-  const [replyLoadingByCommentId, setReplyLoadingByCommentId] = useState({})
-  const [uploadTitle, setUploadTitle] = useState('')
-  const [uploadDescription, setUploadDescription] = useState('')
-  const [uploadVisibility, setUploadVisibility] = useState('public')
-  const [uploadFile, setUploadFile] = useState(null)
-  const [uploadError, setUploadError] = useState('')
-  const [uploadSuccess, setUploadSuccess] = useState('')
-  const [uploading, setUploading] = useState(false)
   const viewedVideoIdsRef = useRef(new Set())
   // Feed outage retry: one pending timer at most, cleared on success, on any
   // new loadFeed call and on unmount. mountedRef is set inside the effect (not
@@ -182,48 +157,6 @@ function App() {
 
   useAnalysisUpdates(API_BASE, applyUpdate)
 
-  // Jump the detail player to a detected moment.
-  //
-  // The player is found by query rather than held in a ref. The page is built
-  // from plain render* functions rather than components, so the compiler
-  // cannot tell that a ref read inside this callback happens on click rather
-  // than during render, and flags the whole subtree. Only one detail player
-  // exists at a time, so a query is unambiguous and costs nothing.
-  //
-  // Seeking a video that has not loaded metadata yet silently does nothing, so
-  // wait for it rather than appear to ignore the click. play() is best-effort:
-  // browsers reject it without a user gesture, and the seek is the point.
-  const seekDetailVideo = useCallback((seconds) => {
-    const player = document.querySelector('video.detail-video')
-    if (!player) {
-      return
-    }
-
-    const jump = () => {
-      player.currentTime = seconds
-      const played = player.play()
-      if (played && typeof played.catch === 'function') {
-        played.catch(() => {})
-      }
-    }
-
-    if (player.readyState >= 1) {
-      jump()
-      return
-    }
-
-    player.addEventListener('loadedmetadata', jump, { once: true })
-
-    // readyState 0 means loading has not started, and a player that was told
-    // not to preload will never fire loadedmetadata on its own -- the listener
-    // above would wait forever. The detail player currently preloads metadata
-    // so this cannot happen today, but it costs one line to stop a change to
-    // that attribute turning every marker into a dead click.
-    if (player.readyState === 0) {
-      player.load()
-    }
-  }, [])
-
   const clerkEmail = user?.primaryEmailAddress?.emailAddress || user?.emailAddresses?.[0]?.emailAddress || ''
   const clerkFullName = [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() || user?.fullName || ''
   const clerkUsername =
@@ -245,72 +178,15 @@ function App() {
     avatar_url: user?.imageUrl || '',
   }
 
-  // Longest edge of the generated poster frame. Big enough for a feed card and
-  // a row in the worker's table, small enough not to slow the upload down.
-  const POSTER_MAX_EDGE = 640
-
-  /// Read duration and grab a poster frame in one decode.
-  //
-  // The browser is the only place a frame can be captured before analysis:
-  // approval happens first, so the analyzer cannot supply the thumbnail that
-  // the approval decision needs. Seeking a little way in avoids the black or
-  // blank frame most videos open on.
-  const readVideoPreview = (file) => {
-    return new Promise((resolve) => {
-      const videoElement = document.createElement('video')
-      const objectUrl = URL.createObjectURL(file)
-      let settled = false
-
-      const finish = (duration, posterBlob) => {
-        if (settled) return
-        settled = true
-        URL.revokeObjectURL(objectUrl)
-        resolve({ durationSeconds: duration, poster: posterBlob })
-      }
-
-      const capture = (duration) => {
-        try {
-          const width = videoElement.videoWidth
-          const height = videoElement.videoHeight
-          if (!width || !height) {
-            finish(duration, null)
-            return
-          }
-
-          const scale = Math.min(1, POSTER_MAX_EDGE / Math.max(width, height))
-          const canvas = document.createElement('canvas')
-          canvas.width = Math.round(width * scale)
-          canvas.height = Math.round(height * scale)
-          canvas.getContext('2d').drawImage(videoElement, 0, 0, canvas.width, canvas.height)
-
-          // A failed capture must not fail the upload; the poster is a nicety.
-          canvas.toBlob((blob) => finish(duration, blob), 'image/jpeg', 0.8)
-        } catch {
-          finish(duration, null)
-        }
-      }
-
-      videoElement.preload = 'auto'
-      videoElement.muted = true
-      videoElement.playsInline = true
-
-      videoElement.onloadedmetadata = () => {
-        const duration = Number.isFinite(videoElement.duration)
-          ? Math.max(0, Math.round(videoElement.duration))
-          : 0
-
-        // A second in, or the midpoint of a very short clip.
-        videoElement.currentTime = Math.min(1, Math.max(0, videoElement.duration / 2 || 0))
-        videoElement.onseeked = () => capture(duration)
-
-        // Some containers never fire onseeked; do not hang the upload on it.
-        window.setTimeout(() => finish(duration, null), 4000)
-      }
-
-      videoElement.onerror = () => finish(0, null)
-      videoElement.src = objectUrl
-    })
-  }
+  const comments = useComments({
+    authFetch,
+    apiBase: API_BASE,
+    identityPayload,
+    userId: user?.id,
+    isAdmin,
+    // An arrow, so it reads handleCommentsChanged (declared further down) at call time.
+    onChanged: (videoId) => handleCommentsChanged(videoId),
+  })
 
   const markVideoViewed = async (videoId) => {
     if (!videoId || viewedVideoIdsRef.current.has(videoId)) {
@@ -411,6 +287,18 @@ function App() {
     return []
   }
 
+  // Called here rather than in PostVideoPage so a draft survives switching pages.
+  const uploadForm = useUploadForm({
+    authFetch,
+    apiBase: API_BASE,
+    identityPayload,
+    userId: user?.id,
+    onUploaded: async () => {
+      await loadFeed()
+      setActivePage('feed')
+    },
+  })
+
   // Appends the next feed page. It never touches feedStatus or the outage retry
   // timer: a failure only shows an inline message, and a click retries with the
   // same cursor. If the feed is reloaded meanwhile, the late page is dropped.
@@ -492,28 +380,6 @@ function App() {
     }
   }
 
-  const loadComments = async (videoId) => {
-    if (!videoId) {
-      return
-    }
-
-    setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: true }))
-    try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      const res = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`, { headers })
-      if (!res.ok) return
-      const data = await res.json()
-      const items = data.items || []
-      setCommentsByPostId((current) => ({ ...current, [videoId]: items }))
-      return items
-    } catch {
-      // ignore for now
-    } finally {
-      setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: false }))
-    }
-    return []
-  }
-
   const loadAdminOverview = async () => {
     const items = await loadFeed()
     setAdminTagEditsByPostId(
@@ -528,7 +394,7 @@ function App() {
         return accumulator
       }, {}),
     )
-    await Promise.all(items.map((post) => loadComments(post.id)))
+    await Promise.all(items.map((post) => comments.loadComments(post.id)))
   }
 
   // Losing admin status also moves the user off the Admin page.
@@ -595,7 +461,7 @@ function App() {
       const video = (data.payload && data.payload.video) || data.video || null
       setCurrentVideo(video)
       // preload comments for the detail page
-      await loadComments(videoId)
+      await comments.loadComments(videoId)
     } catch {
       // ignore
     } finally {
@@ -603,6 +469,19 @@ function App() {
         setDetailLoading(false)
       }
     }
+  }
+
+  // After a comment is posted, replied to or deleted: refresh the open detail
+  // (without counting a view) and the feed.
+  const handleCommentsChanged = async (videoId) => {
+    if (currentVideo?.id === videoId) {
+      await loadVideoDetail(videoId, { skipViewCount: true })
+    } else {
+      // Not the open detail (the Admin list): loadVideoDetail would have
+      // reloaded the thread, so reload it here.
+      await comments.loadComments(videoId)
+    }
+    await loadFeed()
   }
 
   const openDetail = async (videoId, options = {}) => {
@@ -645,24 +524,6 @@ function App() {
       ...current,
       [postId]: !current[postId],
     }))
-  }
-
-  const updateUploadTagDraft = (value) => {
-    setUploadTagDraft(value)
-  }
-
-  const addUploadTag = () => {
-    const nextTag = normalizeTagText(uploadTagDraft)
-    if (!nextTag) {
-      return
-    }
-
-    setUploadTags((current) => addTagToList(current, nextTag, 'user'))
-    setUploadTagDraft('')
-  }
-
-  const removeUploadTag = (index) => {
-    setUploadTags((current) => removeTagAtIndex(current, index))
   }
 
   const updateAdminTagDraft = (videoId, value) => {
@@ -814,120 +675,6 @@ function App() {
         </div>
       </div>
     )
-  }
-
-  const updateCommentTree = (comments, commentId, updater) => {
-    return (comments || []).map((comment) => {
-      if (comment.id === commentId) {
-        return updater(comment)
-      }
-
-      if (Array.isArray(comment.replies) && comment.replies.length > 0) {
-        return {
-          ...comment,
-          replies: updateCommentTree(comment.replies, commentId, updater),
-        }
-      }
-
-      return comment
-    })
-  }
-
-  const openReplyComposer = (commentId, username) => {
-    const replyHandle = username ? `@${username}` : ''
-    setReplyComposerOpenByCommentId((current) => ({ ...current, [commentId]: true }))
-    setReplyDraftsByCommentId((current) => {
-      const existingDraft = current[commentId] || ''
-      if (existingDraft.trim().length > 0) {
-        return current
-      }
-
-      return {
-        ...current,
-        [commentId]: replyHandle ? `${replyHandle} ` : '',
-      }
-    })
-  }
-
-  const closeReplyComposer = (commentId) => {
-    setReplyComposerOpenByCommentId((current) => ({ ...current, [commentId]: false }))
-  }
-
-  const toggleCommentLike = async (videoId, commentId) => {
-    if (!videoId || !commentId || commentLikeLoadingByCommentId[commentId]) {
-      return
-    }
-
-    setCommentLikeLoadingByCommentId((current) => ({ ...current, [commentId]: true }))
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/comments/${commentId}/like/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(identityPayload),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not update comment like.')
-      }
-
-      const data = await response.json()
-      const result = data.comment || {}
-
-      setCommentsByPostId((current) => ({
-        ...current,
-        [videoId]: updateCommentTree(current[videoId] || [], commentId, (comment) => ({
-          ...comment,
-          likes_count: result.likes_count ?? comment.likes_count,
-          liked: result.liked ?? comment.liked,
-        })),
-      }))
-    } catch {
-      // ignore for now
-    } finally {
-      setCommentLikeLoadingByCommentId((current) => ({ ...current, [commentId]: false }))
-    }
-  }
-
-  const handleReplySubmit = async (videoId, parentComment, event) => {
-    event.preventDefault()
-    if (!videoId || !parentComment?.id || replyLoadingByCommentId[parentComment.id]) {
-      return
-    }
-
-    const text = (replyDraftsByCommentId[parentComment.id] || '').trim()
-    if (!text) {
-      return
-    }
-
-    setReplyLoadingByCommentId((current) => ({ ...current, [parentComment.id]: true }))
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...identityPayload,
-          text,
-          parent_comment_id: parentComment.id,
-        }),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not post reply.')
-      }
-
-      setReplyDraftsByCommentId((current) => ({ ...current, [parentComment.id]: '' }))
-      closeReplyComposer(parentComment.id)
-      await loadVideoDetail(videoId, { skipViewCount: true })
-      await loadFeed()
-    } catch {
-      // ignore for now
-    } finally {
-      setReplyLoadingByCommentId((current) => ({ ...current, [parentComment.id]: false }))
-    }
   }
 
   const toggleLike = async (videoId) => {
@@ -1144,82 +891,13 @@ function App() {
       }
 
       setPosts((current) => current.filter((post) => post.id !== videoId))
-      setCommentsByPostId((current) => {
-        const next = { ...current }
-        delete next[videoId]
-        return next
-      })
+      comments.removeVideo(videoId)
       if (currentVideo?.id === videoId) {
         closeDetail()
       }
       await loadFeed()
     } catch {
       // ignore for now
-    }
-  }
-
-  const deleteAdminComment = async (videoId, commentId) => {
-    if (!isAdmin || !videoId || !commentId) {
-      return
-    }
-
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/comments/${commentId}/`, {
-        method: 'DELETE',
-        headers: {
-          'X-Clerk-User-Id': user?.id || '',
-        },
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not delete comment.')
-      }
-
-      await loadComments(videoId)
-      await loadFeed()
-      if (currentVideo?.id === videoId) {
-        await loadVideoDetail(videoId, { skipViewCount: true })
-      }
-    } catch {
-      // ignore for now
-    }
-  }
-
-  const handleCommentSubmit = async (videoId, event) => {
-    event.preventDefault()
-    if (!videoId || commentLoadingByPostId[videoId]) {
-      return
-    }
-
-    const text = (commentDraftsByPostId[videoId] || '').trim()
-    if (!text) {
-      return
-    }
-
-    setCommentLoadingByPostId((current) => ({ ...current, [videoId]: true }))
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/${videoId}/comments/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...identityPayload,
-          text,
-        }),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not post comment.')
-      }
-
-      setCommentDraftsByPostId((current) => ({ ...current, [videoId]: '' }))
-      await loadVideoDetail(videoId, { skipViewCount: true })
-      await loadFeed()
-    } catch {
-      // ignore for now
-    } finally {
-      setCommentLoadingByPostId((current) => ({ ...current, [videoId]: false }))
     }
   }
 
@@ -1292,189 +970,28 @@ function App() {
     )
   }
 
-  const renderPostCard = (post) => (
-    <article key={post.id} className={`${CARD} overflow-hidden p-5 max-[640px]:p-5`}>
-      <div className="flex items-start justify-between gap-2 pb-0.5 max-[640px]:flex-col max-[640px]:gap-3">
-        <div className="grid gap-0.5">
-          <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
-          <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
-        </div>
-        <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
-      </div>
-
-      <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
-
-      <TagPills tags={post.tags || []} expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
-      <AnalysisStatus post={post} />
-
-      {post.playback_url ? (
-        <video
-          className={VIDEO}
-          controls
-          playsInline
-          preload="metadata"
-          poster={post.thumbnail_url || undefined}
-          onPlay={() => markVideoViewed(post.id)}
-        >
-          <source src={post.playback_url} type="video/mp4" />
-          Your browser does not support the video tag.
-        </video>
-      ) : (
-        <div className={VIDEO_PLACEHOLDER}>
-          Video not available yet.
-        </div>
-      )}
-
-      {/* Below the video, not above it. These describe the clip, so putting
-          four blocks between the title and the thing they describe pushed the
-          actual content off the first screen. */}
-      <DashcamBadge post={post} />
-      <AiSummary post={post} />
-
-      <div className={ACTION_ROW}>
-        <button
-          type="button"
-          className={post.liked ? `${GHOST_BTN} ${GHOST_BTN_ACTIVE}` : GHOST_BTN}
-          onClick={() => toggleLike(post.id)}
-          disabled={likeLoadingByPostId[post.id]}
-          aria-pressed={Boolean(post.liked)}
-        >
-          {post.liked ? 'Unlike' : 'Like'} · {post.likes_count || 0}
-        </button>
-        <button
-          type="button"
-          className={GHOST_BTN}
-          onClick={() => openDetail(post.id)}
-        >
-          Comment · {post.comments_count || 0}
-        </button>
-        <button type="button" className={GHOST_BTN} onClick={() => shareVideo(post)}>
-          {shareStatusByPostId[post.id] === 'shared' ? 'Copied' : 'Share'}
-        </button>
-        {canRequestAnalysis(post, user?.id, isAdmin, now) ? (
-          <button
-            type="button"
-            className={GHOST_BTN}
-            onClick={() => requestAnalysis(post.id)}
-            disabled={analysisRequestLoadingByPostId[post.id]}
-          >
-            {analysisRequestLoadingByPostId[post.id] ? 'Queueing...' : 'Re-analyze'}
-          </button>
-        ) : null}
-        {canReview(post, user?.id, isAdmin) ? (
-          <>
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => decideApproval(post.id, true)}
-              disabled={analysisRequestLoadingByPostId[post.id]}
-            >
-              {analysisRequestLoadingByPostId[post.id] ? 'Working...' : 'Start analysis'}
-            </button>
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => decideApproval(post.id, false)}
-              disabled={analysisRequestLoadingByPostId[post.id]}
-            >
-              Skip
-            </button>
-          </>
-        ) : null}
-      </div>
-
-      {analysisRequestErrorByPostId[post.id] ? (
-        <p className={ANALYSIS_ERROR}>{analysisRequestErrorByPostId[post.id]}</p>
-      ) : null}
-    </article>
+  // One feed or search card, keyed by the post, with its per-post state.
+  const renderPost = (post) => (
+    <PostCard
+      key={post.id}
+      post={post}
+      now={now}
+      tagsExpanded={tagsExpandedByPostId[post.id]}
+      onToggleTags={(id) => toggleTagExpansion(id)}
+      onOpenDetail={(id) => openDetail(id)}
+      onPlay={(id) => markVideoViewed(id)}
+      onToggleLike={(id) => toggleLike(id)}
+      likeLoading={likeLoadingByPostId[post.id]}
+      shareStatus={shareStatusByPostId[post.id]}
+      onShare={(item) => shareVideo(item)}
+      canRequestAnalysis={canRequestAnalysis(post, user?.id, isAdmin, now)}
+      canReview={canReview(post, user?.id, isAdmin)}
+      analysisLoading={analysisRequestLoadingByPostId[post.id]}
+      analysisError={analysisRequestErrorByPostId[post.id]}
+      onRequestAnalysis={(id) => requestAnalysis(id)}
+      onDecideApproval={(id, approve) => decideApproval(id, approve)}
+    />
   )
-
-  const renderCommentNode = (comment, videoId, depth = 0, showAdminActions = false) => {
-    const handle = getHandle(comment)
-    const isReply = depth > 0
-    // The admin list is the only place showAdminActions is set, and it is
-    // also the only place the stacked styling applies, so it selects both.
-    const style = showAdminActions ? COMMENT_STYLES.admin : COMMENT_STYLES.detail
-
-    return (
-      <article
-        key={comment.id}
-        className={[
-          style.card,
-          isReply ? 'ml-[18px] border-l-2 border-l-ink/10 pl-3.5 max-[640px]:ml-3 max-[640px]:pl-2.5' : '',
-        ].join(' ')}
-      >
-        <div className={style.head}>
-          <div className={style.authorBlock}>
-            <span className={style.name}>{getDisplayName(comment)}</span>
-            <span className={style.handle}>@{handle}</span>
-          </div>
-          <span className="text-[0.82rem] text-muted">{formatTimestamp(comment.created_at, now)}</span>
-        </div>
-
-        <p className="mt-2 leading-[1.55] text-body">{comment.text}</p>
-
-        <div className="mt-2 flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={comment.liked ? `${GHOST_BTN} ${GHOST_BTN_ACTIVE}` : GHOST_BTN}
-            onClick={() => toggleCommentLike(videoId, comment.id)}
-            disabled={commentLikeLoadingByCommentId[comment.id]}
-            aria-pressed={Boolean(comment.liked)}
-          >
-            {comment.liked ? 'Unlike' : 'Like'} · {comment.likes_count || 0}
-          </button>
-
-          {!isReply ? (
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => openReplyComposer(comment.id, handle)}
-            >
-              Reply
-            </button>
-          ) : null}
-
-          {showAdminActions && isAdmin ? (
-            <button type="button" className={DANGER_BTN} onClick={() => deleteAdminComment(videoId, comment.id)}>
-              Delete
-            </button>
-          ) : null}
-        </div>
-
-        {!isReply && replyComposerOpenByCommentId[comment.id] ? (
-          <form className={`${COMMENT_FORM} mt-2`} onSubmit={(event) => handleReplySubmit(videoId, comment, event)}>
-            <textarea
-              className={COMMENT_INPUT}
-              value={replyDraftsByCommentId[comment.id] || ''}
-              onChange={(event) =>
-                setReplyDraftsByCommentId((current) => ({
-                  ...current,
-                  [comment.id]: event.target.value,
-                }))
-              }
-              rows="2"
-              placeholder={`Reply to @${handle}`}
-            />
-            <div className="mt-0 flex flex-wrap gap-2">
-              <button type="submit" className={`${PRIMARY_BTN} mt-0 justify-self-start`} disabled={replyLoadingByCommentId[comment.id]}>
-                {replyLoadingByCommentId[comment.id] ? 'Posting...' : 'Reply'}
-              </button>
-              <button type="button" className={SECONDARY_BTN} onClick={() => closeReplyComposer(comment.id)}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        ) : null}
-
-        {!isReply && Array.isArray(comment.replies) && comment.replies.length > 0 ? (
-          <div className="mt-3 grid gap-2">
-            {comment.replies.map((reply) => renderCommentNode(reply, videoId, depth + 1, showAdminActions))}
-          </div>
-        ) : null}
-      </article>
-    )
-  }
 
   // Nav buttons: one class string rather than four copies that drift apart.
   const navButtonClass = (page) =>
@@ -1555,16 +1072,18 @@ function App() {
               </div>
 
               <div className={`${COMMENTS_PANEL} mt-0 rounded-panel p-4 max-[640px]:p-3`}>
-                {loadingCommentsByPostId[post.id] ? (
+                {comments.loadingCommentsByPostId[post.id] ? (
                   <p className={COMMENTS_EMPTY}>Loading comments...</p>
                 ) : null}
 
-                {!loadingCommentsByPostId[post.id] && (commentsByPostId[post.id] || []).length === 0 ? (
+                {!comments.loadingCommentsByPostId[post.id] && (comments.commentsByPostId[post.id] || []).length === 0 ? (
                   <p className={COMMENTS_EMPTY}>No comments yet.</p>
                 ) : null}
 
                 <div className="grid gap-2">
-                  {(commentsByPostId[post.id] || []).map((comment) => renderCommentNode(comment, post.id, 0, true))}
+                  {(comments.commentsByPostId[post.id] || []).map((comment) => (
+                    <CommentNode key={comment.id} comment={comment} videoId={post.id} showAdminActions comments={comments} now={now} />
+                  ))}
                 </div>
               </div>
             </article>
@@ -1651,432 +1170,7 @@ function App() {
         </div>
       ) : null}
 
-      {searchResults.length > 0 ? <div className="grid gap-4">{searchResults.map(renderPostCard)}</div> : null}
-    </section>
-  )
-
-  const handleUploadSubmit = async (event) => {
-    event.preventDefault()
-    setUploadError('')
-    setUploadSuccess('')
-
-    if (!uploadFile) {
-      setUploadError('Choose a video file first.')
-      return
-    }
-
-    // Before the record is created, so a refused file leaves no empty video.
-    if (uploadFile.size > MAX_UPLOAD_BYTES) {
-      setUploadError(oversizedFileMessage(uploadFile))
-      return
-    }
-
-    if (!user?.id) {
-      setUploadError('Missing Clerk user id.')
-      return
-    }
-
-    setUploading(true)
-    try {
-      const { durationSeconds, poster } = await readVideoPreview(uploadFile)
-
-      const bootstrapResponse = await authFetch(`${API_BASE}/api/videos/upload-url/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...identityPayload,
-          title: uploadTitle || uploadFile.name,
-          description: uploadDescription,
-          visibility: uploadVisibility,
-          original_filename: uploadFile.name,
-          duration_seconds: durationSeconds,
-          tags: uploadTags,
-        }),
-      })
-
-      if (!bootstrapResponse.ok) {
-        throw new Error('Could not create upload record.')
-      }
-
-      const bootstrapData = await bootstrapResponse.json()
-      const video = bootstrapData.video
-
-      const formData = new FormData()
-      formData.append('video_id', video.id)
-      formData.append('file', uploadFile)
-      if (poster) {
-        // Sent with the video rather than as a second request: one round trip,
-        // and the thumbnail lands at the same moment the video becomes ready.
-        formData.append('thumbnail', poster, 'poster.jpg')
-      }
-
-      try {
-        const uploadResponse = await authFetch(`${API_BASE}/api/videos/upload/`, {
-          method: 'POST',
-          body: formData,
-        })
-
-        if (!uploadResponse.ok) {
-          const failure = await uploadResponse.json().catch(() => ({}))
-          // A proxy's 413 page is not JSON, so the status alone names the cause.
-          const fallback = uploadResponse.status === 413 ? tooLargeMessage(MAX_UPLOAD_BYTES) : 'Upload failed.'
-          throw new Error(failure.detail || fallback)
-        }
-      } catch (err) {
-        // The record has no file, so remove it. Best effort and not awaited:
-        // the upload error must show even if this request fails or hangs.
-        authFetch(`${API_BASE}/api/videos/${video.id}/manage/`, { method: 'DELETE' }).catch(() => {})
-        throw err
-      }
-
-      setUploadSuccess('Video uploaded successfully.')
-      setUploadTitle('')
-      setUploadDescription('')
-      setUploadVisibility('public')
-      setUploadFile(null)
-      setUploadTags([])
-      setUploadTagDraft('')
-      await loadFeed()
-      setActivePage('feed')
-    } catch (err) {
-      setUploadError(err.message || 'Upload failed.')
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  const renderFeedPage = () => (
-    <section className={PAGE_CONTENT}>
-      <div className={PAGE_HEADING}>
-        <h2>Feed</h2>
-        <p>Latest dashcam uploads and incidents from the community.</p>
-      </div>
-
-      {posts.length === 0 && feedStatus === 'loading' ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Loading</p>
-          <h3>Loading the feed…</h3>
-        </div>
-      ) : posts.length === 0 && feedStatus === 'error' ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Something went wrong</p>
-          <h3>Couldn’t load the feed</h3>
-          <p>The server didn’t respond. This is usually temporary.</p>
-          <button type="button" className={PRIMARY_BTN} onClick={() => loadFeed()}>
-            Try again
-          </button>
-        </div>
-      ) : posts.length === 0 && feedStatus === 'unavailable' ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Reconnecting</p>
-          <h3>Service unavailable, retrying</h3>
-          <p>We'll reconnect automatically.</p>
-          <button type="button" className={PRIMARY_BTN} onClick={() => loadFeed()}>
-            Try again
-          </button>
-        </div>
-      ) : posts.length === 0 ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>No posts yet</p>
-          <h3>Your feed is empty</h3>
-          <p>
-            New dashcam videos will appear here once users start posting.
-            Use the Post Video page to add the first upload.
-          </p>
-          <button
-            type="button"
-            className={PRIMARY_BTN}
-            onClick={() => setActivePage('post-video')}
-          >
-            Go to Post Video
-          </button>
-        </div>
-      ) : (
-        <>
-          {feedStatus === 'unavailable' ? (
-            <p role="status" className={FORM_MESSAGE_ERROR}>Service unavailable, retrying</p>
-          ) : null}
-          <div className="grid gap-4">{posts.map(renderPostCard)}</div>
-          {feedNextCursor ? (
-            <div className="grid w-full gap-2">
-              {feedLoadMoreError ? (
-                <p role="alert" className={FORM_MESSAGE_ERROR}>{feedLoadMoreError}</p>
-              ) : null}
-              <button
-                type="button"
-                className={`${SECONDARY_BTN} w-full`}
-                disabled={feedLoadingMore}
-                onClick={() => loadMoreFeed()}
-              >
-                {feedLoadingMore ? 'Loading…' : 'Load more'}
-              </button>
-            </div>
-          ) : null}
-        </>
-      )}
-    </section>
-  )
-
-  const renderDetailPage = () => {
-    const video = currentVideo
-    if (detailLoading) {
-      return (
-        <section className={PAGE_CONTENT}>
-          <div className={PAGE_HEADING}>
-            <h2>Loading…</h2>
-          </div>
-          <p>Loading video details…</p>
-        </section>
-      )
-    }
-
-    if (!video) {
-      return (
-        <section className={PAGE_CONTENT}>
-          <div className={PAGE_HEADING}>
-            <h2>Video not found</h2>
-          </div>
-          <p>The requested video could not be loaded.</p>
-          <div className={FORM_ACTIONS}>
-            <button type="button" className={SECONDARY_BTN} onClick={() => setActivePage('feed')}>
-              Back to Feed
-            </button>
-          </div>
-        </section>
-      )
-    }
-
-    return (
-      <section className={`${PAGE_CONTENT} video-detail-page mx-auto mt-6 max-w-[900px] px-4 max-[640px]:px-3`}>
-        <div className={PAGE_HEADING}>
-          <div className="grid gap-0.5 mb-2">
-            <span className={AUTHOR_NAME}>{getDisplayName(video)}</span>
-            <span className={AUTHOR_HANDLE}>@{getHandle(video)}</span>
-          </div>
-          <h2>{video.title}</h2>
-        </div>
-
-        <TagPills tags={video.tags || []} expanded={tagsExpandedByPostId[video.id]} onToggle={() => toggleTagExpansion(video.id)} />
-
-        <AnalysisStatus post={video} />
-
-        {video.playback_url ? (
-          <video className="detail-video w-full max-h-[560px] rounded-card bg-black shadow-card max-[640px]:max-h-[360px]" controls preload="metadata">
-            <source src={video.playback_url} type="video/mp4" />
-            Your browser does not support the video tag.
-          </video>
-        ) : (
-          <div className={VIDEO_PLACEHOLDER}>Video not available yet.</div>
-        )}
-
-        <DashcamBadge post={video} />
-        <AiSummary post={video} />
-        <DetectionTimeline video={video} onSeek={seekDetailVideo} />
-
-        <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>
-
-        <div className={`${VIDEO_META} mt-4`}>
-          <span>{video.duration_seconds ? `${video.duration_seconds}s` : 'Duration unavailable'}</span>
-          <span>{video.views} views</span>
-          <span>{video.likes_count || 0} likes</span>
-          <span>{video.comments_count || 0} comments</span>
-          <span>{video.shares_count || 0} shares</span>
-        </div>
-
-        <div className={ACTION_ROW}>
-          <button type="button" className={SECONDARY_BTN} onClick={closeDetail}>
-            Back to Feed
-          </button>
-          {canOpenIncident(video, user?.id, isAdmin) ? (
-            <button type="button" className={GHOST_BTN} onClick={() => setActivePage('incident')}>
-              Incident report
-            </button>
-          ) : null}
-          {canRequestAnalysis(video, user?.id, isAdmin, now) ? (
-            <button
-              type="button"
-              className={GHOST_BTN}
-              onClick={() => requestAnalysis(video.id)}
-              disabled={analysisRequestLoadingByPostId[video.id]}
-            >
-              {analysisRequestLoadingByPostId[video.id] ? 'Queueing...' : 'Re-analyze'}
-            </button>
-          ) : null}
-          {canReview(video, user?.id, isAdmin) ? (
-            <>
-              <button
-                type="button"
-                className={GHOST_BTN}
-                onClick={() => decideApproval(video.id, true)}
-                disabled={analysisRequestLoadingByPostId[video.id]}
-              >
-                {analysisRequestLoadingByPostId[video.id] ? 'Working...' : 'Start analysis'}
-              </button>
-              <button
-                type="button"
-                className={GHOST_BTN}
-                onClick={() => decideApproval(video.id, false)}
-                disabled={analysisRequestLoadingByPostId[video.id]}
-              >
-                Skip
-              </button>
-            </>
-          ) : null}
-        </div>
-
-        {analysisRequestErrorByPostId[video.id] ? (
-          <p className={ANALYSIS_ERROR}>{analysisRequestErrorByPostId[video.id]}</p>
-        ) : null}
-
-        <div className={`${COMMENTS_PANEL} mt-3 rounded-card p-4 max-h-[min(58vh,560px)] overflow-auto bg-white/85 shadow-[0_10px_28px_rgba(15,23,42,0.08)] backdrop-blur-md max-[640px]:max-h-[52vh] max-[640px]:rounded-card max-[640px]:p-3`}>
-          {loadingCommentsByPostId[video.id] ? (
-            <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>Loading comments...</p>
-          ) : null}
-
-          {!loadingCommentsByPostId[video.id] && (commentsByPostId[video.id] || []).length === 0 ? (
-            <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>No comments yet. Be the first to reply.</p>
-          ) : null}
-
-          <div className="grid gap-2">
-            {(commentsByPostId[video.id] || []).map((comment) => renderCommentNode(comment, video.id))}
-          </div>
-
-          <form className={COMMENT_FORM} onSubmit={(event) => handleCommentSubmit(video.id, event)}>
-            <textarea
-              className={COMMENT_INPUT}
-              value={commentDraftsByPostId[video.id] || ''}
-              onChange={(event) =>
-                setCommentDraftsByPostId((current) => ({
-                  ...current,
-                  [video.id]: event.target.value,
-                }))
-              }
-              rows="3"
-              placeholder="Add a comment..."
-            />
-            <button type="submit" className={PRIMARY_BTN} disabled={commentLoadingByPostId[video.id]}>
-              {commentLoadingByPostId[video.id] ? 'Posting...' : 'Post comment'}
-            </button>
-          </form>
-        </div>
-      </section>
-    )
-  }
-
-  const renderPostVideoPage = () => (
-    <section className={PAGE_CONTENT}>
-      <div className={PAGE_HEADING}>
-        <h2>Post Video</h2>
-        <p>Upload a dashcam clip and add details for the feed.</p>
-      </div>
-
-      <form className={`${CARD} grid gap-4 p-6 ${UPLOAD_FIELDS}`} onSubmit={handleUploadSubmit}>
-        <label>
-          <span>Title</span>
-          <input
-            type="text"
-            value={uploadTitle}
-            onChange={(event) => setUploadTitle(event.target.value)}
-            placeholder="Late-night freeway clip"
-          />
-        </label>
-
-        <label>
-          <span>Description</span>
-          <textarea
-            value={uploadDescription}
-            onChange={(event) => setUploadDescription(event.target.value)}
-            placeholder="Tell people what happened..."
-            rows="4"
-          />
-        </label>
-
-        {/* Every upload used to be public, with no way to say otherwise --
-            including footage showing another driver's plate and your own GPS
-            burned into every frame. */}
-        <fieldset className="grid gap-2">
-          <legend className="mb-1 font-semibold text-ink">Who can see it</legend>
-          {VISIBILITY_OPTIONS.map(([value, label, note]) => (
-            <label key={value} className="flex cursor-pointer items-start gap-3 rounded-control border border-ink/10 bg-white/70 px-4 py-3">
-              <input
-                type="radio"
-                name="visibility"
-                value={value}
-                checked={uploadVisibility === value}
-                onChange={() => setUploadVisibility(value)}
-                className="mt-1"
-              />
-              <span className="grid gap-0.5">
-                <span className="font-semibold text-ink">{label}</span>
-                <span className="text-[0.86rem] font-normal text-muted">{note}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-
-          <div className="mt-2 grid gap-2">
-            <span className={TAG_FIELD_LABEL}>Tags</span>
-            <div className={TAG_ROW}>
-              <input
-                type="text"
-                className={TAG_INPUT}
-                value={uploadTagDraft}
-                onChange={(event) => updateUploadTagDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    addUploadTag()
-                  }
-                }}
-                placeholder="Add a tag and press Enter"
-              />
-              <button type="button" className={SECONDARY_BTN} onClick={addUploadTag}>
-                Add
-              </button>
-            </div>
-
-            {uploadTags.length > 0 ? (
-              <div className={CHIP_LIST}>
-                {uploadTags.map((tag, index) => (
-                  <span key={`${tag.text}-${index}`} className={`${TAG_PILL} ${getTagColorClass(tag.source)}`}>
-                    {tag.text}
-                    <button type="button" className="cursor-pointer border-none bg-transparent p-0 text-base leading-none text-inherit" onClick={() => removeUploadTag(index)}>
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-        <label>
-          <span>Video file</span>
-          <input
-            type="file"
-            accept="video/*"
-            onChange={(event) => {
-              const file = event.target.files?.[0] || null
-              setUploadFile(file)
-              setUploadError(file && file.size > MAX_UPLOAD_BYTES ? oversizedFileMessage(file) : '')
-            }}
-          />
-          <span className="font-normal text-muted">Up to {Math.floor(MAX_UPLOAD_BYTES / 1048576)} MB.</span>
-        </label>
-
-        {uploadError ? <p className={FORM_MESSAGE_ERROR}>{uploadError}</p> : null}
-        {uploadSuccess ? <p className={FORM_MESSAGE_SUCCESS}>{uploadSuccess}</p> : null}
-
-        <div className={FORM_ACTIONS}>
-          <button type="submit" className={PRIMARY_BTN} disabled={uploading}>
-            {uploading ? 'Uploading...' : 'Upload'}
-          </button>
-          <button type="button" className={SECONDARY_BTN} onClick={() => setActivePage('feed')}>
-            Back to Feed
-          </button>
-        </div>
-      </form>
+      {searchResults.length > 0 ? <div className="grid gap-4">{searchResults.map(renderPost)}</div> : null}
     </section>
   )
 
@@ -2123,11 +1217,23 @@ function App() {
       </header>
 
       {activePage === 'feed'
-        ? renderFeedPage()
+        ? (
+          <FeedPage
+            posts={posts}
+            feedStatus={feedStatus}
+            onRetry={() => loadFeed()}
+            onGoToPostVideo={() => setActivePage('post-video')}
+            renderPost={renderPost}
+            hasMore={Boolean(feedNextCursor)}
+            loadingMore={feedLoadingMore}
+            loadMoreError={feedLoadMoreError}
+            onLoadMore={() => loadMoreFeed()}
+          />
+        )
         : activePage === 'search'
           ? renderSearchPage()
         : activePage === 'post-video'
-          ? renderPostVideoPage()
+          ? <PostVideoPage form={uploadForm} onBack={() => setActivePage('feed')} />
           : activePage === 'admin'
             ? renderAdminPage()
             : activePage === 'incident' && currentVideo
@@ -2140,7 +1246,26 @@ function App() {
                   onBack={() => setActivePage('detail')}
                 />
               )
-              : renderDetailPage()}
+              : (
+                <VideoDetailPage
+                  video={currentVideo}
+                  loading={detailLoading}
+                  comments={comments}
+                  now={now}
+                  onBack={() => closeDetail()}
+                  onBackToFeed={() => setActivePage('feed')}
+                  onOpenIncident={() => setActivePage('incident')}
+                  canOpenIncident={canOpenIncident(currentVideo, user?.id, isAdmin)}
+                  canRequestAnalysis={canRequestAnalysis(currentVideo, user?.id, isAdmin, now)}
+                  canReview={canReview(currentVideo, user?.id, isAdmin)}
+                  analysisLoading={analysisRequestLoadingByPostId[currentVideo?.id]}
+                  analysisError={analysisRequestErrorByPostId[currentVideo?.id]}
+                  onRequestAnalysis={(id) => requestAnalysis(id)}
+                  onDecideApproval={(id, approve) => decideApproval(id, approve)}
+                  tagsExpanded={tagsExpandedByPostId[currentVideo?.id]}
+                  onToggleTags={(id) => toggleTagExpansion(id)}
+                />
+              )}
     </main>
   )
 }
