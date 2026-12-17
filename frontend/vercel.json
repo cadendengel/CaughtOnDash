@@ -1,0 +1,8 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "card-*": false
+    }
+  },
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- ."
+}
