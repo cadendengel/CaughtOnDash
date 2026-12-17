@@ -2,6 +2,7 @@ import { AllVideosPanel } from './AllVideosPanel'
 import { ModerationPanel } from './ModerationPanel'
 import { TagEditor } from './TagEditor'
 import { CommentNode } from '../comments/CommentNode'
+import { CommentsLoadError } from '../comments/CommentsLoadError'
 import { AnalysisStatus, TagPills } from '../components/VideoInfo'
 import {
   ACTION_ROW,
@@ -134,7 +135,13 @@ export function AdminPage({
                   <p className={COMMENTS_EMPTY}>Loading comments...</p>
                 ) : null}
 
-                {!comments.loadingCommentsByPostId[post.id] && (comments.commentsByPostId[post.id] || []).length === 0 ? (
+                {!comments.loadingCommentsByPostId[post.id] && comments.commentsErrorByPostId[post.id] ? (
+                  <CommentsLoadError onRetry={() => comments.loadComments(post.id)} />
+                ) : null}
+
+                {!comments.loadingCommentsByPostId[post.id] &&
+                !comments.commentsErrorByPostId[post.id] &&
+                (comments.commentsByPostId[post.id] || []).length === 0 ? (
                   <p className={COMMENTS_EMPTY}>No comments yet.</p>
                 ) : null}
 

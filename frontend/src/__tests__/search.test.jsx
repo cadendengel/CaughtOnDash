@@ -137,4 +137,23 @@ describe('Search UI', () => {
     const emptyHeading = await screen.findByText(/Search the video catalog/i)
     expect(emptyHeading).toBeTruthy()
   })
+
+  it('keeps the query and results after leaving for the Feed and coming back', async () => {
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const input = screen.getByPlaceholderText(/freeway merge, near miss, brake check/i)
+    fireEvent.change(input, { target: { value: 'brake' } })
+    fireEvent.submit(input.closest('form'))
+    expect(await screen.findByText(/Brake Check Near Miss/i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Feed' }))
+    expect(screen.queryByPlaceholderText(/freeway merge/i)).toBe(null)
+    expect(screen.queryByText(/Brake Check Near Miss/i)).toBe(null)
+
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' })
+    fireEvent.click(within(nav).getByRole('button', { name: 'Search' }))
+    expect(screen.getByPlaceholderText(/freeway merge/i).value).toBe('brake')
+    expect(screen.getByText(/Brake Check Near Miss/i)).toBeTruthy()
+  })
 })

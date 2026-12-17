@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 // Applies updater to the comment with commentId, wherever it sits in the
 // reply tree, and returns a new tree.
@@ -24,6 +24,8 @@ const updateCommentTree = (comments, commentId, updater) => {
 // so the caller can refresh the detail and the feed.
 export function useComments({ authFetch, apiBase, identityPayload, isAdmin, onChanged }) {
   const [commentsByPostId, setCommentsByPostId] = useState({})
+  const [commentsErrorByPostId, setCommentsErrorByPostId] = useState({})
+  const latestLoadByVideoId = useRef({})
   const [commentDraftsByPostId, setCommentDraftsByPostId] = useState({})
   const [replyDraftsByCommentId, setReplyDraftsByCommentId] = useState({})
   const [replyComposerOpenByCommentId, setReplyComposerOpenByCommentId] = useState({})
@@ -37,18 +39,33 @@ export function useComments({ authFetch, apiBase, identityPayload, isAdmin, onCh
       return
     }
 
+    // Only the newest load of a video may change state, so a slow older answer
+    // cannot overwrite a newer one or flag an error over fresh comments.
+    const requestId = (latestLoadByVideoId.current[videoId] || 0) + 1
+    latestLoadByVideoId.current[videoId] = requestId
+    const isLatest = () => latestLoadByVideoId.current[videoId] === requestId
+
+    setCommentsErrorByPostId((current) => ({ ...current, [videoId]: false }))
     setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: true }))
     try {
       const res = await authFetch(`${apiBase}/api/videos/${videoId}/comments/`)
-      if (!res.ok) return
+      if (!res.ok) {
+        throw new Error('Could not load comments.')
+      }
       const data = await res.json()
       const items = data.items || []
-      setCommentsByPostId((current) => ({ ...current, [videoId]: items }))
+      if (isLatest()) {
+        setCommentsByPostId((current) => ({ ...current, [videoId]: items }))
+      }
       return items
     } catch {
-      // ignore for now
+      if (isLatest()) {
+        setCommentsErrorByPostId((current) => ({ ...current, [videoId]: true }))
+      }
     } finally {
-      setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: false }))
+      if (isLatest()) {
+        setLoadingCommentsByPostId((current) => ({ ...current, [videoId]: false }))
+      }
     }
     return []
   }
@@ -222,11 +239,17 @@ export function useComments({ authFetch, apiBase, identityPayload, isAdmin, onCh
       delete next[videoId]
       return next
     })
+    setCommentsErrorByPostId((current) => {
+      const next = { ...current }
+      delete next[videoId]
+      return next
+    })
   }
 
   return {
     isAdmin,
     commentsByPostId,
+    commentsErrorByPostId,
     commentDraftsByPostId,
     replyDraftsByCommentId,
     replyComposerOpenByCommentId,
