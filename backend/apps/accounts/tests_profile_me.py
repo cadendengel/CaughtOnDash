@@ -65,3 +65,60 @@ class ProfileMePatchTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['kind'], 'profile')
         self.assertEqual(Profile.objects.count(), 0)
+
+
+@override_settings(REQUIRE_CLERK_JWT=False)
+class ProfileEmailUpsertTests(TestCase):
+    """A request that names no email keeps the saved one (FAC-315)."""
+
+    CALLER = {'HTTP_X_CLERK_USER_ID': 'user_a1'}
+
+    def _create(self):
+        Profile.objects.create(
+            clerk_user_id='user_a1', email='jane@x.com',
+            username='jane', display_name='Jane')
+
+    def _email(self):
+        return Profile.objects.get(clerk_user_id='user_a1').email
+
+    def _patch(self, body, **headers):
+        response = self.client.patch(
+            URL, data=json.dumps(body), content_type='application/json',
+            **self.CALLER, **headers)
+        self.assertEqual(response.status_code, 200)
+
+    def _bootstrap(self, body):
+        response = self.client.post(
+            '/api/auth/bootstrap/', data=json.dumps(body),
+            content_type='application/json', **self.CALLER)
+        self.assertEqual(response.status_code, 200)
+
+    def test_patch_without_an_email_keeps_the_saved_one(self):
+        self._create()
+
+        self._patch({'bio': 'Hi'})
+
+        self.assertEqual(self._email(), 'jane@x.com')
+        self.assertEqual(Profile.objects.get(clerk_user_id='user_a1').bio, 'Hi')
+
+    def test_bootstrap_without_an_email_keeps_the_saved_one(self):
+        self._create()
+
+        for body in ({}, {'email': ''}):
+            with self.subTest(body=body):
+                self._bootstrap(body)
+                self.assertEqual(self._email(), 'jane@x.com')
+
+    def test_a_real_email_in_the_body_or_header_still_updates(self):
+        self._create()
+
+        self._patch({'email': 'body@x.com'})
+        self.assertEqual(self._email(), 'body@x.com')
+
+        self._patch({}, HTTP_X_CLERK_EMAIL='header@x.com')
+        self.assertEqual(self._email(), 'header@x.com')
+
+    def test_new_profile_without_an_email_gets_the_placeholder(self):
+        self._bootstrap({})
+
+        self.assertEqual(self._email(), 'user_a1@example.com')

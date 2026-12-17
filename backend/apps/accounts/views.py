@@ -33,12 +33,13 @@ def upsert_profile(identity: dict, payload: dict | None = None) -> Profile:
     """Create or update a Profile from Clerk identity and optional payload.
 
     On create, seed every field from the identity. On update, only accept a new
-    username/display_name when it is a real value -- never one derived from the
-    Clerk id. When the caller supplies no display fields, get_identity returns an
-    empty username and can return the Clerk id as the display_name, and a content
-    endpoint (e.g. posting a video) that re-upserts must not use those to
-    overwrite the good name the user already has. Overwriting it downgraded
-    every poster's handle to their raw Clerk id (QA ISSUE-3).
+    username/display_name/email when it is a real value -- never one derived from
+    the Clerk id. When the caller supplies no display fields, get_identity returns
+    an empty username, can return the Clerk id as the display_name and returns
+    '<clerk id>@example.com' as a missing email, and a content endpoint (e.g.
+    posting a video) that re-upserts must not use those to overwrite the good
+    values the user already has. Overwriting the name downgraded every poster's
+    handle to their raw Clerk id (QA ISSUE-3).
 
     The username is cleaned and de-duplicated (unique_username). A unique
     constraint clash that still happens (a concurrent sign-up) raises
@@ -79,8 +80,9 @@ def upsert_profile(identity: dict, payload: dict | None = None) -> Profile:
     if display_name and not is_id_derived(display_name, cid) and display_name != profile.display_name:
         profile.display_name = display_name
         dirty = True
+    # get_identity's placeholder, sent when the request names no email.
     email = identity.get('email')
-    if email and email != profile.email:
+    if email and email != f'{cid}@example.com' and email != profile.email:
         profile.email = email
         dirty = True
     avatar_url = identity.get('avatar_url')
