@@ -12,14 +12,13 @@ import { useUploadForm } from './upload/useUploadForm'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import { AllVideosPanel } from './admin/AllVideosPanel'
 import { ModerationPanel } from './admin/ModerationPanel'
+import { TagEditor } from './admin/TagEditor'
 import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
 import {
   formatTimestamp,
   getDisplayName,
   getHandle,
-  getTagColorClass,
-  normalizeTagObjects,
 } from './videoFormat'
 import { CommentNode } from './comments/CommentNode'
 import { useComments } from './comments/useComments'
@@ -31,12 +30,10 @@ import {
   AUTHOR_NAME,
   CARD,
   CARD_COPY,
-  CHIP_LIST,
   COMMENTS_EMPTY,
   COMMENTS_PANEL,
   DANGER_BTN,
   EYEBROW,
-  FORM_ACTIONS,
   FORM_MESSAGE_ERROR,
   GHOST_BTN,
   PAGE_CONTENT,
@@ -44,10 +41,6 @@ import {
   PRIMARY_BTN,
   SCREEN,
   SECONDARY_BTN,
-  TAG_FIELD_LABEL,
-  TAG_INPUT,
-  TAG_PILL,
-  TAG_ROW,
   TITLE_LINK,
   VIDEO_META,
 } from './ui'
@@ -530,58 +523,6 @@ function App() {
     }
   }
 
-  const renderTagEditor = (videoId, tags) => {
-    const currentTags = normalizeTagObjects(adminPosts.adminTagEditsByPostId[videoId] || tags || [])
-    const draftValue = adminPosts.adminTagDraftsByPostId[videoId] || ''
-
-    return (
-      <div className="mt-1 grid gap-2 rounded-panel border border-ink/[0.06] bg-ink/[0.03] p-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className={TAG_FIELD_LABEL}>Edit tags</span>
-          <button type="button" className={GHOST_BTN} onClick={() => toggleTagExpansion(videoId)}>
-            Collapse
-          </button>
-        </div>
-
-        <div className={CHIP_LIST}>
-          {currentTags.map((tag, index) => (
-            <span key={`${tag.text}-${index}`} className={`${TAG_PILL} ${getTagColorClass(tag.source)}`}>
-              {tag.text}
-              <button type="button" className="cursor-pointer border-none bg-transparent p-0 text-base leading-none text-inherit" onClick={() => adminPosts.removeAdminTag(videoId, index)}>
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-
-        <div className={TAG_ROW}>
-          <input
-            type="text"
-            className={TAG_INPUT}
-            value={draftValue}
-            onChange={(event) => adminPosts.updateAdminTagDraft(videoId, event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                adminPosts.addAdminTag(videoId)
-              }
-            }}
-            placeholder="Add an admin tag"
-          />
-          <button type="button" className={SECONDARY_BTN} onClick={() => adminPosts.addAdminTag(videoId)}>
-            Add
-          </button>
-        </div>
-
-        <div className={`${FORM_ACTIONS} mt-0`}>
-          <button type="button" className={PRIMARY_BTN} onClick={() => adminPosts.saveAdminTags(videoId)} disabled={adminPosts.adminTagSavingByPostId[videoId]}>
-            {adminPosts.adminTagSavingByPostId[videoId] ? 'Saving...' : 'Save tags'}
-          </button>
-        </div>
-      </div>
-    )
-  }
-
   const toggleLike = async (videoId) => {
     if (!videoId || likeLoadingByPostId[videoId]) {
       return
@@ -931,7 +872,20 @@ function App() {
 
               <TagPills tags={adminPosts.adminTagEditsByPostId[post.id] || post.tags || []} editable expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
 
-              {tagsExpandedByPostId[post.id] ? renderTagEditor(post.id, post.tags || []) : null}
+              {tagsExpandedByPostId[post.id] ? (
+                <TagEditor
+                  videoId={post.id}
+                  tags={post.tags || []}
+                  edits={adminPosts.adminTagEditsByPostId[post.id]}
+                  draft={adminPosts.adminTagDraftsByPostId[post.id]}
+                  saving={adminPosts.adminTagSavingByPostId[post.id]}
+                  onDraft={(value) => adminPosts.updateAdminTagDraft(post.id, value)}
+                  onAdd={() => adminPosts.addAdminTag(post.id)}
+                  onRemove={(index) => adminPosts.removeAdminTag(post.id, index)}
+                  onSave={() => adminPosts.saveAdminTags(post.id)}
+                  onCollapse={() => toggleTagExpansion(post.id)}
+                />
+              ) : null}
 
               <AnalysisStatus post={post} />
 
