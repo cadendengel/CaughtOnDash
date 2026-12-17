@@ -9,18 +9,24 @@ from django.core.management.base import BaseCommand, CommandError
 
 from apps.accounts.models import Profile
 from apps.accounts.public_identity import looks_like_clerk_identifier
+from apps.accounts.usernames import clean_username, derive_username, is_id_derived, unique_username
 
 
-def _slugify_username(display_name: str, email: str) -> str:
-    candidate = ''.join(character for character in display_name.lower() if character.isalnum())
-    if candidate:
-        return candidate
+def _full_name(user_data: dict[str, Any]) -> str:
+    first_name = str(user_data.get('first_name') or '').strip()
+    last_name = str(user_data.get('last_name') or '').strip()
+    return ' '.join(part for part in [first_name, last_name] if part)
 
-    email_local_part = email.split('@', 1)[0].strip().lower().replace(' ', '_')
-    if email_local_part and not looks_like_clerk_identifier(email_local_part):
-        return email_local_part
 
-    return 'dashuser'
+def _sync_username(profile: Profile, user_data: dict[str, Any], email: str) -> str:
+    """The unique handle to save; a good stored one is kept when Clerk has no usable name."""
+    clerk_user_id = profile.clerk_user_id
+    candidate = clean_username(user_data.get('username'), clerk_user_id) or derive_username(
+        _full_name(user_data), email, clerk_user_id
+    )
+    if candidate or is_id_derived(profile.username, clerk_user_id):
+        return unique_username(candidate, clerk_user_id)
+    return profile.username
 
 
 def _extract_email(user_data: dict[str, Any], fallback_email: str) -> str:
@@ -46,10 +52,7 @@ def _extract_email(user_data: dict[str, Any], fallback_email: str) -> str:
 
 
 def _extract_display_name(user_data: dict[str, Any], email: str) -> str:
-    first_name = str(user_data.get('first_name') or '').strip()
-    last_name = str(user_data.get('last_name') or '').strip()
-    full_name = ' '.join(part for part in [first_name, last_name] if part).strip()
-
+    full_name = _full_name(user_data)
     if full_name:
         return full_name
 
@@ -114,10 +117,7 @@ class Command(BaseCommand):
                 fallback_email = f'{profile.clerk_user_id}@example.com'
                 email = _extract_email(clerk_user, fallback_email)
                 display_name = _extract_display_name(clerk_user, email)
-                username = str(clerk_user.get('username') or '').strip()
-
-                if not username or looks_like_clerk_identifier(username):
-                    username = _slugify_username(display_name, email)
+                username = _sync_username(profile, clerk_user, email)
 
                 should_update = force
                 should_update = should_update or profile.email != email

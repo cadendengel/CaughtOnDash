@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from apps.accounts.public_identity import looks_like_clerk_identifier
+from apps.accounts.usernames import clean_username, derive_username
 
 
 class MalformedJSON(Exception):
@@ -60,19 +60,6 @@ def _header_value(request, *names: str) -> str:
     return ''
 
 
-def _derive_username(email: str, display_name: str) -> str:
-    email_local_part = email.split('@', 1)[0].strip().lower().replace(' ', '_')
-    display_slug = ''.join(character for character in display_name.lower() if character.isalnum())
-
-    if display_slug:
-        return display_slug
-
-    if email_local_part and not looks_like_clerk_identifier(email_local_part):
-        return email_local_part
-
-    return 'dashuser'
-
-
 def current_clerk_user_id(request) -> str:
     """The caller's Clerk id for read-side use, or '' when anonymous.
 
@@ -107,6 +94,10 @@ def get_identity(request, payload: dict[str, Any] | None = None) -> dict[str, st
     Everything else here (email, display name, username, avatar) is display data
     supplied by the client. It is deliberately NOT treated as trusted, and must
     never be used for an access-control decision.
+
+    username is cleaned but not made unique, and is '' when the caller has no
+    usable name. It must stay '' rather than become 'dashuser', because
+    upsert_profile would save that over a good handle.
     """
     from django.conf import settings
 
@@ -139,12 +130,9 @@ def get_identity(request, payload: dict[str, Any] | None = None) -> dict[str, st
         or 'Dash User'
     )
 
-    username_candidate = (
-        payload.get('username')
-        or request.GET.get('username')
-        or _derive_username(email, display_name)
-    )
-    username = username_candidate if not looks_like_clerk_identifier(username_candidate) else _derive_username(email, display_name)
+    username = clean_username(
+        payload.get('username') or request.GET.get('username'), clerk_user_id
+    ) or derive_username(display_name, email, clerk_user_id)
     avatar_url = payload.get('avatar_url') or request.GET.get('avatar_url') or ''
 
     return {
