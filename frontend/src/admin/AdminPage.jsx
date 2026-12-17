@@ -13,6 +13,7 @@ import {
   COMMENTS_PANEL,
   DANGER_BTN,
   EYEBROW,
+  FORM_MESSAGE_ERROR,
   PAGE_CONTENT,
   PAGE_HEADING,
   TITLE_LINK,
@@ -120,6 +121,10 @@ export function AdminPage({
                   Delete post
                 </button>
               </div>
+
+              {adminPosts.adminErrorByPostId?.[post.id] ? (
+                <p role="alert" className={FORM_MESSAGE_ERROR}>{adminPosts.adminErrorByPostId[post.id]}</p>
+              ) : null}
 
               <div className={`${COMMENTS_PANEL} mt-0 rounded-panel p-4 max-[640px]:p-3`}>
                 {comments.loadingCommentsByPostId[post.id] ? (
