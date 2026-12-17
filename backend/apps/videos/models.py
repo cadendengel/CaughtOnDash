@@ -5,6 +5,7 @@ import uuid
 from django.db import models
 
 from apps.videos.classification import dashcam_classification
+from apps.videos.media import media_urls
 from apps.videos.tagging import normalize_video_tags, serialize_video_tags
 
 
@@ -341,6 +342,9 @@ class Video(models.Model):
 
     def to_dict(self):
         """Serialize to API response format."""
+        # Private media is signed here at read time; the object paths and
+        # media_bucket stay server-side and are not in the output.
+        urls = media_urls(self)
         return {
             "id": str(self.id),
             "owner_clerk_user_id": self.owner_clerk_user_id,
@@ -350,8 +354,8 @@ class Video(models.Model):
             "status": self.status,
             "original_filename": self.original_filename,
             "upload_url": self.upload_url,
-            "playback_url": self.playback_url,
-            "thumbnail_url": self.thumbnail_url,
+            "playback_url": urls["playback_url"],
+            "thumbnail_url": urls["thumbnail_url"],
             "duration_seconds": self.duration_seconds,
             "views": self.views,
             "tags": serialize_video_tags(self.tags),
