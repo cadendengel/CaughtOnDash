@@ -30,10 +30,12 @@ from apps.videos.models import Video, VideoComment, VideoCommentLike, VideoLike
 from apps.videos.serializers import serialize_video
 from apps.videos.tagging import normalize_video_tags
 from apps.store import (
+    MalformedJSON,
     current_clerk_user_id as resolve_current_clerk_user_id,
     get_identity,
     is_authenticated,
     parse_json_request,
+    parse_json_request_strict,
     response_envelope,
 )
 
@@ -976,7 +978,10 @@ def video_update_delete_view(request, video_id):
         return JsonResponse({'detail': 'You do not have permission to modify this video.'}, status=403)
 
     if request.method == 'PATCH':
-        payload = parse_json_request(request)
+        try:
+            payload = parse_json_request_strict(request)
+        except MalformedJSON as exc:
+            return JsonResponse({'detail': str(exc)}, status=400)
         updated_fields = []
 
         # First, so that a rejected value saves nothing else from the request.
