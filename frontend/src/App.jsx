@@ -163,7 +163,6 @@ function App() {
     'Dash User'
 
   const identityPayload = {
-    clerk_user_id: user?.id,
     email: clerkEmail,
     username: clerkUsername,
     display_name: clerkDisplayName,
@@ -174,7 +173,6 @@ function App() {
     authFetch,
     apiBase: API_BASE,
     identityPayload,
-    userId: user?.id,
     isAdmin,
     // An arrow, so it reads handleCommentsChanged (declared further down) at call time.
     onChanged: (videoId) => handleCommentsChanged(videoId),
@@ -231,10 +229,9 @@ function App() {
       }, delay)
     }
 
-    const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
     let res
     try {
-      res = await authFetch(`${API_BASE}/api/feed/?limit=${FEED_PAGE_SIZE}`, { headers })
+      res = await authFetch(`${API_BASE}/api/feed/?limit=${FEED_PAGE_SIZE}`)
     } catch {
       // Only a thrown fetch means the server could not be reached: treat it as
       // an outage and keep retrying instead of stranding the user on an error card.
@@ -304,10 +301,8 @@ function App() {
     setFeedLoadingMore(true)
     setFeedLoadMoreError('')
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
       const res = await authFetch(
         `${API_BASE}/api/feed/?limit=${FEED_PAGE_SIZE}&cursor=` + encodeURIComponent(cursor),
-        { headers },
       )
       if (!res.ok) {
         throw new Error('Could not load more videos.')
@@ -345,10 +340,8 @@ function App() {
 
     setSearchLoading(true)
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
       const response = await authFetch(
         `${API_BASE}/api/videos/search/?q=${encodeURIComponent(normalizedQuery)}&limit=20`,
-        { headers },
       )
 
       if (isServiceUnavailable(response)) {
@@ -402,11 +395,7 @@ function App() {
     }
 
     try {
-      const res = await authFetch(`${API_BASE}/api/auth/me/`, {
-        headers: {
-          'X-Clerk-User-Id': user.id,
-        },
-      })
+      const res = await authFetch(`${API_BASE}/api/auth/me/`)
 
       if (!res.ok) {
         revokeAdmin()
@@ -442,10 +431,7 @@ function App() {
       setCurrentVideo(null)
     }
     try {
-      const headers = user?.id ? { 'X-Clerk-User-Id': user.id } : {}
-      if (skipViewCount) {
-        headers['X-Skip-View-Count'] = '1'
-      }
+      const headers = skipViewCount ? { 'X-Skip-View-Count': '1' } : {}
       const res = await authFetch(`${API_BASE}/api/videos/${videoId}/`, { headers })
       if (!res.ok) return
       const data = await res.json()
@@ -561,7 +547,6 @@ function App() {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          'X-Clerk-User-Id': user?.id || '',
         },
         body: JSON.stringify({ tags }),
       })
@@ -924,9 +909,6 @@ function App() {
     try {
       const response = await authFetch(`${API_BASE}/api/videos/admin/videos/${videoId}/`, {
         method: 'DELETE',
-        headers: {
-          'X-Clerk-User-Id': user?.id || '',
-        },
       })
 
       if (!response.ok) {

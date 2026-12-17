@@ -96,7 +96,7 @@ describe('Feed pagination', () => {
     expect(loadMoreButton()).toBeNull()
   })
 
-  it('url-encodes the cursor and sends the same user header as the first page', async () => {
+  it('url-encodes the cursor and sends no user header on either page', async () => {
     mockFetch({
       feedPage: () => okJson({ items: [post('A')], next_cursor: 'a+b/c=' }),
       cursorPage: () => okJson({ items: [post('B')], next_cursor: null }),
@@ -108,7 +108,7 @@ describe('Feed pagination', () => {
     expect(cursorUrls()[0]).toContain('cursor=' + encodeURIComponent('a+b/c='))
     const feedCalls = globalThis.fetch.mock.calls.filter(([url]) => String(url).includes('/api/feed/'))
     for (const [, options] of feedCalls) {
-      expect(new Headers(options?.headers).get('X-Clerk-User-Id')).toBe('test-user')
+      expect(new Headers(options?.headers).has('X-Clerk-User-Id')).toBe(false)
     }
   })
 
