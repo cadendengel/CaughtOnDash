@@ -31,7 +31,7 @@ const lastResultLine = (lastResult) => {
 export function ModerationPanel({ moderation, error, onRetry, onDecide, busyById }) {
   const renderModerationRow = (entry, groupKey) => (
     <li key={entry.video_id} className="flex flex-wrap items-center justify-between gap-4 rounded-panel border border-[#eef1f5] bg-[#fafbfc] px-3 py-2">
-      <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
         <span className="font-semibold text-ink">{entry.title || 'Untitled'}</span>
         <span className="text-[0.83rem] text-muted">
           {entry.duration_display || entry.duration_seconds ? `${entry.duration_display || `${entry.duration_seconds}s`} · ` : ''}

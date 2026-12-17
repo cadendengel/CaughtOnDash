@@ -301,6 +301,15 @@ describe('AdminPage', () => {
     })
   })
 
+  // jsdom does no layout, so this checks the class that stops the page's grid
+  // column growing to the all-videos table's width.
+  it('keeps the page column from growing past the screen', () => {
+    setup()
+
+    const page = screen.getByRole('heading', { name: 'Admin' }).closest('section')
+    expect(page.className.split(' ')).toContain('grid-cols-1')
+  })
+
   it('keeps the narrow-screen padding on the card and its comment panel', () => {
     const { container } = setup()
 

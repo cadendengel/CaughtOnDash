@@ -44,8 +44,11 @@ export function AdminPage({
   allVideosSort,
   onSortAllVideos,
 }) {
+  // grid-cols-1 is minmax(0, 1fr): without it the grid's column grows to its
+  // widest child (the all-videos table, a file-name title) and the whole page
+  // scrolls sideways on a phone.
   return (
-    <section className={PAGE_CONTENT}>
+    <section className={`${PAGE_CONTENT} grid-cols-1`}>
       <div className={PAGE_HEADING}>
         <h2>Admin</h2>
         <p>Admin-only moderation tools for posts, comments, and replies.</p>
