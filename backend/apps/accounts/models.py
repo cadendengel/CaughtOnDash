@@ -59,6 +59,17 @@ class Profile(models.Model):
             "updated_at": self.updated_at.isoformat(),
         }
 
+    def to_public_dict(self):
+        """Serialize for anyone to read: no email, no Clerk id."""
+        return {
+            "username": self.username,
+            "display_name": self.display_name,
+            "avatar_url": self.avatar_url or "",
+            "bio": self.bio or "",
+            "created_at": self.created_at.isoformat() if self.created_at else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else "",
+        }
+
 
 class AdminUser(models.Model):
     """Records users who are allowed to perform admin actions.
