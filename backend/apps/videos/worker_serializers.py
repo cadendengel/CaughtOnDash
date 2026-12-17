@@ -2,7 +2,18 @@
 
 from rest_framework import serializers
 
+from apps.videos.media import media_urls
 from apps.videos.models import Video, Worker
+
+
+def _video_urls(video) -> dict:
+    """The video's playback and thumbnail URLs, signed when its media is private.
+
+    Uses urls the view already signed in one batch (video.media_urls) when
+    present, so a long list makes one signing request rather than one per row.
+    Always strings, never None: the desktop worker's models expect strings.
+    """
+    return getattr(video, 'media_urls', None) or media_urls(video)
 
 
 class WorkerStatusSerializer(serializers.ModelSerializer):
@@ -35,9 +46,12 @@ class JobDto(serializers.Serializer):
     video_id = serializers.UUIDField(source='id', read_only=True)
     title = serializers.CharField(read_only=True)
     description = serializers.CharField(read_only=True)
-    video_url = serializers.URLField(source='playback_url', read_only=True)
+    video_url = serializers.SerializerMethodField()
     created_at = serializers.DateTimeField(read_only=True)
     analysis_status = serializers.CharField(read_only=True)
+
+    def get_video_url(self, video) -> str:
+        return _video_urls(video)['playback_url']
 
 
 class QueueEntrySerializer(serializers.Serializer):
@@ -51,8 +65,8 @@ class QueueEntrySerializer(serializers.Serializer):
     video_id = serializers.UUIDField(source='id', read_only=True)
     title = serializers.CharField(read_only=True)
     description = serializers.CharField(read_only=True)
-    video_url = serializers.URLField(source='playback_url', read_only=True)
-    thumbnail_url = serializers.URLField(read_only=True)
+    video_url = serializers.SerializerMethodField()
+    thumbnail_url = serializers.SerializerMethodField()
     duration_seconds = serializers.IntegerField(read_only=True)
     owner_clerk_user_id = serializers.CharField(read_only=True)
     created_at = serializers.DateTimeField(read_only=True)
@@ -76,6 +90,12 @@ class QueueEntrySerializer(serializers.Serializer):
     attempt_number = serializers.SerializerMethodField()
     previous_attempts = serializers.SerializerMethodField()
     last_result = serializers.SerializerMethodField()
+
+    def get_video_url(self, video) -> str:
+        return _video_urls(video)['playback_url']
+
+    def get_thumbnail_url(self, video) -> str:
+        return _video_urls(video)['thumbnail_url']
 
     def get_attempt_number(self, video) -> int:
         """Which attempt this would be -- 3 means it is back for a third look."""
