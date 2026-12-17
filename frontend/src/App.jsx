@@ -131,20 +131,10 @@ function App() {
 
   const clerkEmail = user?.primaryEmailAddress?.emailAddress || user?.emailAddresses?.[0]?.emailAddress || ''
   const clerkFullName = [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() || user?.fullName || ''
-  const clerkUsername =
-    clerkFullName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '') ||
-    clerkEmail.split('@')[0] ||
-    ''
-  const clerkDisplayName =
-    clerkFullName ||
-    clerkUsername ||
-    'Dash User'
+  const clerkDisplayName = clerkFullName || clerkEmail.split('@')[0] || 'Dash User'
 
   const identityPayload = {
     email: clerkEmail,
-    username: clerkUsername,
     display_name: clerkDisplayName,
     avatar_url: user?.imageUrl || '',
   }
