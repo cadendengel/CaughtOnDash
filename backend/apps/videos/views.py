@@ -471,24 +471,6 @@ def search_videos(request):
         return JsonResponse(response_envelope('video-search', {'query': q, 'count': 0, 'items': []}), status=200)
 
     base_qs = Video.objects.filter(deleted_at__isnull=True, status='ready', visibility='public')
-    select_fields = [
-        'id',
-        'owner_clerk_user_id',
-        'title',
-        'description',
-        'visibility',
-        'status',
-        'original_filename',
-        'upload_url',
-        'playback_url',
-        'thumbnail_url',
-        'duration_seconds',
-        'views',
-        'tags',
-        'created_at',
-        'updated_at',
-        'deleted_at',
-    ]
 
     # Prefer Postgres full-text search when available and configured.
     if HAS_PG_SEARCH and 'postgres' in settings.DATABASES['default']['ENGINE']:
