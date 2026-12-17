@@ -10,35 +10,16 @@ import { useAnalysisUpdates } from './useAnalysisUpdates'
 import PostVideoPage from './upload/PostVideoPage'
 import { useUploadForm } from './upload/useUploadForm'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
-import { AllVideosPanel } from './admin/AllVideosPanel'
-import { ModerationPanel } from './admin/ModerationPanel'
+import { AdminPage } from './admin/AdminPage'
+import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
-import {
-  addTagToList,
-  formatTimestamp,
-  getDisplayName,
-  getHandle,
-  getTagColorClass,
-  normalizeTagObjects,
-  normalizeTagText,
-  removeTagAtIndex,
-} from './videoFormat'
-import { CommentNode } from './comments/CommentNode'
 import { useComments } from './comments/useComments'
-import { AnalysisStatus, TagPills } from './components/VideoInfo'
 import { canOpenIncident, canRequestAnalysis, canReview } from './permissions'
 import {
-  ACTION_ROW,
-  AUTHOR_HANDLE,
-  AUTHOR_NAME,
   CARD,
   CARD_COPY,
-  CHIP_LIST,
   COMMENTS_EMPTY,
-  COMMENTS_PANEL,
-  DANGER_BTN,
   EYEBROW,
-  FORM_ACTIONS,
   FORM_MESSAGE_ERROR,
   GHOST_BTN,
   PAGE_CONTENT,
@@ -46,12 +27,6 @@ import {
   PRIMARY_BTN,
   SCREEN,
   SECONDARY_BTN,
-  TAG_FIELD_LABEL,
-  TAG_INPUT,
-  TAG_PILL,
-  TAG_ROW,
-  TITLE_LINK,
-  VIDEO_META,
 } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
@@ -76,9 +51,6 @@ function App() {
   // right after sign-in until a manual reload (QA ISSUE-5).
   const [feedStatus, setFeedStatus] = useState('loading')
   const [tagsExpandedByPostId, setTagsExpandedByPostId] = useState({})
-  const [adminTagEditsByPostId, setAdminTagEditsByPostId] = useState({})
-  const [adminTagDraftsByPostId, setAdminTagDraftsByPostId] = useState({})
-  const [adminTagSavingByPostId, setAdminTagSavingByPostId] = useState({})
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [searchLoading, setSearchLoading] = useState(false)
@@ -373,23 +345,6 @@ function App() {
     }
   }
 
-  const loadAdminOverview = async () => {
-    const items = await loadFeed()
-    setAdminTagEditsByPostId(
-      items.reduce((accumulator, post) => {
-        accumulator[post.id] = normalizeTagObjects(post.tags || [])
-        return accumulator
-      }, {}),
-    )
-    setAdminTagDraftsByPostId(
-      items.reduce((accumulator, post) => {
-        accumulator[post.id] = ''
-        return accumulator
-      }, {}),
-    )
-    await Promise.all(items.map((post) => comments.loadComments(post.id)))
-  }
-
   // Losing admin status also moves the user off the Admin page.
   const revokeAdmin = () => {
     setIsAdmin(false)
@@ -482,15 +437,6 @@ function App() {
     await loadVideoDetail(videoId)
   }
 
-  const openAdminPanel = async () => {
-    if (!isAdmin) {
-      return
-    }
-
-    setActivePage('admin')
-    await Promise.all([loadAdminOverview(), loadAllVideos()])
-  }
-
   const closeDetail = () => {
     // A video opened from the Admin page must not lead a non-admin back there.
     const returnPage = detailReturnPage === 'admin' && !isAdmin ? 'feed' : detailReturnPage
@@ -499,6 +445,28 @@ function App() {
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', window.location.pathname)
     }
+  }
+
+  const adminPosts = useAdminPosts({
+    authFetch,
+    apiBase: API_BASE,
+    isAdmin,
+    userId: user?.id,
+    comments,
+    loadFeed,
+    setPosts,
+    setCurrentVideo,
+    currentVideoId: currentVideo?.id,
+    closeDetail,
+  })
+
+  const openAdminPanel = async () => {
+    if (!isAdmin) {
+      return
+    }
+
+    setActivePage('admin')
+    await Promise.all([adminPosts.loadAdminOverview(), loadAllVideos()])
   }
 
   const toggleTagExpansion = (postId) => {
@@ -510,77 +478,6 @@ function App() {
       ...current,
       [postId]: !current[postId],
     }))
-  }
-
-  const updateAdminTagDraft = (videoId, value) => {
-    setAdminTagDraftsByPostId((current) => ({
-      ...current,
-      [videoId]: value,
-    }))
-  }
-
-  const addAdminTag = (videoId) => {
-    const draft = normalizeTagText(adminTagDraftsByPostId[videoId])
-    if (!draft) {
-      return
-    }
-
-    setAdminTagEditsByPostId((current) => ({
-      ...current,
-      [videoId]: addTagToList(current[videoId] || [], draft, 'admin'),
-    }))
-    setAdminTagDraftsByPostId((current) => ({
-      ...current,
-      [videoId]: '',
-    }))
-  }
-
-  const removeAdminTag = (videoId, index) => {
-    setAdminTagEditsByPostId((current) => ({
-      ...current,
-      [videoId]: removeTagAtIndex(current[videoId] || [], index),
-    }))
-  }
-
-  const saveAdminTags = async (videoId) => {
-    if (!isAdmin || !videoId || adminTagSavingByPostId[videoId]) {
-      return
-    }
-
-    const tags = normalizeTagObjects(adminTagEditsByPostId[videoId] || [])
-    setAdminTagSavingByPostId((current) => ({ ...current, [videoId]: true }))
-
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/videos/${videoId}/tags/`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ tags }),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not update tags.')
-      }
-
-      const data = await response.json()
-      const updatedVideo = data.video || data.payload?.video || {}
-
-      setPosts((current) =>
-        current.map((post) => (post.id === videoId ? { ...post, ...updatedVideo, tags: updatedVideo.tags || tags } : post)),
-      )
-      setCurrentVideo((current) =>
-        current && current.id === videoId ? { ...current, ...updatedVideo, tags: updatedVideo.tags || tags } : current,
-      )
-      setAdminTagEditsByPostId((current) => ({
-        ...current,
-        [videoId]: normalizeTagObjects(updatedVideo.tags || tags),
-      }))
-    } catch {
-      // ignore for now
-    } finally {
-      setAdminTagSavingByPostId((current) => ({ ...current, [videoId]: false }))
-    }
   }
 
   const shareVideo = async (post) => {
@@ -608,58 +505,6 @@ function App() {
         setShareStatusByPostId((current) => ({ ...current, [post.id]: '' }))
       }, 1400)
     }
-  }
-
-  const renderTagEditor = (videoId, tags) => {
-    const currentTags = normalizeTagObjects(adminTagEditsByPostId[videoId] || tags || [])
-    const draftValue = adminTagDraftsByPostId[videoId] || ''
-
-    return (
-      <div className="mt-1 grid gap-2 rounded-panel border border-ink/[0.06] bg-ink/[0.03] p-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className={TAG_FIELD_LABEL}>Edit tags</span>
-          <button type="button" className={GHOST_BTN} onClick={() => toggleTagExpansion(videoId)}>
-            Collapse
-          </button>
-        </div>
-
-        <div className={CHIP_LIST}>
-          {currentTags.map((tag, index) => (
-            <span key={`${tag.text}-${index}`} className={`${TAG_PILL} ${getTagColorClass(tag.source)}`}>
-              {tag.text}
-              <button type="button" className="cursor-pointer border-none bg-transparent p-0 text-base leading-none text-inherit" onClick={() => removeAdminTag(videoId, index)}>
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-
-        <div className={TAG_ROW}>
-          <input
-            type="text"
-            className={TAG_INPUT}
-            value={draftValue}
-            onChange={(event) => updateAdminTagDraft(videoId, event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                addAdminTag(videoId)
-              }
-            }}
-            placeholder="Add an admin tag"
-          />
-          <button type="button" className={SECONDARY_BTN} onClick={() => addAdminTag(videoId)}>
-            Add
-          </button>
-        </div>
-
-        <div className={`${FORM_ACTIONS} mt-0`}>
-          <button type="button" className={PRIMARY_BTN} onClick={() => saveAdminTags(videoId)} disabled={adminTagSavingByPostId[videoId]}>
-            {adminTagSavingByPostId[videoId] ? 'Saving...' : 'Save tags'}
-          </button>
-        </div>
-      </div>
-    )
   }
 
   const toggleLike = async (videoId) => {
@@ -858,31 +703,6 @@ function App() {
     }
   }
 
-  const deleteAdminVideo = async (videoId) => {
-    if (!isAdmin || !videoId) {
-      return
-    }
-
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/videos/${videoId}/`, {
-        method: 'DELETE',
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not delete video.')
-      }
-
-      setPosts((current) => current.filter((post) => post.id !== videoId))
-      comments.removeVideo(videoId)
-      if (currentVideo?.id === videoId) {
-        closeDetail()
-      }
-      await loadFeed()
-    } catch {
-      // ignore for now
-    }
-  }
-
   const syncProfile = async () => {
     if (!user?.id) {
       return
@@ -984,96 +804,6 @@ function App() {
         ? 'border-transparent bg-gradient-to-br from-ink to-brand text-white'
         : 'border-ink/15 bg-white/65 text-ink',
     ].join(' ')
-
-  const renderAdminPage = () => (
-    <section className={PAGE_CONTENT}>
-      <div className={PAGE_HEADING}>
-        <h2>Admin</h2>
-        <p>Admin-only moderation tools for posts, comments, and replies.</p>
-      </div>
-
-      <ModerationPanel
-        moderation={moderation}
-        error={moderationError}
-        onRetry={retryAnalysis}
-        onDecide={async (videoId, approve) => {
-          await decideApproval(videoId, approve)
-          await loadModeration()
-        }}
-        onOpenDetail={(videoId) => openDetail(videoId)}
-        busyById={analysisRequestLoadingByPostId}
-      />
-
-      <AllVideosPanel
-        allVideos={allVideos}
-        error={allVideosError}
-        loading={allVideosLoading}
-        sort={allVideosSort}
-        onSort={toggleAllVideosSort}
-        onOpenDetail={(videoId) => openDetail(videoId)}
-        now={now}
-      />
-
-      {posts.length === 0 ? (
-        <div className={`${CARD} p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Nothing to moderate</p>
-          <h3>No posts available</h3>
-          <p>When content appears, it will show here with delete controls.</p>
-        </div>
-      ) : (
-        <div className="grid gap-4">
-          {posts.map((post) => (
-            <article key={post.id} className={`${CARD} grid gap-3 overflow-hidden p-5 max-[640px]:p-5`}>
-              <div className="flex items-start justify-between gap-2 pb-0.5 max-[640px]:flex-col max-[640px]:gap-3">
-                <div className="grid gap-0.5">
-                  <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
-                  <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
-                </div>
-                <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
-              </div>
-
-              <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
-
-              <TagPills tags={adminTagEditsByPostId[post.id] || post.tags || []} editable expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
-
-              {tagsExpandedByPostId[post.id] ? renderTagEditor(post.id, post.tags || []) : null}
-
-              <AnalysisStatus post={post} />
-
-              <div className={VIDEO_META}>
-                <span>{post.duration_seconds ? `${post.duration_seconds}s` : 'Duration unavailable'}</span>
-                <span>{post.views || 0} views</span>
-                <span>{post.likes_count || 0} likes</span>
-                <span>{post.comments_count || 0} comments</span>
-              </div>
-
-              <div className={`${ACTION_ROW} mt-0`}>
-                <button type="button" className={DANGER_BTN} onClick={() => deleteAdminVideo(post.id)}>
-                  Delete post
-                </button>
-              </div>
-
-              <div className={`${COMMENTS_PANEL} mt-0 rounded-panel p-4 max-[640px]:p-3`}>
-                {comments.loadingCommentsByPostId[post.id] ? (
-                  <p className={COMMENTS_EMPTY}>Loading comments...</p>
-                ) : null}
-
-                {!comments.loadingCommentsByPostId[post.id] && (comments.commentsByPostId[post.id] || []).length === 0 ? (
-                  <p className={COMMENTS_EMPTY}>No comments yet.</p>
-                ) : null}
-
-                <div className="grid gap-2">
-                  {(comments.commentsByPostId[post.id] || []).map((comment) => (
-                    <CommentNode key={comment.id} comment={comment} videoId={post.id} showAdminActions comments={comments} now={now} />
-                  ))}
-                </div>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-    </section>
-  )
 
   const handleSearchSubmit = async (event) => {
     event.preventDefault()
@@ -1217,7 +947,30 @@ function App() {
         : activePage === 'post-video'
           ? <PostVideoPage form={uploadForm} onBack={() => setActivePage('feed')} />
           : activePage === 'admin'
-            ? renderAdminPage()
+            ? (
+              <AdminPage
+                posts={posts}
+                now={now}
+                comments={comments}
+                adminPosts={adminPosts}
+                tagsExpandedByPostId={tagsExpandedByPostId}
+                onToggleTags={(id) => toggleTagExpansion(id)}
+                onOpenDetail={(id) => openDetail(id)}
+                moderation={moderation}
+                moderationError={moderationError}
+                onRetryAnalysis={retryAnalysis}
+                onDecideModeration={async (id, approve) => {
+                  await decideApproval(id, approve)
+                  await loadModeration()
+                }}
+                busyById={analysisRequestLoadingByPostId}
+                allVideos={allVideos}
+                allVideosError={allVideosError}
+                allVideosLoading={allVideosLoading}
+                allVideosSort={allVideosSort}
+                onSortAllVideos={toggleAllVideosSort}
+              />
+            )
             : activePage === 'incident' && currentVideo
               ? (
                 <IncidentReport
