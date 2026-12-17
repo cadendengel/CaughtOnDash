@@ -12,16 +12,14 @@ import { useUploadForm } from './upload/useUploadForm'
 import { isServiceUnavailable, retryDelayMs } from './serviceStatus'
 import { AllVideosPanel } from './admin/AllVideosPanel'
 import { ModerationPanel } from './admin/ModerationPanel'
+import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
 import {
-  addTagToList,
   formatTimestamp,
   getDisplayName,
   getHandle,
   getTagColorClass,
   normalizeTagObjects,
-  normalizeTagText,
-  removeTagAtIndex,
 } from './videoFormat'
 import { CommentNode } from './comments/CommentNode'
 import { useComments } from './comments/useComments'
@@ -76,9 +74,6 @@ function App() {
   // right after sign-in until a manual reload (QA ISSUE-5).
   const [feedStatus, setFeedStatus] = useState('loading')
   const [tagsExpandedByPostId, setTagsExpandedByPostId] = useState({})
-  const [adminTagEditsByPostId, setAdminTagEditsByPostId] = useState({})
-  const [adminTagDraftsByPostId, setAdminTagDraftsByPostId] = useState({})
-  const [adminTagSavingByPostId, setAdminTagSavingByPostId] = useState({})
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState([])
   const [searchLoading, setSearchLoading] = useState(false)
@@ -373,23 +368,6 @@ function App() {
     }
   }
 
-  const loadAdminOverview = async () => {
-    const items = await loadFeed()
-    setAdminTagEditsByPostId(
-      items.reduce((accumulator, post) => {
-        accumulator[post.id] = normalizeTagObjects(post.tags || [])
-        return accumulator
-      }, {}),
-    )
-    setAdminTagDraftsByPostId(
-      items.reduce((accumulator, post) => {
-        accumulator[post.id] = ''
-        return accumulator
-      }, {}),
-    )
-    await Promise.all(items.map((post) => comments.loadComments(post.id)))
-  }
-
   // Losing admin status also moves the user off the Admin page.
   const revokeAdmin = () => {
     setIsAdmin(false)
@@ -482,15 +460,6 @@ function App() {
     await loadVideoDetail(videoId)
   }
 
-  const openAdminPanel = async () => {
-    if (!isAdmin) {
-      return
-    }
-
-    setActivePage('admin')
-    await Promise.all([loadAdminOverview(), loadAllVideos()])
-  }
-
   const closeDetail = () => {
     // A video opened from the Admin page must not lead a non-admin back there.
     const returnPage = detailReturnPage === 'admin' && !isAdmin ? 'feed' : detailReturnPage
@@ -499,6 +468,28 @@ function App() {
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', window.location.pathname)
     }
+  }
+
+  const adminPosts = useAdminPosts({
+    authFetch,
+    apiBase: API_BASE,
+    isAdmin,
+    userId: user?.id,
+    comments,
+    loadFeed,
+    setPosts,
+    setCurrentVideo,
+    currentVideoId: currentVideo?.id,
+    closeDetail,
+  })
+
+  const openAdminPanel = async () => {
+    if (!isAdmin) {
+      return
+    }
+
+    setActivePage('admin')
+    await Promise.all([adminPosts.loadAdminOverview(), loadAllVideos()])
   }
 
   const toggleTagExpansion = (postId) => {
@@ -510,77 +501,6 @@ function App() {
       ...current,
       [postId]: !current[postId],
     }))
-  }
-
-  const updateAdminTagDraft = (videoId, value) => {
-    setAdminTagDraftsByPostId((current) => ({
-      ...current,
-      [videoId]: value,
-    }))
-  }
-
-  const addAdminTag = (videoId) => {
-    const draft = normalizeTagText(adminTagDraftsByPostId[videoId])
-    if (!draft) {
-      return
-    }
-
-    setAdminTagEditsByPostId((current) => ({
-      ...current,
-      [videoId]: addTagToList(current[videoId] || [], draft, 'admin'),
-    }))
-    setAdminTagDraftsByPostId((current) => ({
-      ...current,
-      [videoId]: '',
-    }))
-  }
-
-  const removeAdminTag = (videoId, index) => {
-    setAdminTagEditsByPostId((current) => ({
-      ...current,
-      [videoId]: removeTagAtIndex(current[videoId] || [], index),
-    }))
-  }
-
-  const saveAdminTags = async (videoId) => {
-    if (!isAdmin || !videoId || adminTagSavingByPostId[videoId]) {
-      return
-    }
-
-    const tags = normalizeTagObjects(adminTagEditsByPostId[videoId] || [])
-    setAdminTagSavingByPostId((current) => ({ ...current, [videoId]: true }))
-
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/videos/${videoId}/tags/`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ tags }),
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not update tags.')
-      }
-
-      const data = await response.json()
-      const updatedVideo = data.video || data.payload?.video || {}
-
-      setPosts((current) =>
-        current.map((post) => (post.id === videoId ? { ...post, ...updatedVideo, tags: updatedVideo.tags || tags } : post)),
-      )
-      setCurrentVideo((current) =>
-        current && current.id === videoId ? { ...current, ...updatedVideo, tags: updatedVideo.tags || tags } : current,
-      )
-      setAdminTagEditsByPostId((current) => ({
-        ...current,
-        [videoId]: normalizeTagObjects(updatedVideo.tags || tags),
-      }))
-    } catch {
-      // ignore for now
-    } finally {
-      setAdminTagSavingByPostId((current) => ({ ...current, [videoId]: false }))
-    }
   }
 
   const shareVideo = async (post) => {
@@ -611,8 +531,8 @@ function App() {
   }
 
   const renderTagEditor = (videoId, tags) => {
-    const currentTags = normalizeTagObjects(adminTagEditsByPostId[videoId] || tags || [])
-    const draftValue = adminTagDraftsByPostId[videoId] || ''
+    const currentTags = normalizeTagObjects(adminPosts.adminTagEditsByPostId[videoId] || tags || [])
+    const draftValue = adminPosts.adminTagDraftsByPostId[videoId] || ''
 
     return (
       <div className="mt-1 grid gap-2 rounded-panel border border-ink/[0.06] bg-ink/[0.03] p-3">
@@ -627,7 +547,7 @@ function App() {
           {currentTags.map((tag, index) => (
             <span key={`${tag.text}-${index}`} className={`${TAG_PILL} ${getTagColorClass(tag.source)}`}>
               {tag.text}
-              <button type="button" className="cursor-pointer border-none bg-transparent p-0 text-base leading-none text-inherit" onClick={() => removeAdminTag(videoId, index)}>
+              <button type="button" className="cursor-pointer border-none bg-transparent p-0 text-base leading-none text-inherit" onClick={() => adminPosts.removeAdminTag(videoId, index)}>
                 ×
               </button>
             </span>
@@ -639,23 +559,23 @@ function App() {
             type="text"
             className={TAG_INPUT}
             value={draftValue}
-            onChange={(event) => updateAdminTagDraft(videoId, event.target.value)}
+            onChange={(event) => adminPosts.updateAdminTagDraft(videoId, event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
                 event.preventDefault()
-                addAdminTag(videoId)
+                adminPosts.addAdminTag(videoId)
               }
             }}
             placeholder="Add an admin tag"
           />
-          <button type="button" className={SECONDARY_BTN} onClick={() => addAdminTag(videoId)}>
+          <button type="button" className={SECONDARY_BTN} onClick={() => adminPosts.addAdminTag(videoId)}>
             Add
           </button>
         </div>
 
         <div className={`${FORM_ACTIONS} mt-0`}>
-          <button type="button" className={PRIMARY_BTN} onClick={() => saveAdminTags(videoId)} disabled={adminTagSavingByPostId[videoId]}>
-            {adminTagSavingByPostId[videoId] ? 'Saving...' : 'Save tags'}
+          <button type="button" className={PRIMARY_BTN} onClick={() => adminPosts.saveAdminTags(videoId)} disabled={adminPosts.adminTagSavingByPostId[videoId]}>
+            {adminPosts.adminTagSavingByPostId[videoId] ? 'Saving...' : 'Save tags'}
           </button>
         </div>
       </div>
@@ -858,31 +778,6 @@ function App() {
     }
   }
 
-  const deleteAdminVideo = async (videoId) => {
-    if (!isAdmin || !videoId) {
-      return
-    }
-
-    try {
-      const response = await authFetch(`${API_BASE}/api/videos/admin/videos/${videoId}/`, {
-        method: 'DELETE',
-      })
-
-      if (!response.ok) {
-        throw new Error('Could not delete video.')
-      }
-
-      setPosts((current) => current.filter((post) => post.id !== videoId))
-      comments.removeVideo(videoId)
-      if (currentVideo?.id === videoId) {
-        closeDetail()
-      }
-      await loadFeed()
-    } catch {
-      // ignore for now
-    }
-  }
-
   const syncProfile = async () => {
     if (!user?.id) {
       return
@@ -1034,7 +929,7 @@ function App() {
 
               <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => openDetail(post.id)}>{post.title}</button></h2>
 
-              <TagPills tags={adminTagEditsByPostId[post.id] || post.tags || []} editable expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
+              <TagPills tags={adminPosts.adminTagEditsByPostId[post.id] || post.tags || []} editable expanded={tagsExpandedByPostId[post.id]} onToggle={() => toggleTagExpansion(post.id)} />
 
               {tagsExpandedByPostId[post.id] ? renderTagEditor(post.id, post.tags || []) : null}
 
@@ -1048,7 +943,7 @@ function App() {
               </div>
 
               <div className={`${ACTION_ROW} mt-0`}>
-                <button type="button" className={DANGER_BTN} onClick={() => deleteAdminVideo(post.id)}>
+                <button type="button" className={DANGER_BTN} onClick={() => adminPosts.deleteAdminVideo(post.id)}>
                   Delete post
                 </button>
               </div>
