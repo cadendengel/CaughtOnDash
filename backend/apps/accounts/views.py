@@ -1,11 +1,9 @@
-import re
-
 from django.db import IntegrityError, transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 
 from apps.accounts.models import AdminUser, Profile
-from apps.accounts.public_identity import looks_like_clerk_identifier
+from apps.accounts.usernames import clean_username, is_id_derived, unique_username
 from apps.store import (
     MalformedJSON,
     get_identity,
@@ -20,27 +18,7 @@ def _method_not_allowed(*allowed_methods: str) -> JsonResponse:
     return JsonResponse({'detail': 'Method not allowed.', 'allowed': list(allowed_methods)}, status=405)
 
 
-def _is_id_derived(value: str | None, clerk_user_id: str) -> bool:
-    """True when `value` is an id-derived placeholder rather than a real name.
-
-    get_identity falls back to placeholders built from the Clerk id when the
-    caller sends no display fields: the display_name becomes the id verbatim
-    (e.g. 'user_3Hf...'), and the username becomes the id with separators
-    stripped ('user3hf...'). Both must be recognised so an upsert never
-    overwrites a good profile with one (QA ISSUE-3).
-    """
-    if not value:
-        return True
-    v = str(value).strip().lower()
-    cid = str(clerk_user_id).strip().lower()
-    if looks_like_clerk_identifier(v):
-        return True
-    return v == cid or v == re.sub(r'[^a-z0-9]', '', cid)
-
-
 USERNAME_TAKEN_DETAIL = 'That username is taken. Please try again.'
-_USERNAME_MAX_BASE = 40
-_USERNAME_MAX_LENGTH = 255  # Profile.username max_length
 
 
 class UsernameConflict(Exception):
@@ -51,52 +29,16 @@ def username_conflict_response() -> JsonResponse:
     return JsonResponse({'detail': USERNAME_TAKEN_DETAIL}, status=409)
 
 
-def _clean_username(candidate: str | None, clerk_user_id: str) -> str:
-    """Lowercase, keep a-z 0-9 _ . -, cut to 40 chars; '' if empty or id-derived."""
-    cleaned = re.sub(r'[^a-z0-9_.-]', '', str(candidate or '').lower())[:_USERNAME_MAX_BASE]
-    if not cleaned or _is_id_derived(cleaned, clerk_user_id):
-        return ''
-    return cleaned
-
-
-def unique_username(candidate: str | None, clerk_user_id: str) -> str:
-    """Clean a client-sent username and return one no other profile holds.
-
-    On a clash, suffix the last 6 alphanumerics of the Clerk id, then the whole
-    stripped id, then _2, _3, ... Deterministic for the same candidate, Clerk id
-    and database contents, so repeat sign-ins keep the same handle.
-    """
-    base = _clean_username(candidate, clerk_user_id) or 'dashuser'
-    stripped = re.sub(r'[^a-z0-9]', '', str(clerk_user_id or '').lower())
-    # Keep the longest form within the column length.
-    stripped = stripped[: _USERNAME_MAX_LENGTH - len(base) - 1 - 12]
-
-    def taken(name: str) -> bool:
-        return Profile.objects.filter(username=name).exclude(clerk_user_id=clerk_user_id).exists()
-
-    candidates = [base]
-    if stripped:
-        candidates += [f'{base}_{stripped[-6:]}', f'{base}_{stripped}']
-    for name in candidates:
-        if not taken(name):
-            return name
-    prefix = f'{base}_{stripped}' if stripped else base
-    n = 2
-    while taken(f'{prefix}_{n}'):
-        n += 1
-    return f'{prefix}_{n}'
-
-
 def upsert_profile(identity: dict, payload: dict | None = None) -> Profile:
     """Create or update a Profile from Clerk identity and optional payload.
 
     On create, seed every field from the identity. On update, only accept a new
     username/display_name when it is a real value -- never one derived from the
-    Clerk id. get_identity falls back to id-derived placeholders when the caller
-    supplies no display fields, and a content endpoint (e.g. posting a video)
-    that re-upserts must not use those placeholders to overwrite the good name
-    the user already has. Overwriting it downgraded every poster's handle to
-    their raw Clerk id (QA ISSUE-3).
+    Clerk id. When the caller supplies no display fields, get_identity returns an
+    empty username and can return the Clerk id as the display_name, and a content
+    endpoint (e.g. posting a video) that re-upserts must not use those to
+    overwrite the good name the user already has. Overwriting it downgraded
+    every poster's handle to their raw Clerk id (QA ISSUE-3).
 
     The username is cleaned and de-duplicated (unique_username). A unique
     constraint clash that still happens (a concurrent sign-up) raises
@@ -128,13 +70,13 @@ def upsert_profile(identity: dict, payload: dict | None = None) -> Profile:
     # Real values only: skip anything derived from the Clerk id, or that cleans
     # down to nothing (a good handle is never replaced by 'dashuser').
     username = identity.get('username')
-    if username and not _is_id_derived(username, cid) and _clean_username(username, cid):
+    if username and not is_id_derived(username, cid) and clean_username(username, cid):
         new_username = unique_username(username, cid)
         if new_username != profile.username:
             profile.username = new_username
             dirty = True
     display_name = identity.get('display_name')
-    if display_name and not _is_id_derived(display_name, cid) and display_name != profile.display_name:
+    if display_name and not is_id_derived(display_name, cid) and display_name != profile.display_name:
         profile.display_name = display_name
         dirty = True
     email = identity.get('email')
@@ -172,7 +114,7 @@ def _profile_summary_from_identity(identity: dict) -> dict:
     return {
         'clerk_user_id': identity['clerk_user_id'],
         'email': identity.get('email', ''),
-        'username': identity.get('username', ''),
+        'username': identity.get('username') or 'dashuser',
         'display_name': identity.get('display_name', ''),
         'avatar_url': identity.get('avatar_url', ''),
         'bio': '',
