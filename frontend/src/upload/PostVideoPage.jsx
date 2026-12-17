@@ -35,6 +35,7 @@ export function PostVideoPage({ form, onBack }) {
             type="text"
             value={form.uploadTitle}
             onChange={(event) => form.setUploadTitle(event.target.value)}
+            maxLength={255}
             placeholder="Late-night freeway clip"
           />
         </label>
