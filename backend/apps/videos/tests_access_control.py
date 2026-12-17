@@ -51,6 +51,17 @@ class PrivateVideoVisibilityTests(TestCase):
                 response = self.client.get(f'/api/videos/{video.id}/')
                 self.assertEqual(response.status_code, 200)
 
+    def test_an_unknown_stored_visibility_is_treated_as_private(self):
+        # Rows written before edits were validated can hold any string.
+        AdminUser.objects.create(clerk_user_id=ADMIN)
+        url = f'/api/videos/{self.public.id}/'
+        for visibility in ('Private', 'Public', 'bogus', ''):
+            Video.objects.filter(id=self.public.id).update(visibility=visibility)
+            for caller, expected in (('', 404), (STRANGER, 404), (OWNER, 200), (ADMIN, 200)):
+                with self.subTest(visibility=visibility, caller=caller):
+                    response = self.client.get(url, HTTP_X_CLERK_USER_ID=caller)
+                    self.assertEqual(response.status_code, expected)
+
     def test_blocked_request_does_not_increment_view_count(self):
         self.client.get(f'/api/videos/{self.private.id}/', HTTP_X_CLERK_USER_ID=STRANGER)
         self.private.refresh_from_db()
