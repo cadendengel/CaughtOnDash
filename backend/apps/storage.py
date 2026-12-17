@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from io import BytesIO
 from typing import Tuple
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote
 
 import requests
 from urllib3.filepost import encode_multipart_formdata
@@ -233,15 +233,25 @@ def move_object(source_bucket: str, source_path: str, destination_bucket: str, d
 
 
 def object_path_from_public_url(url: str, bucket: str) -> str:
-    """The URL-decoded object path of a public URL in `bucket`, or '' for any other URL."""
+    """The raw object path of a public URL in `bucket`, or '' for any other URL.
+
+    The path is returned exactly as written after the bucket marker: not
+    percent-decoded and not cut at '?' or '#'.
+    """
     if not url or not bucket:
         return ''
-    path = urlsplit(url).path
     marker = f'/storage/v1/object/public/{bucket}/'
-    index = path.find(marker)
-    if index < 0:
+    url = str(url)
+    if marker not in url:
         return ''
-    return unquote(path[index + len(marker):])
+    prefix, path = url.split(marker, 1)
+    if '?' in prefix or '#' in prefix:
+        # The marker sits in a query or fragment, not in the URL's path.
+        return ''
+    # public_object_url writes the object path raw (not percent-encoded), so
+    # everything after the marker is the object key as stored. Parsing it as
+    # a URL would cut a name at '?' or '#' and turn a literal '%20' into a space.
+    return path
 
 
 def delete_public_objects(object_paths: list[str]) -> None:
