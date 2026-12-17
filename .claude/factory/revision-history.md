@@ -1,5 +1,10 @@
 # Revision history
 
+## 2026-12-17 · FAC-307 · round 1
+**Found:** AC-1 failed: after an upload from the bottom of the form, the Feed opened scrolled down and the success notice was above the screen (two posts at 390x844, one at 1280x720).
+**Root cause:** pages are swapped in React state with no scroll handling, so the browser keeps the previous page's scroll position; jsdom has no layout and an empty feed is too short to show it.
+**Fix:** FeedPage scrolls the window to the top when it mounts with a notice; a user already on the Feed is not moved, and tests cover both.
+
 ## 2026-12-16 · FAC-172 · round 0
 **Found:** AC-2 and AC-3 broke for long file names: making a private video public moved its files to the public bucket, then the save failed on PostgreSQL and the row still pointed at the private bucket.
 **Root cause:** playback_url and thumbnail_url are 200-character URLFields; the new public URL passes 200 for file names over about 90 characters, PostgreSQL rejects it after the move, and SQLite tests never enforce the length.

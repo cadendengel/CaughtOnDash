@@ -1,6 +1,7 @@
 // The Feed page: its loading, error, reconnecting and empty states, the list
 // of cards and Load more. App owns the posts and the feed status; each card
 // is drawn by renderPost so the Feed and Search pages share one card.
+import { useEffectEvent, useLayoutEffect } from 'react'
 import {
   CARD,
   CARD_COPY,
@@ -25,6 +26,18 @@ export function FeedPage({
   onLoadMore,
   notice,
 }) {
+  // The browser keeps the previous page's scroll position, so after an upload
+  // from the bottom of the form the notice would be above the screen. Only on
+  // mount: a notice that arrives while the user is reading must not move them.
+  const showNoticeOnOpen = useEffectEvent(() => {
+    if (notice) {
+      window.scrollTo(0, 0)
+    }
+  })
+  useLayoutEffect(() => {
+    showNoticeOnOpen()
+  }, [])
+
   return (
     <section className={PAGE_CONTENT}>
       <div className={PAGE_HEADING}>

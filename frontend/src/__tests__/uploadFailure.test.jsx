@@ -29,6 +29,8 @@ describe('Upload failure cleanup', () => {
       return ok({})
     })
     installVideoStub()
+    // jsdom has no scrollTo; the Feed calls it when it opens after an upload.
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   })
 
   afterEach(() => {
@@ -148,6 +150,7 @@ describe('Upload notice on the Feed', () => {
       return ok({})
     })
     installVideoStub()
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   })
 
   afterEach(() => {
@@ -185,6 +188,31 @@ describe('Upload notice on the Feed', () => {
     const notice = screen.getByRole('status')
     expect(notice.textContent).toBe(NOTICE)
     expect(screen.getByText('Your feed is empty')).toBeTruthy()
+  })
+
+  // jsdom has no layout, so these check the scroll call, not what is visible.
+  it('opens the Feed at the top after an upload', async () => {
+    feedItems = [{ id: 'v9', title: 'Other clip', created_at: '2026-12-16T11:00:00Z' }]
+    upload()
+    expect(window.scrollTo).not.toHaveBeenCalled()
+
+    await screen.findByRole('heading', { name: 'Feed' })
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 0)
+  })
+
+  it('does not scroll a user who is already on the Feed when the upload finishes', async () => {
+    let finishUpload
+    uploadResponse = () => new Promise((resolve) => {
+      finishUpload = () => resolve({ ok: true, json: async () => ({}) })
+    })
+    upload()
+    await waitFor(() => expect(finishUpload).toBeTypeOf('function'))
+    clickNav('Feed')
+    await screen.findByRole('heading', { name: 'Feed' })
+
+    finishUpload()
+    await screen.findByText(NOTICE)
+    expect(window.scrollTo).not.toHaveBeenCalled()
   })
 
   it('keeps the notice while the user stays on the Feed', async () => {
@@ -246,5 +274,6 @@ describe('Upload notice on the Feed', () => {
     clickNav('Feed')
     await screen.findByRole('heading', { name: 'Feed' })
     expect(noticeOnFeed()).toBeNull()
+    expect(window.scrollTo).not.toHaveBeenCalled()
   })
 })
