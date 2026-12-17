@@ -169,6 +169,28 @@ class VideoOwnershipTests(TestCase):
         response = self._patch_as(ADMIN, {'title': 'Admin edit'})
         self.assertEqual(response.status_code, 403)
 
+    def test_null_title_and_description_leave_them_unchanged(self):
+        Video.objects.filter(id=self.video.id).update(description='Original description')
+        for payload in ({'title': None}, {'description': None}, {'title': None, 'description': None}):
+            with self.subTest(payload=payload):
+                response = self._patch_as(OWNER, payload)
+                self.assertEqual(response.status_code, 200)
+                self.video.refresh_from_db()
+                self.assertEqual(self.video.title, 'Original title')
+                self.assertEqual(self.video.description, 'Original description')
+
+    def test_a_null_field_does_not_stop_the_others_being_saved(self):
+        self.assertEqual(self._patch_as(OWNER, {'title': None, 'description': 'New'}).status_code, 200)
+        self.assertEqual(self._patch_as(OWNER, {'title': 'New', 'description': None}).status_code, 200)
+        self.video.refresh_from_db()
+        self.assertEqual((self.video.title, self.video.description), ('New', 'New'))
+
+    def test_an_empty_string_clears_the_description_but_not_the_title(self):
+        Video.objects.filter(id=self.video.id).update(description='Original description')
+        self.assertEqual(self._patch_as(OWNER, {'title': '', 'description': ''}).status_code, 200)
+        self.video.refresh_from_db()
+        self.assertEqual((self.video.title, self.video.description), ('Original title', ''))
+
     def test_a_rejected_visibility_saves_nothing(self):
         for visibility in ('bogus', 'Public', '  ', '', None):
             with self.subTest(visibility=visibility):
