@@ -57,6 +57,7 @@ function App() {
   // feed state or schedule a retry, so a superseded in-flight request (say a
   // slow timer retry overtaken by "Try again") cannot undo the newer outcome.
   const feedRequestSeqRef = useRef(0)
+  const searchRequestSeqRef = useRef(0)
   const mountedRef = useRef(false)
   const [currentVideo, setCurrentVideo] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -296,12 +297,16 @@ function App() {
 
   const loadSearchResults = async (query) => {
     const normalizedQuery = String(query || '').trim()
+    searchRequestSeqRef.current += 1
+    const requestSeq = searchRequestSeqRef.current
+    const isSuperseded = () => requestSeq !== searchRequestSeqRef.current
 
     setSearchError('')
     setSearchHasSearched(true)
 
     if (!normalizedQuery) {
       setSearchResults([])
+      setSearchLoading(false)
       return []
     }
 
@@ -321,14 +326,16 @@ function App() {
       const data = await response.json()
       const payload = data.payload || {}
       const items = payload.items || data.items || []
+      if (isSuperseded()) return []
       setSearchResults(items)
       return items
     } catch (err) {
+      if (isSuperseded()) return []
       setSearchResults([])
       setSearchError(err.message || 'Search failed.')
       return []
     } finally {
-      setSearchLoading(false)
+      if (!isSuperseded()) setSearchLoading(false)
     }
   }
 
@@ -885,6 +892,8 @@ function App() {
               onQueryChange={(value) => setSearchQuery(value)}
               onSearch={() => loadSearchResults(searchQuery)}
               onClear={() => {
+                searchRequestSeqRef.current += 1
+                setSearchLoading(false)
                 setSearchQuery('')
                 setSearchResults([])
                 setSearchError('')
