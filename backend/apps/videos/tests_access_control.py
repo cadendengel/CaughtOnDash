@@ -10,7 +10,7 @@ import json
 from django.test import TestCase, override_settings
 
 from apps.accounts.models import AdminUser
-from apps.videos.models import Video, VideoComment, VideoLike
+from apps.videos.models import Video, VideoComment, VideoCommentLike, VideoLike
 
 OWNER = 'user_owner'
 STRANGER = 'user_stranger'
@@ -104,6 +104,109 @@ class PrivateVideoVisibilityTests(TestCase):
                 like = self.client.post(f'/api/videos/{video.id}/like/', HTTP_X_CLERK_USER_ID=STRANGER)
                 self.assertEqual(like.status_code, 200)
                 self.assertTrue(like.json()['video']['liked'])
+
+
+class PrivateVideoSideEndpointTests(TestCase):
+    """Comments, comment likes and status follow the video's visibility."""
+
+    def setUp(self):
+        AdminUser.objects.create(clerk_user_id=ADMIN)
+        self.private, self.public, self.unlisted = (
+            Video.objects.create(
+                owner_clerk_user_id=OWNER, title=f'{visibility} clip', status='ready', visibility=visibility)
+            for visibility in ('private', 'public', 'unlisted')
+        )
+        self.comments = {
+            video.id: VideoComment.objects.create(video=video, user_clerk_user_id=OWNER, text='first')
+            for video in (self.private, self.public, self.unlisted)
+        }
+
+    def _as(self, caller):
+        return {'HTTP_X_CLERK_USER_ID': caller} if caller else {}
+
+    def _get_comments(self, video, caller=None):
+        return self.client.get(f'/api/videos/{video.id}/comments/', **self._as(caller))
+
+    def _post_comment(self, video, caller=None):
+        return self.client.post(
+            f'/api/videos/{video.id}/comments/', data=json.dumps({'text': 'hi'}),
+            content_type='application/json', **self._as(caller))
+
+    def _like_comment(self, video, caller=None):
+        return self.client.post(f'/api/videos/comments/{self.comments[video.id].id}/like/', **self._as(caller))
+
+    def _get_status(self, video, caller=None):
+        return self.client.get(f'/api/videos/{video.id}/status/', **self._as(caller))
+
+    def assert_not_found(self, response, detail='Video not found.'):
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {'detail': detail})
+
+    def test_anonymous_and_stranger_cannot_read_private_comments(self):
+        for caller in (None, STRANGER):
+            with self.subTest(caller=caller):
+                self.assert_not_found(self._get_comments(self.private, caller))
+
+    def test_anonymous_and_stranger_cannot_comment_on_private_video(self):
+        for caller in (None, STRANGER):
+            with self.subTest(caller=caller):
+                self.assert_not_found(self._post_comment(self.private, caller))
+        self.assertEqual(VideoComment.objects.filter(video=self.private).count(), 1)
+
+    def test_anonymous_and_stranger_cannot_like_private_comment(self):
+        for caller in (None, STRANGER):
+            with self.subTest(caller=caller):
+                self.assert_not_found(self._like_comment(self.private, caller), 'Comment not found.')
+        self.assertFalse(VideoCommentLike.objects.exists())
+
+    def test_blocked_like_does_not_remove_an_existing_like(self):
+        # A like left from when the video was still public.
+        VideoCommentLike.objects.create(comment=self.comments[self.private.id], user_clerk_user_id=STRANGER)
+        self.assert_not_found(self._like_comment(self.private, STRANGER), 'Comment not found.')
+        self.assertEqual(VideoCommentLike.objects.count(), 1)
+
+    def test_anonymous_and_stranger_cannot_read_private_status(self):
+        for caller in (None, STRANGER):
+            with self.subTest(caller=caller):
+                self.assert_not_found(self._get_status(self.private, caller))
+
+    def test_owner_and_admin_keep_full_access(self):
+        for caller in (OWNER, ADMIN):
+            with self.subTest(caller=caller):
+                comments = self._get_comments(self.private, caller)
+                self.assertEqual(comments.status_code, 200)
+                self.assertIn('first', [item['text'] for item in comments.json()['items']])
+
+                self.assertEqual(self._post_comment(self.private, caller).status_code, 201)
+
+                like = self._like_comment(self.private, caller)
+                self.assertEqual(like.status_code, 200)
+                self.assertTrue(like.json()['comment']['liked'])
+
+                status = self._get_status(self.private, caller)
+                self.assertEqual(status.status_code, 200)
+                self.assertEqual(status.json()['video']['status'], 'ready')
+
+    def test_public_and_unlisted_are_unchanged(self):
+        for video in (self.public, self.unlisted):
+            with self.subTest(visibility=video.visibility):
+                self.assertEqual(self._get_comments(video).status_code, 200)
+                self.assertEqual(self._get_status(video).status_code, 200)
+                self.assertEqual(self._post_comment(video, STRANGER).status_code, 201)
+                self.assertEqual(self._like_comment(video, STRANGER).status_code, 200)
+
+    @override_settings(REQUIRE_CLERK_JWT=True)
+    def test_anonymous_writes_when_a_token_is_required(self):
+        # Production's setting. The private video answers 404 before the sign-in
+        # check; the others still ask the caller to sign in.
+        self.assert_not_found(self._post_comment(self.private))
+        self.assert_not_found(self._like_comment(self.private), 'Comment not found.')
+        for video in (self.public, self.unlisted):
+            with self.subTest(visibility=video.visibility):
+                self.assertEqual(self._post_comment(video).status_code, 401)
+                self.assertEqual(self._like_comment(video).status_code, 401)
+        self.assertEqual(VideoComment.objects.count(), 3)
+        self.assertFalse(VideoCommentLike.objects.exists())
 
 
 class VideoOwnershipTests(TestCase):

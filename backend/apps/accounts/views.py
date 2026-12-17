@@ -253,4 +253,4 @@ def profile_detail_view(request, username):
     if profile is None:
         return JsonResponse({'detail': f'Profile {username} not found.'}, status=404)
 
-    return JsonResponse(response_envelope('profile', {'profile': profile.to_dict()}), status=200)
+    return JsonResponse(response_envelope('profile', {'profile': profile.to_public_dict()}), status=200)
