@@ -30,7 +30,7 @@ const STUCK_ENTRY = {
   duration_seconds: 30,
   attempt_number: 1,
   previous_attempts: 0,
-  last_result: '',
+  last_result: null,
 }
 
 const AWAITING_ENTRY = {
@@ -65,6 +65,59 @@ describe('ModerationPanel', () => {
     expect(screen.queryByText('Analysis failed')).toBeNull()
     expect(screen.queryByText('Not started')).toBeNull()
     expect(screen.getByText('Wedged upload')).toBeTruthy()
+  })
+
+  it('renders a row whose last_result is the object the moderation API sends', () => {
+    const failedEntry = {
+      video_id: 'v-failed',
+      title: 'Crashed analysis',
+      attempt_number: 2,
+      previous_attempts: 1,
+      last_result: {
+        attempt_number: 1,
+        status: 'failed',
+        summary: '',
+        tags: [],
+        error: 'decoder crashed',
+        finished_at: '2026-06-01T00:00:00Z',
+      },
+    }
+    const doneEntry = {
+      video_id: 'v-done',
+      title: 'Re-requested clip',
+      attempt_number: 2,
+      previous_attempts: 1,
+      last_result: {
+        attempt_number: 1,
+        status: 'complete',
+        summary: 'Parking lot, no incident',
+        tags: ['parking'],
+        error: '',
+        finished_at: '2026-06-01T00:00:00Z',
+      },
+    }
+    renderModeration({
+      moderation: { counts: { total: 2 }, groups: { failed: [failedEntry], stuck: [doneEntry] } },
+    })
+
+    expect(screen.getByText('Crashed analysis')).toBeTruthy()
+    expect(screen.getByText('Attempt 1 failed: decoder crashed')).toBeTruthy()
+    expect(screen.getByText('Attempt 1: Parking lot, no incident')).toBeTruthy()
+  })
+
+  it('shows no last-result line for a null or empty last_result', () => {
+    const emptyEntry = { ...STUCK_ENTRY, video_id: 'v-empty', title: 'Empty result', last_result: {} }
+    renderModeration({
+      moderation: { counts: { total: 2 }, groups: { stuck: [STUCK_ENTRY, emptyEntry] } },
+    })
+
+    for (const title of ['Wedged upload', 'Empty result']) {
+      const row = screen.getByText(title).closest('li')
+      // Only the title and the duration/attempt line, no last-result line.
+      expect(row.querySelectorAll('div > span').length).toBe(2)
+    }
+    expect(screen.queryByText(/Attempt \d/)).toBeNull()
+    expect(screen.queryByText('Never analyzed')).toBeNull()
   })
 
   it('renders nothing before the queue loads', () => {

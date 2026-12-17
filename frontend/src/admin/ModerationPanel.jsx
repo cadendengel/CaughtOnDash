@@ -1,5 +1,23 @@
 import { GHOST_BTN } from '../ui'
-import { MODERATION_ACCENT, MODERATION_GROUPS } from './adminFormat'
+import { MODERATION_ACCENT, MODERATION_GROUPS, describeLastResult } from './adminFormat'
+
+// The API sends last_result as an object ({attempt_number, status, summary,
+// tags, error, finished_at}) once an attempt has closed, or null. Rendering the
+// object itself as a React child unmounts the whole app, so it is turned into
+// the same sentence the all-videos table shows. A null or empty value shows no
+// line; a plain string (older payloads) is shown as is.
+const lastResultLine = (lastResult) => {
+  if (!lastResult) {
+    return ''
+  }
+  if (typeof lastResult === 'string') {
+    return lastResult
+  }
+  if (typeof lastResult !== 'object' || Object.keys(lastResult).length === 0) {
+    return ''
+  }
+  return describeLastResult({ last_result: lastResult })
+}
 
 // What is waiting on a moderator, above the full post list.
 //
@@ -22,8 +40,8 @@ export function ModerationPanel({ moderation, error, onRetry, onDecide, busyById
             : 'first attempt'}
           {entry.previous_attempts > 0 ? ` · ${entry.previous_attempts} before` : ''}
         </span>
-        {entry.last_result ? (
-          <span className="text-[0.83rem] text-muted">{entry.last_result}</span>
+        {lastResultLine(entry.last_result) ? (
+          <span className="text-[0.83rem] text-muted">{lastResultLine(entry.last_result)}</span>
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
