@@ -91,8 +91,8 @@ def upsert_profile(identity: dict, payload: dict | None = None) -> Profile:
     """Create or update a Profile from Clerk identity and optional payload.
 
     On create, seed every field from the identity. On update, only accept a new
-    username/display_name when it is a real value -- never one derived from the
-    Clerk id. get_identity falls back to id-derived placeholders when the caller
+    username/display_name/email when it is a real value -- never one derived from
+    the Clerk id. get_identity falls back to id-derived placeholders when the caller
     supplies no display fields, and a content endpoint (e.g. posting a video)
     that re-upserts must not use those placeholders to overwrite the good name
     the user already has. Overwriting it downgraded every poster's handle to
@@ -137,8 +137,9 @@ def upsert_profile(identity: dict, payload: dict | None = None) -> Profile:
     if display_name and not _is_id_derived(display_name, cid) and display_name != profile.display_name:
         profile.display_name = display_name
         dirty = True
+    # get_identity's placeholder, sent when the request names no email.
     email = identity.get('email')
-    if email and email != profile.email:
+    if email and email != f'{cid}@example.com' and email != profile.email:
         profile.email = email
         dirty = True
     avatar_url = identity.get('avatar_url')
