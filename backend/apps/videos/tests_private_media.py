@@ -189,8 +189,9 @@ class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
     def test_public_upload_whose_poster_fails_records_no_poster_path(self):
         video = self._pending_video('public')
 
-        response, _, _ = self._upload(
-            video, public_side_effect=[f'{PUBLIC_URL}/clip.mp4', RuntimeError('rejected')])
+        with self.assertLogs('apps.videos.views', level='WARNING'):
+            response, _, _ = self._upload(
+                video, public_side_effect=[f'{PUBLIC_URL}/clip.mp4', RuntimeError('rejected')])
 
         self.assertEqual(response.status_code, 200)
         video.refresh_from_db()
@@ -230,8 +231,9 @@ class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
     def test_failed_private_poster_upload_still_succeeds(self):
         video = self._pending_video('private')
 
-        response, _, _ = self._upload(
-            video, private_side_effect=[f'videos/{video.id}/dashcam.mp4', RuntimeError('rejected')])
+        with self.assertLogs('apps.videos.views', level='WARNING'):
+            response, _, _ = self._upload(
+                video, private_side_effect=[f'videos/{video.id}/dashcam.mp4', RuntimeError('rejected')])
 
         self.assertEqual(response.status_code, 200)
         video.refresh_from_db()

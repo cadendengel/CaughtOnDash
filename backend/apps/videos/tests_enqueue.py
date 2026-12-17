@@ -111,7 +111,8 @@ class UploadEnqueuesAnalysisTests(TestCase):
         # The video is the point; the thumbnail is a convenience.
         video_id = self._create_video_record()
 
-        with patch('apps.videos.views.upload_bytes_to_supabase') as upload:
+        with patch('apps.videos.views.upload_bytes_to_supabase') as upload, \
+                self.assertLogs('apps.videos.views', level='WARNING') as logs:
             upload.side_effect = [
                 'https://cdn.example.com/clip.mp4',
                 RuntimeError('storage rejected the image'),
@@ -122,6 +123,13 @@ class UploadEnqueuesAnalysisTests(TestCase):
                 'thumbnail': SimpleUploadedFile('poster.jpg', b'jpegbytes', content_type='image/jpeg'),
             }, HTTP_X_CLERK_USER_ID='user_owner')
 
+        [record] = logs.records
+        self.assertEqual(record.levelname, 'WARNING')
+        self.assertEqual(record.name, 'apps.videos.views')
+        # The formatted output, which includes the traceback.
+        self.assertIn(video_id, logs.output[0])
+        self.assertIn('storage rejected the image', logs.output[0])
+        self.assertNotContains(response, 'storage rejected the image')
         self.assertEqual(response.status_code, 200)
         video = Video.objects.get(id=video_id)
         self.assertEqual(video.status, 'ready')

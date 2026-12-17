@@ -118,6 +118,11 @@ pip install -r requirements.txt
 python manage.py migrate && daphne -b 0.0.0.0 -p $PORT caughtondash.asgi:application
 ```
 
+`backend/.python-version` sets the Python version for Render and CI. It sits in
+`backend/` because that is the service's root directory. A `PYTHON_VERSION`
+environment variable in the Render dashboard overrides it, so leave that unset.
+The Render build log shows the version actually used.
+
 **Migrations run at start, not at build, and this matters.** With `migrate` in
 the build command, a build cannot succeed while the database is unreachable --
 which is precisely when a deploy is most needed. During the 8 August outage the
