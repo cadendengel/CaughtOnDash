@@ -151,16 +151,26 @@ class MoveObjectTests(_StoragePatched, SimpleTestCase):
 class ObjectPathFromPublicUrlTests(SimpleTestCase):
     URL = 'https://x.supabase.co/storage/v1/object/public/videos/1f2e/my%20clip.mp4'
 
-    def test_returns_the_decoded_path(self):
-        self.assertEqual(storage.object_path_from_public_url(self.URL, 'videos'), '1f2e/my clip.mp4')
+    BASE = 'https://x.supabase.co/storage/v1/object/public/videos/'
+
+    def test_returns_the_path_raw(self):
+        for name in ('1f2e/my%20clip.mp4', '1/a%20b #2?.mp4', '1/a b.mp4', '1/c#d.mp4', '1/e?f=g.mp4'):
+            with self.subTest(name=name):
+                self.assertEqual(storage.object_path_from_public_url(self.BASE + name, 'videos'), name)
 
     def test_anything_else_is_empty(self):
         self.assertEqual(storage.object_path_from_public_url(self.URL, 'other'), '')
+        self.assertEqual(storage.object_path_from_public_url(None, 'videos'), '')
         self.assertEqual(storage.object_path_from_public_url('', 'videos'), '')
+        self.assertEqual(storage.object_path_from_public_url(self.URL, ''), '')
         self.assertEqual(storage.object_path_from_public_url('https://example.com/video.mp4', 'videos'), '')
 
     def test_marker_in_the_query_string_does_not_match(self):
         url = 'https://example.com/x?u=/storage/v1/object/public/videos/a.mp4'
+        self.assertEqual(storage.object_path_from_public_url(url, 'videos'), '')
+
+    def test_marker_in_the_fragment_does_not_match(self):
+        url = 'https://example.com/x#/storage/v1/object/public/videos/a.mp4'
         self.assertEqual(storage.object_path_from_public_url(url, 'videos'), '')
 
 
