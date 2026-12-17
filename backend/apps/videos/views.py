@@ -351,10 +351,10 @@ def upload_file_view(request):
                     f"{video.id}/poster.jpg", thumbnail.read(), poster_content_type)
                 if thumbnail_url:
                     poster_object_path = f"{video.id}/poster.jpg"
-        except Exception as exc:
+        except Exception:
             thumbnail_url = ''
             poster_object_path = ''
-            print(f'Thumbnail upload failed for {video.id}: {exc}')
+            logger.warning('Storing the thumbnail for video %s failed', video.id, exc_info=True)
 
     # Mark ready and leave it waiting to be started. It is not queued for
     # analysis here: nothing is analyzed until someone starts it, so analysis
