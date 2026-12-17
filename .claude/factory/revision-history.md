@@ -4,6 +4,10 @@
 **Found:** AC-1 failed: after an upload from the bottom of the form, the Feed opened scrolled down and the success notice was above the screen (two posts at 390x844, one at 1280x720).
 **Root cause:** pages are swapped in React state with no scroll handling, so the browser keeps the previous page's scroll position; jsdom has no layout and an empty feed is too short to show it.
 **Fix:** FeedPage scrolls the window to the top when it mounts with a notice; a user already on the Feed is not moved, and tests cover both.
+## 2026-12-17 · FAC-303 · round 1
+**Found:** AC-6 failed at 390 px: the Admin page scrolled sideways, and with a file-name title the error message ran past its card and was cut off.
+**Root cause:** a CSS grid with no column template has an auto column that grows to its widest content, so the all-videos table and long unbroken titles widened the page and the card; jsdom tests do no layout and cannot show it.
+**Fix:** the Admin page section and the post card use grid-cols-1 (minmax(0, 1fr)), and titles on the card and in the Needs attention panel use wrap-anywhere.
 
 ## 2026-12-16 · FAC-172 · round 0
 **Found:** AC-2 and AC-3 broke for long file names: making a private video public moved its files to the public bucket, then the save failed on PostgreSQL and the row still pointed at the private bucket.

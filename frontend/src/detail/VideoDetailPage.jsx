@@ -3,6 +3,7 @@
 // which receive video.id. The permission flags are computed in App.
 import { useRef } from 'react'
 import { CommentNode } from '../comments/CommentNode'
+import { CommentsLoadError } from '../comments/CommentsLoadError'
 import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from '../components/VideoInfo'
 import { getDisplayName, getHandle } from '../videoFormat'
 import {
@@ -194,7 +195,13 @@ export function VideoDetailPage({
           <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>Loading comments...</p>
         ) : null}
 
-        {!comments.loadingCommentsByPostId[video.id] && (comments.commentsByPostId[video.id] || []).length === 0 ? (
+        {!comments.loadingCommentsByPostId[video.id] && comments.commentsErrorByPostId[video.id] ? (
+          <CommentsLoadError onRetry={() => comments.loadComments(video.id)} />
+        ) : null}
+
+        {!comments.loadingCommentsByPostId[video.id] &&
+        !comments.commentsErrorByPostId[video.id] &&
+        (comments.commentsByPostId[video.id] || []).length === 0 ? (
           <p className={`${COMMENTS_EMPTY} py-3 text-muted`}>No comments yet. Be the first to reply.</p>
         ) : null}
 
