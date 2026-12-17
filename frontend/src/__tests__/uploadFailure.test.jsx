@@ -18,13 +18,14 @@ describe('Upload failure cleanup', () => {
       uploadUrl: () => ok({ video: { id: 'v1' } }),
       upload: () => serverError({ detail: 'Upload failed: boom' }),
       cleanup: () => ok({}),
+      feed: () => ok({ items: [] }),
     }
     globalThis.fetch = vi.fn((url) => {
       const path = String(url)
       if (path.includes('/api/videos/upload-url/')) return responses.uploadUrl()
       if (path.includes('/api/videos/upload/')) return responses.upload()
       if (path.includes('/manage/')) return responses.cleanup()
-      if (path.includes('/api/feed/')) return ok({ items: [] })
+      if (path.includes('/api/feed/')) return responses.feed()
       return ok({})
     })
     installVideoStub()
@@ -127,5 +128,122 @@ describe('Upload failure cleanup', () => {
     await screen.findByText('Could not create upload record.')
     expect(deleteCalls()).toHaveLength(0)
     expectFormKept()
+  })
+})
+
+describe('Upload notice on the Feed', () => {
+  const NOTICE = 'Video uploaded successfully.'
+  let uploadResponse
+  let feedItems
+
+  beforeEach(() => {
+    uploadResponse = () => ok({})
+    feedItems = []
+    globalThis.fetch = vi.fn((url) => {
+      const path = String(url)
+      if (path.includes('/api/videos/upload-url/')) return ok({ video: { id: 'v1' } })
+      if (path.includes('/api/videos/upload/')) return uploadResponse()
+      if (path.includes('/api/feed/')) return ok({ items: feedItems })
+      return ok({})
+    })
+    installVideoStub()
+  })
+
+  afterEach(() => {
+    restoreVideoStub()
+    vi.restoreAllMocks()
+    // Opening a video pushes ?video=... into the URL; the next App would open it.
+    window.history.replaceState({}, '', '/')
+  })
+
+  const clickNav = (name) => fireEvent.click(screen.getAllByRole('button', { name })[0])
+
+  const upload = () => {
+    render(<App />)
+    clickNav(/post video/i)
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'My clip' } })
+    fireEvent.click(screen.getByRole('radio', { name: /^Private/ }))
+    const fileInput = document.querySelector('input[type="file"]')
+    fireEvent.change(fileInput, { target: { files: [new File(['x'], 'dash.mov', { type: 'video/quicktime' })] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
+  }
+
+  // Wait for the Feed heading first: the form shows its own success message
+  // for a moment, and this must not pass on that.
+  const uploadAndReachFeed = async () => {
+    upload()
+    await screen.findByRole('heading', { name: 'Feed' })
+  }
+
+  const noticeOnFeed = () => screen.queryByText(NOTICE)
+
+  it('shows the notice under the Feed heading after an upload, though a private video is not in the feed', async () => {
+    await uploadAndReachFeed()
+
+    expect(screen.queryByLabelText('Title')).toBeNull()
+    const notice = screen.getByRole('status')
+    expect(notice.textContent).toBe(NOTICE)
+    expect(screen.getByText('Your feed is empty')).toBeTruthy()
+  })
+
+  it('keeps the notice while the user stays on the Feed', async () => {
+    feedItems = [{ id: 'v9', title: 'Other clip', created_at: '2026-12-16T11:00:00Z' }]
+    await uploadAndReachFeed()
+    await screen.findByText('Other clip')
+
+    clickNav('Feed')
+    expect(noticeOnFeed()).toBeTruthy()
+  })
+
+  it('removes the notice after Search and back', async () => {
+    await uploadAndReachFeed()
+
+    clickNav('Search')
+    expect(noticeOnFeed()).toBeNull()
+    clickNav('Feed')
+    await screen.findByRole('heading', { name: 'Feed' })
+    expect(noticeOnFeed()).toBeNull()
+  })
+
+  it('removes the notice after Post Video and back', async () => {
+    await uploadAndReachFeed()
+
+    clickNav(/post video/i)
+    clickNav('Feed')
+    await screen.findByRole('heading', { name: 'Feed' })
+    expect(noticeOnFeed()).toBeNull()
+  })
+
+  it('removes the notice after Go to Post Video and back', async () => {
+    await uploadAndReachFeed()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Post Video' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Feed' }))
+    await screen.findByRole('heading', { name: 'Feed' })
+    expect(noticeOnFeed()).toBeNull()
+  })
+
+  it('removes the notice after opening a video and going back', async () => {
+    feedItems = [{ id: 'v9', title: 'Other clip', created_at: '2026-12-16T11:00:00Z' }]
+    await uploadAndReachFeed()
+    fireEvent.click(await screen.findByRole('button', { name: 'Other clip' }))
+    expect(noticeOnFeed()).toBeNull()
+
+    // The detail request answers {}: the page offers a way back to the Feed.
+    fireEvent.click(await screen.findByRole('button', { name: /back to feed/i }))
+    await screen.findByRole('heading', { name: 'Feed' })
+    expect(noticeOnFeed()).toBeNull()
+  })
+
+  it('shows no notice after a failed upload, on the form or on the Feed', async () => {
+    uploadResponse = () => serverError({ detail: 'Upload failed: boom' })
+    upload()
+
+    await screen.findByText('Upload failed: boom')
+    expect(screen.getByLabelText('Title')).toBeTruthy()
+
+    clickNav('Feed')
+    await screen.findByRole('heading', { name: 'Feed' })
+    expect(noticeOnFeed()).toBeNull()
   })
 })

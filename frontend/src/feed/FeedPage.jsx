@@ -6,6 +6,7 @@ import {
   CARD_COPY,
   EYEBROW,
   FORM_MESSAGE_ERROR,
+  FORM_MESSAGE_SUCCESS,
   PAGE_CONTENT,
   PAGE_HEADING,
   PRIMARY_BTN,
@@ -22,6 +23,7 @@ export function FeedPage({
   loadingMore,
   loadMoreError,
   onLoadMore,
+  notice,
 }) {
   return (
     <section className={PAGE_CONTENT}>
@@ -29,6 +31,8 @@ export function FeedPage({
         <h2>Feed</h2>
         <p>Latest dashcam uploads and incidents from the community.</p>
       </div>
+
+      {notice ? <p role="status" className={FORM_MESSAGE_SUCCESS}>{notice}</p> : null}
 
       {posts.length === 0 && feedStatus === 'loading' ? (
         <div className={`${CARD} p-6 ${CARD_COPY}`}>
