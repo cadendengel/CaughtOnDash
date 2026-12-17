@@ -19,6 +19,7 @@ const handlers = () => ({
 const fakeComments = (overrides = {}) => ({
   isAdmin: false,
   commentsByPostId: {},
+  commentsErrorByPostId: {},
   loadingCommentsByPostId: {},
   commentDraftsByPostId: {},
   commentLoadingByPostId: {},
@@ -34,6 +35,7 @@ const fakeComments = (overrides = {}) => ({
   setReplyDraft: vi.fn(),
   submitReply: vi.fn(),
   deleteComment: vi.fn(),
+  loadComments: vi.fn(async () => {}),
   ...overrides,
 })
 
@@ -192,6 +194,49 @@ describe('VideoDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Post comment' })).toBeTruthy()
     fireEvent.submit(input.closest('form'))
     expect(comments.submitComment).toHaveBeenCalledWith('v1', expect.anything())
+  })
+
+  it('shows the load error instead of the empty text and retries only the comments', () => {
+    const comments = fakeComments({ commentsErrorByPostId: { v1: true } })
+    const { callbacks } = renderPage({ video: playable, comments })
+    expect(screen.getByRole('alert').textContent).toBe('Couldn’t load comments.')
+    expect(screen.queryByText('No comments yet. Be the first to reply.')).toBe(null)
+    expect(screen.getByPlaceholderText('Add a comment...')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Post comment' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(comments.loadComments).toHaveBeenCalledTimes(1)
+    expect(comments.loadComments).toHaveBeenCalledWith('v1')
+    for (const callback of Object.values(callbacks)) {
+      expect(callback).not.toHaveBeenCalled()
+    }
+  })
+
+  it('keeps already loaded comments listed below the load error', () => {
+    const comments = fakeComments({
+      commentsErrorByPostId: { v1: true },
+      commentsByPostId: { v1: [{ id: 'c1', text: 'Great dashcam', username: 'alice', likes_count: 0 }] },
+    })
+    renderPage({ video: playable, comments })
+    expect(screen.getByRole('alert').textContent).toBe('Couldn’t load comments.')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    expect(screen.getByText('Great dashcam')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Post comment' })).toBeTruthy()
+  })
+
+  it('shows the empty text for a video with no comments and no error, and no error while loading', () => {
+    const empty = renderPage({ video: playable, comments: fakeComments({ commentsByPostId: { v1: [] } }) })
+    expect(screen.getByText('No comments yet. Be the first to reply.')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBe(null)
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBe(null)
+    empty.unmount()
+
+    renderPage({
+      video: playable,
+      comments: fakeComments({ commentsErrorByPostId: { v1: true }, loadingCommentsByPostId: { v1: true } }),
+    })
+    expect(screen.getByText('Loading comments...')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBe(null)
   })
 
   it('passes the tag state and toggle through', () => {

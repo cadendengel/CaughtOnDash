@@ -247,6 +247,115 @@ describe('useComments', () => {
     expect(authFetch.mock.calls[0][1]).toEqual({ method: 'DELETE' })
   })
 
+  describe('load failures', () => {
+    const failing = { ok: false, status: 500, json: async () => ({}) }
+
+    it.each([
+      ['a non-OK response', async () => failing],
+      ['a rejected request', async () => { throw new Error('offline') }],
+      ['an unreadable body', async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad json') } })],
+    ])('flags the video after %s and keeps its earlier comments', async (_name, failure) => {
+      const authFetch = vi.fn()
+        .mockResolvedValueOnce(okJson({ items: [{ id: 'c1', text: 'Hi' }] }))
+        .mockImplementationOnce(failure)
+      const { result } = setup({ authFetch })
+      await act(() => result.current.loadComments('v1'))
+      expect(result.current.commentsErrorByPostId.v1).toBe(false)
+      await act(() => result.current.loadComments('v1'))
+
+      expect(result.current.commentsErrorByPostId.v1).toBe(true)
+      expect(result.current.loadingCommentsByPostId.v1).toBe(false)
+      expect(result.current.commentsErrorByPostId.v2).not.toBe(true)
+      expect(result.current.commentsByPostId.v1).toEqual([{ id: 'c1', text: 'Hi' }])
+    })
+
+    it('starts with no errors', () => {
+      const { result } = setup()
+      expect(result.current.commentsErrorByPostId).toEqual({})
+    })
+
+    it('clears the error while a retry is pending, then loads the items; a failed retry flags it again', async () => {
+      let release
+      const authFetch = vi.fn()
+        .mockResolvedValueOnce(failing)
+        .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+        .mockResolvedValueOnce(failing)
+      const { result } = setup({ authFetch })
+      await act(() => result.current.loadComments('v1'))
+      expect(result.current.commentsErrorByPostId.v1).toBe(true)
+
+      let pending
+      act(() => { pending = result.current.loadComments('v1') })
+      expect(result.current.commentsErrorByPostId.v1).toBe(false)
+      expect(result.current.loadingCommentsByPostId.v1).toBe(true)
+      await act(async () => {
+        release(okJson({ items: [{ id: 'c1', text: 'Back' }] }))
+        await pending
+      })
+      expect(result.current.commentsByPostId.v1).toEqual([{ id: 'c1', text: 'Back' }])
+      expect(result.current.commentsErrorByPostId.v1).toBe(false)
+      expect(result.current.loadingCommentsByPostId.v1).toBe(false)
+
+      await act(() => result.current.loadComments('v1'))
+      expect(result.current.commentsErrorByPostId.v1).toBe(true)
+    })
+
+    it('ignores a late failure from an older load of the same video', async () => {
+      let failFirst
+      const authFetch = vi.fn()
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { failFirst = reject }))
+        .mockResolvedValueOnce(okJson({ items: [{ id: 'c2', text: 'Newest' }] }))
+      const { result } = setup({ authFetch })
+      let first
+      act(() => { first = result.current.loadComments('v1') })
+      await act(() => result.current.loadComments('v1'))
+      await act(async () => {
+        failFirst(new Error('late'))
+        await first
+      })
+
+      expect(result.current.commentsErrorByPostId.v1).toBe(false)
+      expect(result.current.commentsByPostId.v1).toEqual([{ id: 'c2', text: 'Newest' }])
+      expect(result.current.loadingCommentsByPostId.v1).toBe(false)
+    })
+
+    it('ignores a late success from an older load once a newer one has failed', async () => {
+      let resolveFirst
+      const authFetch = vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+        .mockResolvedValueOnce(failing)
+      const { result } = setup({ authFetch })
+      let first
+      act(() => { first = result.current.loadComments('v1') })
+      await act(() => result.current.loadComments('v1'))
+      await act(async () => {
+        resolveFirst(okJson({ items: [{ id: 'c1', text: 'Old' }] }))
+        await first
+      })
+
+      expect(result.current.commentsErrorByPostId.v1).toBe(true)
+      expect(result.current.commentsByPostId.v1).toBeUndefined()
+    })
+
+    it('does not let a load of one video change another', async () => {
+      const authFetch = vi.fn()
+        .mockResolvedValueOnce(failing)
+        .mockResolvedValueOnce(okJson({ items: [] }))
+      const { result } = setup({ authFetch })
+      await act(() => result.current.loadComments('v1'))
+      await act(() => result.current.loadComments('v2'))
+      expect(result.current.commentsErrorByPostId.v1).toBe(true)
+      expect(result.current.commentsErrorByPostId.v2).toBe(false)
+    })
+
+    it('drops a removed video’s error flag', async () => {
+      const { result } = setup({ authFetch: vi.fn(async () => failing) })
+      await act(() => result.current.loadComments('v1'))
+      act(() => result.current.removeVideo('v1'))
+      expect('v1' in result.current.commentsErrorByPostId).toBe(false)
+    })
+  })
+
   it('drops a removed video’s comments', async () => {
     const authFetch = vi.fn(async () => okJson({ items: [{ id: 'c1' }] }))
     const { result } = setup({ authFetch })
