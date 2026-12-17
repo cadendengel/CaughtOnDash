@@ -248,6 +248,13 @@ function App() {
     },
   })
 
+  // Both buttons that lead to Post Video: drop the last upload's success
+  // message (the draft and any upload error stay), then show the page.
+  const openPostVideo = () => {
+    uploadForm.clearUploadSuccess()
+    setActivePage('post-video')
+  }
+
   // Appends the next feed page. It never touches feedStatus or the outage retry
   // timer: a failure only shows an inline message, and a click retries with the
   // same cursor. If the feed is reloaded meanwhile, the late page is dropped.
@@ -828,7 +835,7 @@ function App() {
           <button type="button" className={navButtonClass('search')} onClick={() => setActivePage('search')}>
             Search
           </button>
-          <button type="button" className={navButtonClass('post-video')} onClick={() => setActivePage('post-video')}>
+          <button type="button" className={navButtonClass('post-video')} onClick={openPostVideo}>
             Post Video
           </button>
           {isAdmin ? (
@@ -859,7 +866,7 @@ function App() {
             posts={posts}
             feedStatus={feedStatus}
             onRetry={() => loadFeed()}
-            onGoToPostVideo={() => setActivePage('post-video')}
+            onGoToPostVideo={openPostVideo}
             renderPost={renderPost}
             hasMore={Boolean(feedNextCursor)}
             loadingMore={feedLoadingMore}

@@ -44,6 +44,12 @@ export function useUploadForm({ authFetch, apiBase, identityPayload, userId, onU
     setUploadError(file && file.size > MAX_UPLOAD_BYTES ? oversizedFileMessage(file) : '')
   }
 
+  // App calls this when the page is opened, so the last upload's message is
+  // not shown on a fresh form. The draft and any upload error stay.
+  const clearUploadSuccess = () => {
+    setUploadSuccess('')
+  }
+
   const handleUploadSubmit = async (event) => {
     event.preventDefault()
     setUploadError('')
@@ -152,6 +158,7 @@ export function useUploadForm({ authFetch, apiBase, identityPayload, userId, onU
     addUploadTag,
     removeUploadTag,
     selectUploadFile,
+    clearUploadSuccess,
     handleUploadSubmit,
   }
 }
