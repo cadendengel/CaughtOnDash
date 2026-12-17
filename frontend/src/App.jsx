@@ -5,6 +5,7 @@ import { getDevAuthUserId, useAppUser } from './devAuth'
 import IncidentReport from './IncidentReport'
 import { FeedPage } from './feed/FeedPage'
 import { PostCard } from './feed/PostCard'
+import { SearchPage } from './search/SearchPage'
 import { VideoDetailPage } from './detail/VideoDetailPage'
 import { useAnalysisUpdates } from './useAnalysisUpdates'
 import PostVideoPage from './upload/PostVideoPage'
@@ -15,19 +16,7 @@ import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
 import { useComments } from './comments/useComments'
 import { canOpenIncident, canRequestAnalysis, canReview } from './permissions'
-import {
-  CARD,
-  CARD_COPY,
-  COMMENTS_EMPTY,
-  EYEBROW,
-  FORM_MESSAGE_ERROR,
-  GHOST_BTN,
-  PAGE_CONTENT,
-  PAGE_HEADING,
-  PRIMARY_BTN,
-  SCREEN,
-  SECONDARY_BTN,
-} from './ui'
+import { EYEBROW, SCREEN } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
 const FEED_PAGE_SIZE = 24
@@ -795,87 +784,6 @@ function App() {
         : 'border-ink/15 bg-white/65 text-ink',
     ].join(' ')
 
-  const handleSearchSubmit = async (event) => {
-    event.preventDefault()
-    await loadSearchResults(searchQuery)
-  }
-
-  const renderSearchPage = () => (
-    <section className={`${PAGE_CONTENT} gap-5`}>
-      <div className={PAGE_HEADING}>
-        <h2>Search</h2>
-        <p>Find clips by title, description, or tags.</p>
-      </div>
-
-      <form className="grid gap-4 rounded-card border border-ink/10 bg-white/85 p-5 shadow-card" onSubmit={handleSearchSubmit}>
-        <label className="grid gap-2 font-semibold text-ink [&>span]:text-[0.94rem]">
-          <span>Search videos</span>
-          <div className="flex flex-wrap gap-2">
-            <input
-              type="text"
-              className="min-w-0 flex-[1_1_280px] rounded-control border border-ink/15 bg-white/95 px-4 py-3 font-normal text-ink"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder="freeway merge, near miss, brake check..."
-            />
-            <button type="submit" className={`${PRIMARY_BTN} mt-0`} disabled={searchLoading}>
-              {searchLoading ? 'Searching...' : 'Search'}
-            </button>
-          </div>
-        </label>
-
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={`${SECONDARY_BTN} mt-0`} onClick={() => loadSearchResults(searchQuery)} disabled={searchLoading}>
-            Refresh results
-          </button>
-          <button
-            type="button"
-            className={GHOST_BTN}
-            onClick={() => {
-              setSearchQuery('')
-              setSearchResults([])
-              setSearchError('')
-              setSearchHasSearched(false)
-            }}
-          >
-            Clear
-          </button>
-        </div>
-      </form>
-
-      {searchError ? <p className={FORM_MESSAGE_ERROR}>{searchError}</p> : null}
-
-      {searchHasSearched && !searchLoading && !searchError ? (
-        <div className="flex flex-wrap items-center gap-2 text-[0.94rem] text-muted">
-          <span>{searchResults.length} result{searchResults.length === 1 ? '' : 's'}</span>
-          {searchQuery.trim() ? <span>for “{searchQuery.trim()}”</span> : null}
-        </div>
-      ) : null}
-
-      {!searchHasSearched && !searchLoading ? (
-        <div className={`${CARD} mt-0.5 p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>Start here</p>
-          <h3>Search the video catalog</h3>
-          <p>
-            Try a title, a common driving phrase, or a tag to find matching clips.
-          </p>
-        </div>
-      ) : null}
-
-      {searchLoading ? <p className={COMMENTS_EMPTY}>Searching…</p> : null}
-
-      {searchHasSearched && !searchLoading && searchResults.length === 0 && !searchError ? (
-        <div className={`${CARD} mt-0.5 p-6 ${CARD_COPY}`}>
-          <p className={EYEBROW}>No matches</p>
-          <h3>Nothing matched your search</h3>
-          <p>Try fewer words or search by a tag name instead.</p>
-        </div>
-      ) : null}
-
-      {searchResults.length > 0 ? <div className="grid gap-4">{searchResults.map(renderPost)}</div> : null}
-    </section>
-  )
-
   return (
     <main className={`${SCREEN} app-canvas items-start`}>
       <header className="mb-[18px] flex w-[min(1040px,100%)] items-center justify-between rounded-panel max-[860px]:grid max-[860px]:justify-items-start max-[860px]:gap-4 border border-ink/10 bg-white/70 px-5 py-3.5 backdrop-blur-md">
@@ -933,7 +841,24 @@ function App() {
           />
         )
         : activePage === 'search'
-          ? renderSearchPage()
+          ? (
+            <SearchPage
+              query={searchQuery}
+              results={searchResults}
+              loading={searchLoading}
+              error={searchError}
+              hasSearched={searchHasSearched}
+              onQueryChange={(value) => setSearchQuery(value)}
+              onSearch={() => loadSearchResults(searchQuery)}
+              onClear={() => {
+                setSearchQuery('')
+                setSearchResults([])
+                setSearchError('')
+                setSearchHasSearched(false)
+              }}
+              renderPost={renderPost}
+            />
+          )
         : activePage === 'post-video'
           ? <PostVideoPage form={uploadForm} onBack={() => setActivePage('feed')} />
           : activePage === 'admin'
