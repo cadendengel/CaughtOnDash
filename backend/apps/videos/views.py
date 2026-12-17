@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 def _auth_required() -> JsonResponse:
     return JsonResponse({'detail': 'Authentication required.'}, status=401)
 from apps.incidents.services import record_upload
-from apps.storage import upload_bytes_to_supabase
+from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_bytes_to_supabase, upload_private_bytes
 from apps.videos.cleanup import delete_video_storage
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
@@ -283,12 +283,25 @@ def upload_file_view(request):
     if upload_file.size > settings.MAX_UPLOAD_BYTES:
         return _upload_too_large_response()
 
-    object_path = f"{video.id}/{upload_file.name}"
     content_type = upload_file.content_type if hasattr(upload_file, 'content_type') else None
+
+    # Private and unlisted videos go to the private bucket: only the object
+    # paths are stored and links are signed each time the video is sent out
+    # (apps.videos.media). A public bucket URL would be one guess away.
+    private_media = video.visibility in ('private', 'unlisted')
+    if private_media:
+        video_object_path = f"videos/{video.id}/{upload_file.name}"
+    else:
+        video_object_path = f"{video.id}/{upload_file.name}"
 
     data = upload_file.read()
     try:
-        public_url = upload_bytes_to_supabase(object_path, data, content_type)
+        if private_media:
+            upload_private_bytes(
+                video_object_path, data, content_type, bucket=SUPABASE_PRIVATE_VIDEO_BUCKET)
+            public_url = ''
+        else:
+            public_url = upload_bytes_to_supabase(video_object_path, data, content_type)
     except Exception:
         # Not a 'ready' video: it already has a file, and re-sending one can be
         # refused by storage. Filtered in the UPDATE, so a parallel upload that
@@ -312,16 +325,24 @@ def upload_file_view(request):
     # approve what you cannot see. Failing to store it must not fail the
     # upload -- the video is the point, the thumbnail is a convenience.
     thumbnail_url = ''
+    poster_object_path = ''
     thumbnail = request.FILES.get('thumbnail')
     if thumbnail is not None:
+        poster_content_type = thumbnail.content_type or 'image/jpeg'
         try:
-            thumbnail_url = upload_bytes_to_supabase(
-                f"{video.id}/poster.jpg",
-                thumbnail.read(),
-                thumbnail.content_type or 'image/jpeg',
-            )
+            if private_media:
+                upload_private_bytes(
+                    f"videos/{video.id}/poster.jpg", thumbnail.read(), poster_content_type,
+                    bucket=SUPABASE_PRIVATE_VIDEO_BUCKET)
+                poster_object_path = f"videos/{video.id}/poster.jpg"
+            else:
+                thumbnail_url = upload_bytes_to_supabase(
+                    f"{video.id}/poster.jpg", thumbnail.read(), poster_content_type)
+                if thumbnail_url:
+                    poster_object_path = f"{video.id}/poster.jpg"
         except Exception as exc:
             thumbnail_url = ''
+            poster_object_path = ''
             print(f'Thumbnail upload failed for {video.id}: {exc}')
 
     # Mark ready and leave it waiting to be started. It is not queued for
@@ -329,6 +350,9 @@ def upload_file_view(request):
     # capacity is spent deliberately rather than on everything uploaded.
     video.thumbnail_url = thumbnail_url
     video.playback_url = public_url
+    video.media_bucket = 'private' if private_media else 'public'
+    video.video_object_path = video_object_path
+    video.poster_object_path = poster_object_path
     video.status = 'ready'
     video.approval_status = 'pending_review'
     # Not 'cancelled': there was no run to cancel. Saying otherwise made every
@@ -337,8 +361,9 @@ def upload_file_view(request):
     video.analysis_stage = 'queued'
     video.analysis_requested_at = timezone.now()
     video.save(update_fields=[
-        'playback_url', 'thumbnail_url', 'status', 'approval_status',
-        'analysis_status', 'analysis_stage', 'analysis_requested_at', 'updated_at',
+        'playback_url', 'thumbnail_url', 'media_bucket', 'video_object_path', 'poster_object_path',
+        'status', 'approval_status', 'analysis_status', 'analysis_stage', 'analysis_requested_at',
+        'updated_at',
     ])
     open_analysis_run(video, video.owner_clerk_user_id)
 
