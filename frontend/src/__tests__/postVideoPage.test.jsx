@@ -1,16 +1,12 @@
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 
-vi.mock('@clerk/react', () => ({
-  SignIn: () => null,
-  UserButton: () => <div data-testid="userbutton" />,
-  useUser: () => ({ isLoaded: true, isSignedIn: true, user: { id: 'test-user', firstName: 'Test' } }),
-  useAuth: () => ({ getToken: async () => 'test-session-token' }),
-}))
+vi.mock('@clerk/react', () => import('./helpers/clerkStub'))
 
 import App from '../App'
 import PostVideoPage from '../upload/PostVideoPage'
 import { useUploadForm } from '../upload/useUploadForm'
+import { installVideoStub, restoreVideoStub } from './helpers/videoStub'
 
 const API = 'http://api.test'
 
@@ -28,7 +24,6 @@ function Harness({ authFetch, onUploaded }) {
 const ok = (data) => Promise.resolve({ ok: true, json: async () => data })
 
 describe('PostVideoPage', () => {
-  let srcDescriptor
   let authFetch
   let onUploaded
 
@@ -38,20 +33,11 @@ describe('PostVideoPage', () => {
       return ok({})
     })
     onUploaded = vi.fn(async () => {})
-    // jsdom cannot read a video file. Report it unreadable at once, which the
-    // form treats as "no duration, no poster" and carries on.
-    srcDescriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
-    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
-      configurable: true,
-      set() { setTimeout(() => this.onerror && this.onerror()) },
-      get() { return '' },
-    })
-    URL.createObjectURL = vi.fn(() => 'blob:test')
-    URL.revokeObjectURL = vi.fn()
+    installVideoStub()
   })
 
   afterEach(() => {
-    if (srcDescriptor) Object.defineProperty(HTMLMediaElement.prototype, 'src', srcDescriptor)
+    restoreVideoStub()
     vi.restoreAllMocks()
   })
 
