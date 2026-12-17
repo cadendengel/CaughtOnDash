@@ -526,3 +526,45 @@ class UploadDurationTests(TestCase):
 
         self.assertEqual(response.status_code, 401)
         self.assertEqual(Video.objects.count(), 0)
+
+
+class VideoTextLengthTests(TestCase):
+    # SQLite does not enforce max_length (PostgreSQL does), so these check the
+    # saved value's length and not only the status.
+
+    def _upload_url(self, **fields):
+        response = self.client.post(
+            '/api/videos/upload-url/',
+            data=json.dumps(fields),
+            content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
+        )
+        self.assertEqual(response.status_code, 200)
+        return Video.objects.get(id=response.json()['video']['id'])
+
+    def test_upload_url_shortens_long_title_and_filename(self):
+        for key in ('original_filename', 'filename'):
+            video = self._upload_url(title='t' * 256, **{key: 'f' * 256})
+            self.assertEqual(video.title, 't' * 255)
+            self.assertEqual(video.original_filename, 'f' * 255)
+
+    def test_upload_url_keeps_a_255_character_title(self):
+        self.assertEqual(self._upload_url(title='t' * 255).title, 't' * 255)
+
+    def test_upload_url_with_no_title_and_a_long_filename(self):
+        video = self._upload_url(original_filename='f' * 300)
+        self.assertEqual(video.title, 'Untitled dashcam clip')
+        self.assertEqual(video.original_filename, 'f' * 255)
+
+    def test_edit_shortens_long_title(self):
+        video = self._upload_url(title='Before')
+        response = self.client.patch(
+            f'/api/videos/{video.id}/manage/',
+            data=json.dumps({'title': 't' * 256}),
+            content_type='application/json',
+            HTTP_X_CLERK_USER_ID='test-user',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['video']['title'], 't' * 255)
+        video.refresh_from_db()
+        self.assertEqual(video.title, 't' * 255)

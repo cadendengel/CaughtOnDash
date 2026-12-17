@@ -70,6 +70,11 @@ describe('PostVideoPage', () => {
     expect(authFetch).not.toHaveBeenCalled()
   })
 
+  it('limits the title to the 255 characters the server stores', () => {
+    renderPage()
+    expect(screen.getByLabelText('Title').maxLength).toBe(255)
+  })
+
   it('sends the same two requests and resets the form on success', async () => {
     renderPage()
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'T' } })
