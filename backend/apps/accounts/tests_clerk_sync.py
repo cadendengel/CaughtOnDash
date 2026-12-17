@@ -52,6 +52,16 @@ class ClerkProfileSyncCommandTests(TestCase):
         self.assertEqual(profile.display_name, 'Caden Dengel')
         self.assertEqual(profile.avatar_url, 'https://example.com/avatar.png')
 
+    def test_clerk_user_without_email_keeps_the_saved_email(self):
+        Profile.objects.create(clerk_user_id='user_a1', email='jane@x.com', username='jane', display_name='Jane')
+        self._sync_all({'user_a1': {'id': 'user_a1', 'email_addresses': []}})
+        self.assertEqual(Profile.objects.get(clerk_user_id='user_a1').email, 'jane@x.com')
+
+    def test_clerk_user_without_email_gets_a_placeholder_when_none_is_saved(self):
+        Profile.objects.create(clerk_user_id='user_b2', email='', username='bee', display_name='Bee')
+        self._sync_all({'user_b2': {'id': 'user_b2', 'email_addresses': []}})
+        self.assertEqual(Profile.objects.get(clerk_user_id='user_b2').email, 'user_b2@example.com')
+
     def test_sync_profiles_requires_argument(self):
         with self.assertRaises(Exception):
             call_command('sync_profiles_from_clerk')

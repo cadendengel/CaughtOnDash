@@ -114,7 +114,8 @@ class Command(BaseCommand):
         for profile in profiles:
             try:
                 clerk_user = fetch_clerk_user(profile.clerk_user_id, secret_key)
-                fallback_email = f'{profile.clerk_user_id}@example.com'
+                # Keep a saved email when Clerk has none; the placeholder is for rows with no email.
+                fallback_email = profile.email or f'{profile.clerk_user_id}@example.com'
                 email = _extract_email(clerk_user, fallback_email)
                 display_name = _extract_display_name(clerk_user, email)
                 username = _sync_username(profile, clerk_user, email)
