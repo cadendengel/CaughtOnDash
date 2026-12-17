@@ -114,10 +114,11 @@ describe('Upload failure cleanup', () => {
     responses.upload = () => ok({})
     submitUpload()
 
-    // Success moves to the feed; the message is on the form we return to.
+    // Success moves to the feed; opening Post Video again shows a clean form.
     await screen.findByRole('heading', { name: 'Feed' })
     fireEvent.click(screen.getAllByRole('button', { name: /post video/i })[0])
-    expect(screen.getByText('Video uploaded successfully.')).toBeTruthy()
+    expect(screen.getByLabelText('Title').value).toBe('')
+    expect(screen.queryByText('Video uploaded successfully.')).toBeNull()
     expect(deleteCalls()).toHaveLength(0)
   })
 
