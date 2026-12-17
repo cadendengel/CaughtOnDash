@@ -4,9 +4,7 @@ import { getDevAuthUserId, useAppAuth } from './devAuth'
 export const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000'
 
 // Every backend call goes through this so the Clerk session token is attached
-// consistently. The backend treats the token as the authoritative identity;
-// the X-Clerk-User-Id header some callers still send is ignored once
-// REQUIRE_CLERK_JWT is enabled server-side.
+// consistently. The token is the only identity a Clerk sign-in sends.
 //
 // onResponse (optional) runs after every response; App uses it to refresh its
 // clock so something the server has only just created never reads as being

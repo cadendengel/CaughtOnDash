@@ -23,7 +23,6 @@ vi.mock('@clerk/react', () => {
 
 const API = 'http://api.test'
 const identityPayload = {
-  clerk_user_id: 'user_1',
   email: 'me@example.com',
   username: 'me',
   display_name: 'Me',
@@ -35,7 +34,7 @@ const okJson = (body) => ({ ok: true, status: 200, json: async () => body })
 const setup = ({ isAdmin = false, authFetch = vi.fn(async () => okJson({ items: [] })) } = {}) => {
   const onChanged = vi.fn().mockResolvedValue()
   const hook = renderHook(() =>
-    useComments({ authFetch, apiBase: API, identityPayload, userId: 'user_1', isAdmin, onChanged }),
+    useComments({ authFetch, apiBase: API, identityPayload, isAdmin, onChanged }),
   )
   return { ...hook, authFetch, onChanged }
 }
@@ -121,13 +120,11 @@ describe('CommentNode', () => {
 })
 
 describe('useComments', () => {
-  it('loads a video’s comments with the user header', async () => {
+  it('loads a video’s comments with no identity header', async () => {
     const authFetch = vi.fn(async () => okJson({ items: [{ id: 'c1', text: 'Hi' }] }))
     const { result } = setup({ authFetch })
     await act(() => result.current.loadComments('v1'))
-    expect(authFetch).toHaveBeenCalledWith(`${API}/api/videos/v1/comments/`, {
-      headers: { 'X-Clerk-User-Id': 'user_1' },
-    })
+    expect(authFetch).toHaveBeenCalledWith(`${API}/api/videos/v1/comments/`)
     expect(result.current.commentsByPostId.v1).toEqual([{ id: 'c1', text: 'Hi' }])
     expect(result.current.loadingCommentsByPostId.v1).toBe(false)
   })
@@ -247,7 +244,7 @@ describe('useComments', () => {
       `GET ${API}/api/videos/v1/comments/`,
       'onChanged v1',
     ])
-    expect(authFetch.mock.calls[0][1].headers).toEqual({ 'X-Clerk-User-Id': 'user_1' })
+    expect(authFetch.mock.calls[0][1]).toEqual({ method: 'DELETE' })
   })
 
   it('drops a removed video’s comments', async () => {
