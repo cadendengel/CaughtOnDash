@@ -64,6 +64,39 @@ describe('FeedPage', () => {
     expect(screen.getByText('First clip')).toBeTruthy()
   })
 
+  describe('notice prop', () => {
+    const NOTICE = 'Video uploaded successfully.'
+    const states = [
+      ['loading', { feedStatus: 'loading' }, 'Loading the feed…'],
+      ['error', { feedStatus: 'error' }, 'Couldn’t load the feed'],
+      ['reconnecting', { feedStatus: 'unavailable' }, 'Service unavailable, retrying'],
+      ['empty', { feedStatus: 'loaded' }, 'Your feed is empty'],
+      ['list', { feedStatus: 'loaded', posts: twoPosts }, 'First clip'],
+    ]
+
+    it.each(states)('shows the notice in the %s state', (_name, props, stateText) => {
+      renderFeed({ ...props, notice: NOTICE })
+      expect(screen.getByText(stateText)).toBeTruthy()
+      const notice = screen.getByText(NOTICE)
+      expect(notice.getAttribute('role')).toBe('status')
+      expect(notice.className).toContain('text-good')
+    })
+
+    it.each(states)('shows no notice in the %s state without the prop', (_name, props) => {
+      renderFeed(props)
+      expect(screen.queryByText(NOTICE)).toBeNull()
+    })
+
+    it('places the notice between the heading and the feed content', () => {
+      renderFeed({ notice: NOTICE })
+      const heading = screen.getByRole('heading', { name: 'Feed' })
+      const notice = screen.getByText(NOTICE)
+      const content = screen.getByText('Your feed is empty')
+      expect(heading.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(notice.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+  })
+
   it('loads more when there is another page', () => {
     const { callbacks, unmount } = renderFeed({ posts: twoPosts, hasMore: true })
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
