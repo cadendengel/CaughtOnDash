@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from typing import Tuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 import requests
 
@@ -71,31 +71,43 @@ SUPABASE_EVIDENCE_BUCKET = os.getenv('SUPABASE_EVIDENCE_BUCKET', 'evidence')
 # copied out of the page stops working the same day.
 SIGNED_URL_SECONDS = 15 * 60
 
+# Private and unlisted videos live in a private bucket too. It defaults to the
+# evidence bucket so no new bucket is needed; video paths start with 'videos/'
+# and cannot collide with evidence paths, which start with a video UUID.
+SUPABASE_PRIVATE_VIDEO_BUCKET = os.getenv('SUPABASE_PRIVATE_VIDEO_BUCKET') or SUPABASE_EVIDENCE_BUCKET
 
-def upload_private_bytes(object_path: str, data: bytes, content_type: str | None = None) -> str:
-    """Upload to the private evidence bucket. Returns the object path, not a URL.
+# Longer than evidence links: a clip opened near expiry must still play and seek.
+VIDEO_SIGNED_URL_SECONDS = 60 * 60
+
+
+def upload_private_bytes(
+    object_path: str, data: bytes, content_type: str | None = None, *, bucket: str | None = None,
+) -> str:
+    """Upload to a private bucket (the evidence bucket by default). Returns the object path, not a URL.
 
     There is no lasting URL to return: callers store the path and sign it at
     read time.
     """
+    bucket = bucket or SUPABASE_EVIDENCE_BUCKET
     if SUPABASE_SERVICE_KEY is None:
         raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
 
     resp = requests.post(
-        _storage_upload_endpoint(SUPABASE_EVIDENCE_BUCKET, object_path),
+        _storage_upload_endpoint(bucket, object_path),
         headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
         files={'file': (object_path, data, content_type or 'application/octet-stream')},
     )
     if not resp.ok:
         raise RuntimeError(
-            f'Failed uploading to private bucket "{SUPABASE_EVIDENCE_BUCKET}": '
+            f'Failed uploading to private bucket "{bucket}": '
             f'{resp.status_code} {resp.text}'
         )
     return object_path
 
 
-def signed_object_url(object_path: str, expires_in: int = SIGNED_URL_SECONDS) -> str:
-    """A time-limited URL for one object in the private evidence bucket."""
+def signed_object_url(object_path: str, expires_in: int = SIGNED_URL_SECONDS, *, bucket: str | None = None) -> str:
+    """A time-limited URL for one object in a private bucket (the evidence bucket by default)."""
+    bucket = bucket or SUPABASE_EVIDENCE_BUCKET
     if not SUPABASE_URL:
         raise RuntimeError('SUPABASE_URL is not configured')
     if SUPABASE_SERVICE_KEY is None:
@@ -103,7 +115,7 @@ def signed_object_url(object_path: str, expires_in: int = SIGNED_URL_SECONDS) ->
 
     encoded_path = '/'.join(quote(part, safe='') for part in object_path.split('/'))
     resp = requests.post(
-        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/sign/{SUPABASE_EVIDENCE_BUCKET}/{encoded_path}",
+        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/sign/{bucket}/{encoded_path}",
         headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
         json={'expiresIn': expires_in},
     )
@@ -114,12 +126,13 @@ def signed_object_url(object_path: str, expires_in: int = SIGNED_URL_SECONDS) ->
     return f"{SUPABASE_URL.rstrip('/')}/storage/v1{resp.json()['signedURL']}"
 
 
-def delete_private_objects(object_paths: list[str]) -> None:
-    """Remove objects from the private evidence bucket. Raises on failure.
+def delete_private_objects(object_paths: list[str], *, bucket: str | None = None) -> None:
+    """Remove objects from a private bucket (the evidence bucket by default). Raises on failure.
 
     Supabase deletes by prefix list in one call; an object that is already
     gone is not an error.
     """
+    bucket = bucket or SUPABASE_EVIDENCE_BUCKET
     paths = [path for path in object_paths if path]
     if not paths:
         return
@@ -129,13 +142,86 @@ def delete_private_objects(object_paths: list[str]) -> None:
         raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
 
     resp = requests.delete(
-        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{SUPABASE_EVIDENCE_BUCKET}",
+        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/{bucket}",
         headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
         json={'prefixes': paths},
         timeout=60,
     )
     if not resp.ok:
         raise RuntimeError(f'Could not delete {len(paths)} object(s): {resp.status_code} {resp.text}')
+
+
+def signed_object_urls(object_paths: list[str], *, bucket: str, expires_in: int) -> dict[str, str]:
+    """Sign many objects of one bucket in a single request.
+
+    Returns {path: full signed URL} for each path Supabase signed; a path it
+    answered with an error for is left out. Blank paths are skipped, and no
+    paths means no request.
+    """
+    paths = [path for path in object_paths if path]
+    if not paths:
+        return {}
+    if not SUPABASE_URL:
+        raise RuntimeError('SUPABASE_URL is not configured')
+    if SUPABASE_SERVICE_KEY is None:
+        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+
+    base = SUPABASE_URL.rstrip('/')
+    resp = requests.post(
+        f"{base}/storage/v1/object/sign/{bucket}",
+        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        json={'expiresIn': expires_in, 'paths': paths},
+        timeout=30,
+    )
+    if not resp.ok:
+        raise RuntimeError(f'Could not sign {len(paths)} object(s): {resp.status_code} {resp.text}')
+
+    signed = {}
+    for entry in resp.json() or []:
+        if not isinstance(entry, dict):
+            continue
+        path, url = entry.get('path'), entry.get('signedURL')
+        if path and url and not entry.get('error'):
+            # Like the single sign, signedURL is relative to /storage/v1.
+            signed[path] = f"{base}/storage/v1{url}"
+    return signed
+
+
+def move_object(source_bucket: str, source_path: str, destination_bucket: str, destination_path: str) -> None:
+    """Move one object, possibly into another bucket. Raises on failure."""
+    if not SUPABASE_URL:
+        raise RuntimeError('SUPABASE_URL is not configured')
+    if SUPABASE_SERVICE_KEY is None:
+        raise RuntimeError('SUPABASE_SERVICE_KEY is not configured')
+
+    resp = requests.post(
+        f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/move",
+        headers={'Authorization': f'Bearer {SUPABASE_SERVICE_KEY}'},
+        json={
+            'bucketId': source_bucket,
+            'sourceKey': source_path,
+            'destinationBucket': destination_bucket,
+            'destinationKey': destination_path,
+        },
+        timeout=120,
+    )
+    if not resp.ok:
+        raise RuntimeError(
+            f'Could not move {source_bucket}/{source_path} to {destination_bucket}/{destination_path}: '
+            f'{resp.status_code} {resp.text}'
+        )
+
+
+def object_path_from_public_url(url: str, bucket: str) -> str:
+    """The URL-decoded object path of a public URL in `bucket`, or '' for any other URL."""
+    if not url or not bucket:
+        return ''
+    path = urlsplit(url).path
+    marker = f'/storage/v1/object/public/{bucket}/'
+    index = path.find(marker)
+    if index < 0:
+        return ''
+    return unquote(path[index + len(marker):])
 
 
 def delete_public_objects(object_paths: list[str]) -> None:
