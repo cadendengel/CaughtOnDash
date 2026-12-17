@@ -92,3 +92,122 @@ def media_urls(row) -> dict:
     if not is_private_media(row):
         return _public_urls(row)
     return media_urls_for_many([row])[str(_field(row, 'id'))]
+
+
+def _own_public_path(url: str) -> str:
+    """The object path of `url` if it is in this project's public bucket, else ''."""
+    base = (storage.SUPABASE_URL or '').rstrip('/')
+    if not url or not base:
+        return ''
+    # Read the bucket at call time: storage reads its settings once at import.
+    prefix = f'{base}/storage/v1/object/public/{storage.SUPABASE_BUCKET}/'
+    url = str(url)
+    if not url.startswith(prefix):
+        return ''
+    # storage.public_object_url writes the object path raw (not percent-encoded),
+    # so everything after the prefix is the object key as stored. Parsing it as a
+    # URL would cut a name at '?' or '#' and turn a literal '%20' into a space.
+    return url[len(prefix):]
+
+
+class MediaPathTooLong(ValueError):
+    """A moved video's new path or URL would not fit its column; nothing was moved."""
+
+
+def _check_fits(video, values: dict) -> None:
+    """Raise MediaPathTooLong if any value is longer than its field's max_length."""
+    for name, value in values.items():
+        limit = video._meta.get_field(name).max_length
+        if limit and len(value) > limit:
+            raise MediaPathTooLong(
+                f'Video {video.id}: the new {name} would be {len(value)} characters, '
+                f'over the column limit of {limit}; nothing was moved'
+            )
+
+
+_RELOCATED_FIELDS = [
+    'media_bucket', 'video_object_path', 'poster_object_path', 'playback_url', 'thumbnail_url', 'updated_at',
+]
+
+
+def relocate_media(video, to_private: bool) -> None:
+    """Move a video's file and poster to the private bucket or back, then save the row.
+
+    The video is moved first and the row saved only after that succeeded: if
+    the video move raises, the row is unchanged and the error propagates. A
+    failed poster move is logged and the row forgets the poster. A row with
+    no file yet only gets media_bucket set; a row whose playback_url is not
+    in this project's public bucket is logged and left as it is.
+    """
+    if is_private_media(video) == to_private:
+        return
+
+    if to_private:
+        src_bucket, dest_bucket = storage.SUPABASE_BUCKET, storage.SUPABASE_PRIVATE_VIDEO_BUCKET
+        if not (video.playback_url or video.video_object_path):
+            video.media_bucket = PRIVATE
+            video.save(update_fields=['media_bucket', 'updated_at'])
+            return
+        video_src = video.video_object_path or _own_public_path(video.playback_url)
+        if not video_src:
+            logger.warning(
+                'Video %s was not moved: its playback_url is not in this project\'s public bucket', video.id,
+            )
+            return
+        poster_src = video.poster_object_path or _own_public_path(video.thumbnail_url)
+
+        def destination(path):
+            return 'videos/' + path
+    else:
+        src_bucket, dest_bucket = storage.SUPABASE_PRIVATE_VIDEO_BUCKET, storage.SUPABASE_BUCKET
+        if not video.video_object_path:
+            video.media_bucket = 'public'
+            video.save(update_fields=['media_bucket', 'updated_at'])
+            return
+        video_src = video.video_object_path
+        poster_src = video.poster_object_path
+
+        def destination(path):
+            return path[len('videos/'):] if path.startswith('videos/') else path
+
+    video_dest = destination(video_src)
+    # Every value the save will write must fit its column before anything is
+    # moved: PostgreSQL rejects a too-long value (SQLite does not), and a save
+    # that fails after the move would leave the row pointing at files that are
+    # no longer there.
+    planned = {'video_object_path': video_dest}
+    if poster_src:
+        planned['poster_object_path'] = destination(poster_src)
+    if not to_private:
+        planned['playback_url'] = storage.public_object_url(dest_bucket, video_dest)
+        if poster_src:
+            planned['thumbnail_url'] = storage.public_object_url(dest_bucket, destination(poster_src))
+    _check_fits(video, planned)
+
+    storage.move_object(src_bucket, video_src, dest_bucket, video_dest)
+
+    poster_dest = ''
+    if poster_src:
+        try:
+            storage.move_object(src_bucket, poster_src, dest_bucket, destination(poster_src))
+            poster_dest = destination(poster_src)
+        except Exception:
+            logger.warning(
+                'Video %s: could not move poster %s/%s; the row forgets it', video.id, src_bucket, poster_src,
+                exc_info=True,
+            )
+
+    logger.info(
+        'Video %s moved from %s/%s to %s/%s; saving the row', video.id, src_bucket, video_src, dest_bucket, video_dest,
+    )
+    video.video_object_path = video_dest
+    video.poster_object_path = poster_dest
+    if to_private:
+        video.media_bucket = PRIVATE
+        video.playback_url = ''
+        video.thumbnail_url = ''
+    else:
+        video.media_bucket = 'public'
+        video.playback_url = storage.public_object_url(dest_bucket, video_dest)
+        video.thumbnail_url = storage.public_object_url(dest_bucket, poster_dest) if poster_dest else ''
+    video.save(update_fields=_RELOCATED_FIELDS)

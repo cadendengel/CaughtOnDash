@@ -1,5 +1,15 @@
 # Revision history
 
+## 2026-12-16 · FAC-172 · round 0
+**Found:** AC-2 and AC-3 broke for long file names: making a private video public moved its files to the public bucket, then the save failed on PostgreSQL and the row still pointed at the private bucket.
+**Root cause:** playback_url and thumbnail_url are 200-character URLFields; the new public URL passes 200 for file names over about 90 characters, PostgreSQL rejects it after the move, and SQLite tests never enforce the length.
+**Fix:** relocate_media checks every new path and URL against its column's max_length before moving anything and raises MediaPathTooLong (PATCH answers 502, nothing moved); tests cover a URL one character over and one exactly at the limit.
+
+## 2026-12-16 · FAC-172 · round 0
+**Found:** AC-1 and AC-6 failed for older rows whose file names contain #, ? or percent codes: relocate_media would move the wrong storage key.
+**Root cause:** _own_public_path read the path with storage.object_path_from_public_url, which parses and percent-decodes the URL, but public_object_url writes the object path raw.
+**Fix:** _own_public_path takes the raw text after {SUPABASE_URL}/storage/v1/object/public/{bucket}/ (as cleanup._public_path_from_url does), and a test covers such file names.
+
 ## 2026-12-16 · FAC-192 · round 1
 **Found:** AC-7 failed: the Admin page went blank when a moderation queue entry had a finished analysis attempt.
 **Root cause:** ModerationPanel rendered entry.last_result directly, but the API sends it as an object, and the test fixture used a string, which hid the crash.
