@@ -418,3 +418,49 @@ class SocketTests(TestCase):
 
         self.assertEqual(payload['thumbnail_url'], f'{PUBLIC_URL}/old.jpg')
         self.assertEqual(set(payload), self.KEYS)
+
+
+class DeleteRemovesPrivateMediaTests(TestCase):
+    """Deleting a private-media video removes its file and poster from the private bucket."""
+
+    def setUp(self):
+        AdminUser.objects.create(clerk_user_id=ADMIN)
+        patcher = mock.patch('apps.storage.delete_private_objects')
+        self.delete_private = patcher.start()
+        self.addCleanup(patcher.stop)
+        public_patcher = mock.patch('apps.storage.delete_public_objects')
+        self.delete_public = public_patcher.start()
+        self.addCleanup(public_patcher.stop)
+
+    def test_admin_delete_removes_the_private_video_and_poster(self):
+        video = _private_video()
+
+        response = self.client.delete(f'/api/videos/admin/videos/{video.id}/', HTTP_X_CLERK_USER_ID=ADMIN)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(Video.objects.filter(id=video.id).exists())
+        self.delete_private.assert_any_call(
+            [f'videos/{video.id}/dashcam.mp4', f'videos/{video.id}/poster.jpg'],
+            bucket=SUPABASE_PRIVATE_VIDEO_BUCKET)
+
+    def test_storage_refusing_keeps_the_row(self):
+        video = _private_video()
+
+        def refuse_private_media(paths, bucket=None):
+            if bucket == SUPABASE_PRIVATE_VIDEO_BUCKET and paths:
+                raise RuntimeError('refused')
+
+        self.delete_private.side_effect = refuse_private_media
+
+        response = self.client.delete(f'/api/videos/admin/videos/{video.id}/', HTTP_X_CLERK_USER_ID=ADMIN)
+
+        self.assertEqual(response.status_code, 502)
+        self.assertTrue(Video.objects.filter(id=video.id).exists())
+
+    def test_public_video_sends_no_private_media_paths(self):
+        video = _old_public_video()
+
+        self.client.delete(f'/api/videos/admin/videos/{video.id}/', HTTP_X_CLERK_USER_ID=ADMIN)
+
+        for call in self.delete_private.call_args_list:
+            self.assertEqual(call.args[0], [])
