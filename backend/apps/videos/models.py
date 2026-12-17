@@ -5,6 +5,7 @@ import uuid
 from django.db import models
 
 from apps.videos.classification import dashcam_classification
+from apps.videos.media import media_urls
 from apps.videos.tagging import normalize_video_tags, serialize_video_tags
 
 
@@ -43,6 +44,14 @@ class Video(models.Model):
         ("complete", "Complete"),
         ("failed", "Failed"),
         ("cancelled", "Cancelled"),
+    )
+    # Where the video and poster files live. 'private' means video_object_path
+    # and poster_object_path name objects in the private video bucket, signed
+    # at read time (apps.videos.media); 'public' means playback_url and
+    # thumbnail_url are lasting public links.
+    MEDIA_BUCKET_CHOICES = (
+        ("public", "Public"),
+        ("private", "Private"),
     )
     APPROVAL_STATUS_CHOICES = (
         ("pending_review", "Pending Review"),
@@ -98,6 +107,25 @@ class Video(models.Model):
         blank=True,
         default="",
         help_text="Thumbnail image URL",
+    )
+    media_bucket = models.CharField(
+        max_length=16,
+        choices=MEDIA_BUCKET_CHOICES,
+        default="public",
+        blank=True,
+        help_text="Bucket holding the video and poster files (public or private)",
+    )
+    video_object_path = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        help_text="Video object path in the private bucket; never sent to clients",
+    )
+    poster_object_path = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        help_text="Poster object path in the private bucket; never sent to clients",
     )
     duration_seconds = models.IntegerField(
         default=0,
@@ -314,6 +342,9 @@ class Video(models.Model):
 
     def to_dict(self):
         """Serialize to API response format."""
+        # Private media is signed here at read time; the object paths and
+        # media_bucket stay server-side and are not in the output.
+        urls = media_urls(self)
         return {
             "id": str(self.id),
             "owner_clerk_user_id": self.owner_clerk_user_id,
@@ -323,8 +354,8 @@ class Video(models.Model):
             "status": self.status,
             "original_filename": self.original_filename,
             "upload_url": self.upload_url,
-            "playback_url": self.playback_url,
-            "thumbnail_url": self.thumbnail_url,
+            "playback_url": urls["playback_url"],
+            "thumbnail_url": urls["thumbnail_url"],
             "duration_seconds": self.duration_seconds,
             "views": self.views,
             "tags": serialize_video_tags(self.tags),
