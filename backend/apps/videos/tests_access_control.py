@@ -118,13 +118,16 @@ class VideoOwnershipTests(TestCase):
             owner_clerk_user_id=OWNER, title='Original title', status='ready', visibility='public')
 
     def _patch_as(self, clerk_user_id, payload):
+        return self._patch_body_as(clerk_user_id, json.dumps(payload))
+
+    def _patch_body_as(self, clerk_user_id, body):
         from django.test import RequestFactory
 
         from apps.videos.views import video_update_delete_view
 
         request = RequestFactory().patch(
             f'/api/videos/{self.video.id}/manage/',
-            data=json.dumps(payload),
+            data=body,
             content_type='application/json',
             HTTP_X_CLERK_USER_ID=clerk_user_id,
         )
@@ -167,6 +170,26 @@ class VideoOwnershipTests(TestCase):
         # Admins act through the dedicated admin endpoints, not this one.
         AdminUser.objects.create(clerk_user_id=ADMIN)
         response = self._patch_as(ADMIN, {'title': 'Admin edit'})
+        self.assertEqual(response.status_code, 403)
+
+    def test_owner_patch_with_malformed_json_is_rejected(self):
+        for body in ('{bad', b'\xff'):
+            with self.subTest(body=body):
+                response = self._patch_body_as(OWNER, body)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    json.loads(response.content), {'detail': 'Request body is not valid JSON.'})
+                self.video.refresh_from_db()
+                self.assertEqual(self.video.title, 'Original title')
+
+    def test_owner_patch_with_an_empty_body_changes_nothing(self):
+        response = self._patch_body_as(OWNER, '')
+        self.assertEqual(response.status_code, 200)
+        self.video.refresh_from_db()
+        self.assertEqual(self.video.title, 'Original title')
+
+    def test_stranger_with_malformed_json_is_still_forbidden(self):
+        response = self._patch_body_as(STRANGER, '{bad')
         self.assertEqual(response.status_code, 403)
 
     def test_a_rejected_visibility_saves_nothing(self):
