@@ -44,6 +44,14 @@ class Video(models.Model):
         ("failed", "Failed"),
         ("cancelled", "Cancelled"),
     )
+    # Where the video and poster files live. 'private' means video_object_path
+    # and poster_object_path name objects in the private video bucket, signed
+    # at read time (apps.videos.media); 'public' means playback_url and
+    # thumbnail_url are lasting public links.
+    MEDIA_BUCKET_CHOICES = (
+        ("public", "Public"),
+        ("private", "Private"),
+    )
     APPROVAL_STATUS_CHOICES = (
         ("pending_review", "Pending Review"),
         ("approved", "Approved"),
@@ -98,6 +106,25 @@ class Video(models.Model):
         blank=True,
         default="",
         help_text="Thumbnail image URL",
+    )
+    media_bucket = models.CharField(
+        max_length=16,
+        choices=MEDIA_BUCKET_CHOICES,
+        default="public",
+        blank=True,
+        help_text="Bucket holding the video and poster files (public or private)",
+    )
+    video_object_path = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        help_text="Video object path in the private bucket; never sent to clients",
+    )
+    poster_object_path = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        help_text="Poster object path in the private bucket; never sent to clients",
     )
     duration_seconds = models.IntegerField(
         default=0,
