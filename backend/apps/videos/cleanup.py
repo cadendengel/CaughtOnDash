@@ -1,13 +1,14 @@
 """Find and remove a video's objects in Supabase Storage.
 
-Paths come only from the video's own rows (its playback/thumbnail URLs and its
-evidence artifacts), never from listing a bucket, so a delete cannot reach
+Paths come only from the video's own rows (its playback/thumbnail URLs, its
+private-bucket object paths and its evidence artifacts), never from listing a bucket, so a delete cannot reach
 another video's files. Kept out of views.py so a management command can use it.
 """
 from __future__ import annotations
 
 from apps import storage
 from apps.incidents.models import EvidenceArtifact
+from apps.videos.media import is_private_media
 
 
 def _public_path_from_url(url: str | None) -> str:
@@ -50,11 +51,22 @@ def storage_paths_for_video(video) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(public_paths)), list(dict.fromkeys(private_paths))
 
 
+def private_media_paths(video) -> list[str]:
+    """The video file and poster in the private video bucket, for a private-media video."""
+    if not is_private_media(video):
+        return []
+    paths = (getattr(video, 'video_object_path', None), getattr(video, 'poster_object_path', None))
+    return list(dict.fromkeys(path for path in paths if path))
+
+
 def delete_video_storage(video) -> None:
-    """Delete the video's objects from both buckets. Raises RuntimeError on failure.
+    """Delete the video's objects from every bucket. Raises RuntimeError on failure.
 
     No request is made for a bucket with nothing to delete.
     """
     public_paths, private_paths = storage_paths_for_video(video)
     storage.delete_public_objects(public_paths)
     storage.delete_private_objects(private_paths)
+    # Read the bucket at call time: storage reads its settings once at import.
+    storage.delete_private_objects(
+        private_media_paths(video), bucket=storage.SUPABASE_PRIVATE_VIDEO_BUCKET)

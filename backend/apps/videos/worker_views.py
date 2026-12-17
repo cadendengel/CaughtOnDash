@@ -6,6 +6,7 @@ from django.views.decorators.http import require_http_methods
 
 from apps.accounts.auth import admin_required
 from apps.incidents.services import photos_for_worker
+from apps.videos.media import media_urls_for_many
 from apps.videos.models import AnalysisRun, Video
 from apps.videos.worker_auth import worker_required
 from apps.videos.worker_serializers import (
@@ -118,21 +119,33 @@ def get_next_job(request):
 ALL_VIDEOS_LIMIT = 2000
 
 
-def _queue_payload(queryset, limit=200):
-    """Serialize a queue, pulling each video's run history in one extra query."""
-    videos = list(queryset[:limit])
+def _queue_payloads(groups: dict, limit=200) -> dict:
+    """Serialize several queues, {name: queryset} -> {name: rows}.
+
+    Each video's run history comes in one extra query, and every private
+    video's links across all the groups are signed in one storage request
+    rather than one per row: the all-videos table can hold 2,000 rows.
+    """
+    loaded = {name: list(queryset[:limit]) for name, queryset in groups.items()}
+    videos = [video for group in loaded.values() for video in group]
+
     runs_by_video = {}
     if videos:
         for run in AnalysisRun.objects.filter(
-            video_id__in=[video.id for video in videos]
+            video_id__in={video.id for video in videos}
         ).order_by('-attempt_number'):
             runs_by_video.setdefault(run.video_id, []).append(run)
+
+    # A video listed in two groups is signed once.
+    unique_videos = list({video.id: video for video in videos}.values())
+    urls = media_urls_for_many(unique_videos)
 
     for video in videos:
         # Newest attempt first, which is what the serializer's helpers expect.
         video.prefetched_runs = runs_by_video.get(video.id, [])
+        video.media_urls = urls[str(video.id)]
 
-    return QueueEntrySerializer(videos, many=True).data
+    return {name: QueueEntrySerializer(group, many=True).data for name, group in loaded.items()}
 
 
 @require_http_methods(["GET"])
@@ -152,11 +165,15 @@ def queue_board(request):
         analysis_status='processing', deleted_at__isnull=True,
     ).order_by('created_at')
 
+    payload = _queue_payloads({
+        'running': running,
+        'queued': claimable_jobs(),
+        'review': review_queue(),
+        'failed': failed_analyses(),
+    })
+
     return JsonResponse({
-        'running': _queue_payload(running),
-        'queued': _queue_payload(claimable_jobs()),
-        'review': _queue_payload(review_queue()),
-        'failed': _queue_payload(failed_analyses()),
+        **payload,
         'stuck': [str(video_id) for video_id in stuck_analyses().values_list('id', flat=True)],
     })
 
@@ -177,11 +194,11 @@ def all_videos(request):
     """
     videos = Video.objects.filter(deleted_at__isnull=True)
 
-    # _queue_payload caps at 200, which would silently truncate a table whose
+    # _queue_payloads caps at 200, which would silently truncate a table whose
     # whole promise is "every video". Pass an explicit ceiling and tell the
     # caller when it was hit, so the UI can say so rather than quietly lie.
     total = videos.count()
-    entries = _queue_payload(videos, limit=ALL_VIDEOS_LIMIT)
+    entries = _queue_payloads({'items': videos}, limit=ALL_VIDEOS_LIMIT)['items']
 
     return JsonResponse({
         'count': len(entries),
@@ -215,7 +232,7 @@ def moderation_overview(request):
         'stuck': stuck_analyses(),
     }
 
-    payload = {name: _queue_payload(queryset) for name, queryset in groups.items()}
+    payload = _queue_payloads(groups)
     counts = {name: len(entries) for name, entries in payload.items()}
     counts['total'] = sum(counts.values())
 
