@@ -20,6 +20,8 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.layers import get_channel_layer
 
+from apps.videos.media import is_private_media
+
 # One group for everything. The feed shows every video, so per-video groups
 # would mean the client joining and leaving constantly as it scrolls, for no
 # saving at this scale.
@@ -192,7 +194,10 @@ def publish_analysis_state(video) -> None:
         'ai_tags': video.ai_tags,
         'tags': video.tags,
         'duration_seconds': video.duration_seconds,
-        'thumbnail_url': video.thumbnail_url,
+        # None, not a signed link, for a video whose files are in the private
+        # bucket: the socket is anonymous. None (not '') because the frontend
+        # keeps the URL it already has on null and would blank it on ''.
+        'thumbnail_url': None if is_private_media(video) else video.thumbnail_url,
     }
 
     try:
