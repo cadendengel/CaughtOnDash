@@ -1,5 +1,10 @@
 # Revision history
 
+## 2026-12-16 · FAC-163 · round 1
+**Found:** AC-2's grep still matched X-Clerk-User-Id in the dev-only sign-in stub (frontend/src/api.js:31, devAuth.js:5), yet QA passed the card.
+**Root cause:** the criterion was written against all of frontend/src while FACTORY.md sanctions the import.meta.env.DEV fallback; the stub was never in scope, and the production build never contained the header.
+**Fix:** no code change; the PM reworded AC-2 to exclude the dev stub and check the production build, and the reworded check passes at 262c5a8 (no source match, dist/assets clean).
+
 ## 2026-12-16 · FAC-178 · round 0
 **Found:** the frontend CI job was renamed to 'Frontend (lint, tests and build)', but main's branch protection requires the check 'Frontend (tests and build)', so merges to main would wait forever on a check that never reports.
 **Root cause:** GitHub matches required checks by job name; the plan asked for the rename without accounting for branch protection, and dev (the PR base) is unprotected, so CI on the PR could not show it.
