@@ -148,6 +148,13 @@ def _parse_duration_seconds(value) -> int | None:
     return max(0, int(seconds))
 
 
+def _fit_video_field(name: str, value: str) -> str:
+    # PostgreSQL refuses a value longer than its column (SQLite does not), so
+    # shorten rather than let the save answer 500. Not a 400: the web form
+    # sends the file name as the title when the title is left blank.
+    return value[:Video._meta.get_field(name).max_length].rstrip()
+
+
 @csrf_exempt
 def upload_url_view(request):
     # POST /api/videos/upload-url/ - create a presigned upload target for a new video.
@@ -193,11 +200,12 @@ def upload_url_view(request):
     # Create video record; storage upload will be handled by server-side upload endpoint
     video = Video.objects.create(
         owner_clerk_user_id=identity['clerk_user_id'],
-        title=str(payload.get('title') or 'Untitled dashcam clip').strip(),
+        title=_fit_video_field('title', str(payload.get('title') or 'Untitled dashcam clip').strip()),
         description=str(payload.get('description') or '').strip(),
         visibility=visibility,
         status='pending',
-        original_filename=str(payload.get('original_filename') or payload.get('filename') or ''),
+        original_filename=_fit_video_field(
+            'original_filename', str(payload.get('original_filename') or payload.get('filename') or '')),
         duration_seconds=duration_seconds,
         tags=_normalize_video_payload_tags(payload, default_source='user'),
     )
@@ -980,7 +988,8 @@ def video_update_delete_view(request, video_id):
             updated_fields.append('visibility')
         # A null title or description counts as not sent: str(None) would save 'None'.
         if payload.get('title') is not None:
-            video.title = str(payload['title']).strip() or video.title
+            title = str(payload['title']).strip()
+            video.title = _fit_video_field('title', title) or video.title
             updated_fields.append('title')
         if payload.get('description') is not None:
             video.description = str(payload['description']).strip()
