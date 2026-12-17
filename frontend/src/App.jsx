@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { SignIn, UserButton } from '@clerk/react'
 import { API_BASE, useAuthFetch } from './api'
 import { getDevAuthUserId, useAppUser } from './devAuth'
@@ -34,6 +34,7 @@ const FEED_PAGE_SIZE = 24
 
 function App() {
   const { isLoaded, isSignedIn, user } = useAppUser()
+  const userId = user?.id
   const [activePage, setActivePage] = useState('feed')
   const [isAdmin, setIsAdmin] = useState(false)
   const [posts, setPosts] = useState([])
@@ -341,7 +342,8 @@ function App() {
     setActivePage((current) => (current === 'admin' ? 'feed' : current))
   }
 
-  const loadCurrentUserSummary = async () => {
+  // isCancelled: true once the caller no longer wants the answer applied.
+  const loadCurrentUserSummary = async (isCancelled = () => false) => {
     if (!user?.id) {
       revokeAdmin()
       return
@@ -349,6 +351,7 @@ function App() {
 
     try {
       const res = await authFetch(`${API_BASE}/api/auth/me/`)
+      if (isCancelled()) return
 
       if (!res.ok) {
         revokeAdmin()
@@ -356,13 +359,14 @@ function App() {
       }
 
       const data = await res.json()
+      if (isCancelled()) return
       if (data.is_admin) {
         setIsAdmin(true)
       } else {
         revokeAdmin()
       }
     } catch {
-      revokeAdmin()
+      if (!isCancelled()) revokeAdmin()
     }
   }
 
@@ -377,7 +381,7 @@ function App() {
   }
 
   const loadVideoDetail = async (videoId, options = {}) => {
-    const { skipViewCount = false } = options
+    const { skipViewCount = false, isCancelled = () => false } = options
     if (!videoId) return
     if (!skipViewCount) {
       setDetailLoading(true)
@@ -386,8 +390,9 @@ function App() {
     try {
       const headers = skipViewCount ? { 'X-Skip-View-Count': '1' } : {}
       const res = await authFetch(`${API_BASE}/api/videos/${videoId}/`, { headers })
-      if (!res.ok) return
+      if (isCancelled() || !res.ok) return
       const data = await res.json()
+      if (isCancelled()) return
       // Response envelope: payload.video
       const video = (data.payload && data.payload.video) || data.video || null
       setCurrentVideo(video)
@@ -396,7 +401,7 @@ function App() {
     } catch {
       // ignore
     } finally {
-      if (!skipViewCount) {
+      if (!skipViewCount && !isCancelled()) {
         setDetailLoading(false)
       }
     }
@@ -416,7 +421,7 @@ function App() {
   }
 
   const openDetail = async (videoId, options = {}) => {
-    const { updateHistory = true } = options
+    const { updateHistory = true, isCancelled } = options
     const returnPage = activePage === 'detail' ? detailReturnPage : activePage
 
     setDetailReturnPage(returnPage || 'feed')
@@ -424,7 +429,7 @@ function App() {
     if (updateHistory && typeof window !== 'undefined') {
       window.history.pushState({}, '', getDetailUrl(videoId))
     }
-    await loadVideoDetail(videoId)
+    await loadVideoDetail(videoId, { isCancelled })
   }
 
   const closeDetail = () => {
@@ -711,27 +716,49 @@ function App() {
     }
   }
 
+  // The sign-in steps as effect events: the effect below reruns only when the
+  // signed-in user changes, not when the loaders or authFetch do.
+  const syncProfileStep = useEffectEvent(() => syncProfile())
+  const loadSummaryStep = useEffectEvent((isCancelled) => loadCurrentUserSummary(isCancelled))
+  const loadFeedStep = useEffectEvent(() => loadFeed())
+  const openDetailStep = useEffectEvent((videoId, options) => openDetail(videoId, options))
+
   useEffect(() => {
-    if (!isSignedIn || !user?.id) {
+    if (!isSignedIn || !userId) {
       return
     }
 
+    let cancelled = false
+    const isCancelled = () => cancelled
+
     const syncAndLoad = async () => {
-      await syncProfile()
-      await loadCurrentUserSummary()
-      await loadFeed()
+      await syncProfileStep()
+      if (cancelled) return
+      await loadSummaryStep(isCancelled)
+      if (cancelled) return
+      await loadFeedStep()
+      if (cancelled) return
 
       const videoIdFromUrl = typeof window === 'undefined'
         ? ''
         : new URL(window.location.href).searchParams.get('video') || ''
 
       if (videoIdFromUrl) {
-        await openDetail(videoIdFromUrl, { updateHistory: false })
+        await openDetailStep(videoIdFromUrl, { updateHistory: false, isCancelled })
       }
     }
 
     syncAndLoad()
-  }, [isSignedIn, user?.id])
+
+    // Runs on unmount, sign-out and a change of user.
+    return () => {
+      cancelled = true
+      // Supersede any feed request in flight and drop a pending outage retry.
+      feedRequestSeqRef.current += 1
+      window.clearTimeout(feedRetryTimerRef.current)
+      feedRetryTimerRef.current = null
+    }
+  }, [isSignedIn, userId])
 
   if (!isLoaded) {
     return (
