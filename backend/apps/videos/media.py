@@ -110,6 +110,21 @@ def _own_public_path(url: str) -> str:
     return url[len(prefix):]
 
 
+class MediaPathTooLong(ValueError):
+    """A moved video's new path or URL would not fit its column; nothing was moved."""
+
+
+def _check_fits(video, values: dict) -> None:
+    """Raise MediaPathTooLong if any value is longer than its field's max_length."""
+    for name, value in values.items():
+        limit = video._meta.get_field(name).max_length
+        if limit and len(value) > limit:
+            raise MediaPathTooLong(
+                f'Video {video.id}: the new {name} would be {len(value)} characters, '
+                f'over the column limit of {limit}; nothing was moved'
+            )
+
+
 _RELOCATED_FIELDS = [
     'media_bucket', 'video_object_path', 'poster_object_path', 'playback_url', 'thumbnail_url', 'updated_at',
 ]
@@ -156,6 +171,19 @@ def relocate_media(video, to_private: bool) -> None:
             return path[len('videos/'):] if path.startswith('videos/') else path
 
     video_dest = destination(video_src)
+    # Every value the save will write must fit its column before anything is
+    # moved: PostgreSQL rejects a too-long value (SQLite does not), and a save
+    # that fails after the move would leave the row pointing at files that are
+    # no longer there.
+    planned = {'video_object_path': video_dest}
+    if poster_src:
+        planned['poster_object_path'] = destination(poster_src)
+    if not to_private:
+        planned['playback_url'] = storage.public_object_url(dest_bucket, video_dest)
+        if poster_src:
+            planned['thumbnail_url'] = storage.public_object_url(dest_bucket, destination(poster_src))
+    _check_fits(video, planned)
+
     storage.move_object(src_bucket, video_src, dest_bucket, video_dest)
 
     poster_dest = ''

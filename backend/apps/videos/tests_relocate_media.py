@@ -161,6 +161,47 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
                 self.assertEqual(Video.objects.values().get(id=video.id), before)
                 self.move.side_effect = None
 
+    def test_a_public_url_longer_than_its_column_moves_nothing(self):
+        # A private upload stores no URL, so its file name can be long; once
+        # public, the URL must still fit playback_url / thumbnail_url, which
+        # PostgreSQL enforces and SQLite does not.
+        url_limit = Video._meta.get_field('playback_url').max_length
+        self.assertEqual(url_limit, Video._meta.get_field('thumbnail_url').max_length)
+        for which in ('video', 'poster'):
+            with self.subTest(long=which):
+                video = self.private_video()
+                prefix_len = len(storage.public_object_url('videos', f'{video.id}/'))
+                long_name = 'n' * (url_limit - prefix_len + 1 - len('.mp4')) + '.mp4'
+                self.assertEqual(len(storage.public_object_url('videos', f'{video.id}/{long_name}')),
+                                 url_limit + 1)
+                field = 'video_object_path' if which == 'video' else 'poster_object_path'
+                setattr(video, field, f'videos/{video.id}/{long_name}')
+                video.save(update_fields=[field])
+                before = Video.objects.values().get(id=video.id)
+                self.move.reset_mock()
+
+                response = self.patch(video, {'visibility': 'public'})
+
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(json.loads(response.content), {'detail': FAILED_DETAIL})
+                self.move.assert_not_called()
+                self.assertEqual(Video.objects.values().get(id=video.id), before)
+
+    def test_a_public_url_exactly_at_its_column_limit_moves(self):
+        url_limit = Video._meta.get_field('playback_url').max_length
+        video = self.private_video()
+        prefix_len = len(storage.public_object_url('videos', f'{video.id}/'))
+        name = 'n' * (url_limit - prefix_len - len('.mp4')) + '.mp4'
+        video.video_object_path = f'videos/{video.id}/{name}'
+        video.save(update_fields=['video_object_path'])
+
+        response = self.patch(video, {'visibility': 'public'})
+
+        self.assertEqual(response.status_code, 200)
+        video.refresh_from_db()
+        self.assertEqual(len(video.playback_url), url_limit)
+        self.assertEqual(video.media_bucket, 'public')
+
     def test_a_failed_poster_move_keeps_the_video_move(self):
         video = self.public_video()
         self.move.side_effect = [None, RuntimeError('poster gone')]
