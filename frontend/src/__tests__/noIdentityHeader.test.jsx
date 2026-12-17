@@ -4,14 +4,10 @@ import { render, screen, fireEvent, waitFor, within, cleanup } from '@testing-li
 // A Clerk sign-in identifies itself by the Bearer token alone: no request may
 // carry an X-Clerk-User-Id header or a clerk_user_id body field.
 
-vi.mock('@clerk/react', () => ({
-  SignIn: () => null,
-  UserButton: () => <div data-testid="userbutton" />,
-  useUser: () => ({ isLoaded: true, isSignedIn: true, user: { id: 'test-user', firstName: 'Test' } }),
-  useAuth: () => ({ getToken: async () => 'test-session-token' }),
-}))
+vi.mock('@clerk/react', () => import('./helpers/clerkStub'))
 
 import App from '../App'
+import { installVideoStub, restoreVideoStub } from './helpers/videoStub'
 
 const post = {
   id: 'v1',
@@ -44,8 +40,6 @@ const expectTokenOnly = () => {
 }
 
 describe('Signed-in requests', () => {
-  let srcDescriptor
-
   beforeEach(() => {
     vi.stubEnv('VITE_DEV_AUTH_USER_ID', '')
     window.history.replaceState({}, '', '/')
@@ -60,21 +54,12 @@ describe('Signed-in requests', () => {
       if (pathname === '/api/videos/upload-url/') data = { video: { id: 'v2' } }
       return Promise.resolve({ ok: true, json: async () => data })
     })
-    // jsdom cannot read a video file; report it unreadable at once so the
-    // upload carries on (as in uploadVisibility.test.jsx).
-    srcDescriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
-    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
-      configurable: true,
-      set() { setTimeout(() => this.onerror && this.onerror()) },
-      get() { return '' },
-    })
-    URL.createObjectURL = vi.fn(() => 'blob:test')
-    URL.revokeObjectURL = vi.fn()
+    installVideoStub()
   })
 
   afterEach(() => {
     cleanup()
-    Object.defineProperty(HTMLMediaElement.prototype, 'src', srcDescriptor)
+    restoreVideoStub()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
     window.history.replaceState({}, '', '/')

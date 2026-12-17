@@ -1,14 +1,10 @@
 import { expect, vi, describe, it, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 
-vi.mock('@clerk/react', () => ({
-  SignIn: () => null,
-  UserButton: () => <div data-testid="userbutton" />,
-  useUser: () => ({ isLoaded: true, isSignedIn: true, user: { id: 'test-user', firstName: 'Test' } }),
-  useAuth: () => ({ getToken: async () => 'test-session-token' }),
-}))
+vi.mock('@clerk/react', () => import('./helpers/clerkStub'))
 
 import App from '../App'
+import { installVideoStub, restoreVideoStub } from './helpers/videoStub'
 
 const LIMIT = 52428800
 const TOO_LARGE = 'This video is too large. The limit is 50 MB.'
@@ -26,7 +22,6 @@ const videoFile = (size) => {
 
 describe('Upload size limit', () => {
   let upload
-  let srcDescriptor
 
   beforeEach(() => {
     upload = () => ok({})
@@ -37,20 +32,11 @@ describe('Upload size limit', () => {
       if (path.includes('/api/feed/')) return ok({ items: [] })
       return ok({})
     })
-    // jsdom cannot read a video file. Report it unreadable at once, which the
-    // form treats as "no duration, no poster" and carries on.
-    srcDescriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
-    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
-      configurable: true,
-      set() { setTimeout(() => this.onerror && this.onerror()) },
-      get() { return '' },
-    })
-    URL.createObjectURL = vi.fn(() => 'blob:test')
-    URL.revokeObjectURL = vi.fn()
+    installVideoStub()
   })
 
   afterEach(() => {
-    if (srcDescriptor) Object.defineProperty(HTMLMediaElement.prototype, 'src', srcDescriptor)
+    restoreVideoStub()
     vi.restoreAllMocks()
   })
 
