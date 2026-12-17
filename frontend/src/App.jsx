@@ -21,7 +21,15 @@ import { EYEBROW, SCREEN } from './ui'
 // Videos per feed page; Load more fetches the next page of the same size.
 const FEED_PAGE_SIZE = 24
 
+// Keyed on the signed-in user id, so a change of account without a page reload
+// remounts the app and drops the previous account's feed, search results,
+// admin flag and other per-user state.
 function App() {
+  const { user } = useAppUser()
+  return <AppContent key={user?.id ?? 'signed-out'} />
+}
+
+function AppContent() {
   const { isLoaded, isSignedIn, user } = useAppUser()
   const userId = user?.id
   const [activePage, setActivePage] = useState('feed')
