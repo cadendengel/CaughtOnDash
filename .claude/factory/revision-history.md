@@ -1,5 +1,10 @@
 # Revision history
 
+## 2026-12-16 · FAC-172 · round 0
+**Found:** AC-1 and AC-6 failed for older rows whose file names contain #, ? or percent codes: relocate_media would move the wrong storage key.
+**Root cause:** _own_public_path read the path with storage.object_path_from_public_url, which parses and percent-decodes the URL, but public_object_url writes the object path raw.
+**Fix:** _own_public_path takes the raw text after {SUPABASE_URL}/storage/v1/object/public/{bucket}/ (as cleanup._public_path_from_url does), and a test covers such file names.
+
 ## 2026-12-16 · FAC-192 · round 1
 **Found:** AC-7 failed: the Admin page went blank when a moderation queue entry had a finished analysis attempt.
 **Root cause:** ModerationPanel rendered entry.last_result directly, but the API sends it as an object, and the test fixture used a string, which hid the crash.

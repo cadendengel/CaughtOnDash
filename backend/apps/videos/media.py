@@ -97,9 +97,17 @@ def media_urls(row) -> dict:
 def _own_public_path(url: str) -> str:
     """The object path of `url` if it is in this project's public bucket, else ''."""
     base = (storage.SUPABASE_URL or '').rstrip('/')
-    if not url or not base or not url.startswith(base + '/'):
+    if not url or not base:
         return ''
-    return storage.object_path_from_public_url(url, storage.SUPABASE_BUCKET)
+    # Read the bucket at call time: storage reads its settings once at import.
+    prefix = f'{base}/storage/v1/object/public/{storage.SUPABASE_BUCKET}/'
+    url = str(url)
+    if not url.startswith(prefix):
+        return ''
+    # storage.public_object_url writes the object path raw (not percent-encoded),
+    # so everything after the prefix is the object key as stored. Parsing it as a
+    # URL would cut a name at '?' or '#' and turn a literal '%20' into a space.
+    return url[len(prefix):]
 
 
 _RELOCATED_FIELDS = [

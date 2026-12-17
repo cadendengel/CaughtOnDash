@@ -107,6 +107,27 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
         video.refresh_from_db()
         self.assertEqual(video.video_object_path, f'videos/{video.id}/stored.mp4')
 
+    def test_paths_read_from_urls_keep_hash_question_mark_and_percent_codes(self):
+        # public_object_url writes the object path raw, so the URL text after the
+        # bucket marker is the stored key, not something to percent-decode.
+        for name in ('My clip #2.mp4', 'what?.mp4', 'a%20b.mp4', 'plain name.mp4'):
+            with self.subTest(name=name):
+                self.move.reset_mock()
+                video = self.public_video(playback_url='x')
+                video.playback_url = _public_url(f'{video.id}/{name}')
+                video.thumbnail_url = _public_url(f'{video.id}/{name}.jpg')
+                video.save(update_fields=['playback_url', 'thumbnail_url'])
+
+                self.assertEqual(self.patch(video, {'visibility': 'private'}).status_code, 200)
+                self.assertEqual(self.move.call_args_list, [
+                    mock.call('videos', f'{video.id}/{name}', PRIVATE_BUCKET, f'videos/{video.id}/{name}'),
+                    mock.call('videos', f'{video.id}/{name}.jpg', PRIVATE_BUCKET,
+                              f'videos/{video.id}/{name}.jpg'),
+                ])
+                video.refresh_from_db()
+                self.assertEqual(video.video_object_path, f'videos/{video.id}/{name}')
+                self.assertEqual(video.poster_object_path, f'videos/{video.id}/{name}.jpg')
+
     def test_making_a_private_video_public_moves_it_back(self):
         video = self.private_video()
         response = self.patch(video, {'visibility': 'public'})
