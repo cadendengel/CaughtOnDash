@@ -114,7 +114,7 @@ def _profile_summary_from_identity(identity: dict) -> dict:
     return {
         'clerk_user_id': identity['clerk_user_id'],
         'email': identity.get('email', ''),
-        'username': identity.get('username', ''),
+        'username': identity.get('username') or 'dashuser',
         'display_name': identity.get('display_name', ''),
         'avatar_url': identity.get('avatar_url', ''),
         'bio': '',
