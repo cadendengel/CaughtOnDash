@@ -553,6 +553,11 @@ def video_view_count_view(request, video_id):
     except Video.DoesNotExist:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
+    if video.visibility == 'private' and not _can_view_private(
+        resolve_current_clerk_user_id(request), video.owner_clerk_user_id
+    ):
+        return JsonResponse({'detail': 'Video not found.'}, status=404)
+
     # Increment view count.
     video.views += 1
     video.save(update_fields=['views', 'updated_at'])
@@ -585,6 +590,11 @@ def video_like_view(request, video_id):
     try:
         video = Video.objects.get(id=video_uuid, deleted_at__isnull=True)
     except Video.DoesNotExist:
+        return JsonResponse({'detail': 'Video not found.'}, status=404)
+
+    if video.visibility == 'private' and not _can_view_private(
+        resolve_current_clerk_user_id(request), video.owner_clerk_user_id
+    ):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     payload = parse_json_request(request)

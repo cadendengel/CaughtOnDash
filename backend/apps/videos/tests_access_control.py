@@ -7,10 +7,10 @@ unsupported method returning 500 instead of 405.
 
 import json
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from apps.accounts.models import AdminUser
-from apps.videos.models import Video, VideoComment
+from apps.videos.models import Video, VideoComment, VideoLike
 
 OWNER = 'user_owner'
 STRANGER = 'user_stranger'
@@ -66,6 +66,44 @@ class PrivateVideoVisibilityTests(TestCase):
         self.client.get(f'/api/videos/{self.private.id}/', HTTP_X_CLERK_USER_ID=STRANGER)
         self.private.refresh_from_db()
         self.assertEqual(self.private.views, 0)
+
+    def test_blocked_like_and_view_change_nothing(self):
+        for caller, headers in (('anonymous', {}), ('stranger', {'HTTP_X_CLERK_USER_ID': STRANGER})):
+            for action in ('like', 'view'):
+                with self.subTest(caller=caller, action=action):
+                    response = self.client.post(f'/api/videos/{self.private.id}/{action}/', **headers)
+                    self.assertEqual(response.status_code, 404)
+                    self.assertEqual(response.json(), {'detail': 'Video not found.'})
+                    self.assertFalse(VideoLike.objects.exists())
+                    self.private.refresh_from_db()
+                    self.assertEqual(self.private.views, 0)
+
+    @override_settings(REQUIRE_CLERK_JWT=True)
+    def test_anonymous_like_on_private_video_is_404_not_401_when_tokens_are_required(self):
+        response = self.client.post(f'/api/videos/{self.private.id}/like/')
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(VideoLike.objects.exists())
+
+    def test_owner_and_admin_can_like_and_view_private_video(self):
+        AdminUser.objects.create(clerk_user_id=ADMIN)
+        for views, caller in enumerate((OWNER, ADMIN), start=1):
+            with self.subTest(caller=caller):
+                like = self.client.post(f'/api/videos/{self.private.id}/like/', HTTP_X_CLERK_USER_ID=caller)
+                self.assertEqual(like.status_code, 200)
+                self.assertTrue(like.json()['video']['liked'])
+                view = self.client.post(f'/api/videos/{self.private.id}/view/', HTTP_X_CLERK_USER_ID=caller)
+                self.assertEqual(view.status_code, 200)
+                self.assertEqual(view.json()['video']['views'], views)
+
+    def test_public_and_unlisted_likes_and_views_are_unchanged(self):
+        for video in (self.public, self.unlisted):
+            with self.subTest(visibility=video.visibility):
+                self.assertEqual(self.client.post(f'/api/videos/{video.id}/view/').status_code, 200)
+                with override_settings(REQUIRE_CLERK_JWT=True):
+                    self.assertEqual(self.client.post(f'/api/videos/{video.id}/like/').status_code, 401)
+                like = self.client.post(f'/api/videos/{video.id}/like/', HTTP_X_CLERK_USER_ID=STRANGER)
+                self.assertEqual(like.status_code, 200)
+                self.assertTrue(like.json()['video']['liked'])
 
 
 class VideoOwnershipTests(TestCase):
