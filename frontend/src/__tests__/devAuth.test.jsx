@@ -69,11 +69,9 @@ describe('App sign-in', () => {
 
   afterEach(async () => {
     // A root left mounted keeps running into the next test and calls its fetch
-    // mock. Unmounting does not cancel App's sign-in requests, so the timeout
-    // lets them finish against this test's mock and env.
+    // mock. Unmounting cancels App's sign-in chain.
     await act(async () => {
       mainRoots.splice(0).forEach((mainRoot) => mainRoot.unmount())
-      await new Promise((resolve) => setTimeout(resolve, 0))
     })
     vi.doUnmock('react-dom/client')
     cleanup()
