@@ -67,6 +67,13 @@ describe('ModerationPanel', () => {
     expect(screen.getByText('Wedged upload')).toBeTruthy()
   })
 
+  it('lets a title that is one long file name wrap inside its row', () => {
+    const title = '20261216_142233_front_camera_export_final_version_highway_12.mp4'
+    renderModeration({ moderation: { counts: { total: 1 }, groups: { stuck: [{ ...STUCK_ENTRY, title }] } } })
+
+    expect(screen.getByText(title).parentElement.className.split(' ')).toContain('wrap-anywhere')
+  })
+
   it('renders a row whose last_result is the object the moderation API sends', () => {
     const failedEntry = {
       video_id: 'v-failed',

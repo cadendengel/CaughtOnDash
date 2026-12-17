@@ -1,5 +1,10 @@
 # Revision history
 
+## 2026-12-17 · FAC-303 · round 1
+**Found:** AC-6 failed at 390 px: the Admin page scrolled sideways, and with a file-name title the error message ran past its card and was cut off.
+**Root cause:** a CSS grid with no column template has an auto column that grows to its widest content, so the all-videos table and long unbroken titles widened the page and the card; jsdom tests do no layout and cannot show it.
+**Fix:** the Admin page section and the post card use grid-cols-1 (minmax(0, 1fr)), and titles on the card and in the Needs attention panel use wrap-anywhere.
+
 ## 2026-12-16 · FAC-172 · round 0
 **Found:** AC-2 and AC-3 broke for long file names: making a private video public moved its files to the public bucket, then the save failed on PostgreSQL and the row still pointed at the private bucket.
 **Root cause:** playback_url and thumbnail_url are 200-character URLFields; the new public URL passes 200 for file names over about 90 characters, PostgreSQL rejects it after the move, and SQLite tests never enforce the length.

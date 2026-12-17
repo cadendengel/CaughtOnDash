@@ -18,8 +18,25 @@ export function useAdminPosts({
   const [adminTagEditsByPostId, setAdminTagEditsByPostId] = useState({})
   const [adminTagDraftsByPostId, setAdminTagDraftsByPostId] = useState({})
   const [adminTagSavingByPostId, setAdminTagSavingByPostId] = useState({})
+  const [adminErrorByPostId, setAdminErrorByPostId] = useState({})
+
+  const setAdminError = (videoId, message) => {
+    setAdminErrorByPostId((current) => ({ ...current, [videoId]: message }))
+  }
+
+  const clearAdminError = (videoId) => {
+    setAdminErrorByPostId((current) => {
+      if (!(videoId in current)) {
+        return current
+      }
+      const rest = { ...current }
+      delete rest[videoId]
+      return rest
+    })
+  }
 
   const loadAdminOverview = async () => {
+    setAdminErrorByPostId({})
     const items = await loadFeed()
     setAdminTagEditsByPostId(
       items.reduce((accumulator, post) => {
@@ -73,6 +90,7 @@ export function useAdminPosts({
 
     const tags = normalizeTagObjects(adminTagEditsByPostId[videoId] || [])
     setAdminTagSavingByPostId((current) => ({ ...current, [videoId]: true }))
+    clearAdminError(videoId)
 
     try {
       const response = await authFetch(`${apiBase}/api/videos/admin/videos/${videoId}/tags/`, {
@@ -101,7 +119,7 @@ export function useAdminPosts({
         [videoId]: normalizeTagObjects(updatedVideo.tags || tags),
       }))
     } catch {
-      // ignore for now
+      setAdminError(videoId, 'Could not save tags. Please try again.')
     } finally {
       setAdminTagSavingByPostId((current) => ({ ...current, [videoId]: false }))
     }
@@ -111,6 +129,8 @@ export function useAdminPosts({
     if (!isAdmin || !videoId) {
       return
     }
+
+    clearAdminError(videoId)
 
     try {
       const response = await authFetch(`${apiBase}/api/videos/admin/videos/${videoId}/`, {
@@ -128,7 +148,7 @@ export function useAdminPosts({
       }
       await loadFeed()
     } catch {
-      // ignore for now
+      setAdminError(videoId, 'Could not delete this post. Please try again.')
     }
   }
 
@@ -136,6 +156,7 @@ export function useAdminPosts({
     adminTagEditsByPostId,
     adminTagDraftsByPostId,
     adminTagSavingByPostId,
+    adminErrorByPostId,
     loadAdminOverview,
     updateAdminTagDraft,
     addAdminTag,
