@@ -45,6 +45,7 @@ def _auth_required() -> JsonResponse:
 from apps.incidents.services import record_upload
 from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_bytes_to_supabase, upload_private_bytes
 from apps.videos.cleanup import delete_video_storage
+from apps.videos.media import relocate_media
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
 
@@ -964,6 +965,15 @@ def video_update_delete_view(request, video_id):
             visibility = str(payload['visibility']).strip()
             if visibility not in dict(Video.VISIBILITY_CHOICES):
                 return JsonResponse({'detail': 'visibility must be public, unlisted or private.'}, status=400)
+            # Crossing public versus private/unlisted moves the files first; a
+            # failed move answers 502 and saves nothing from the request.
+            if (video.visibility == 'public') != (visibility == 'public'):
+                try:
+                    relocate_media(video, to_private=visibility != 'public')
+                except Exception:
+                    logger.exception('Moving the files of video %s failed', video.id)
+                    return JsonResponse(
+                        {'detail': 'Could not move the video files; visibility was not changed.'}, status=502)
             video.visibility = visibility
             updated_fields.append('visibility')
         if 'title' in payload:
