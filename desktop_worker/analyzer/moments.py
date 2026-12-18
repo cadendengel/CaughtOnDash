@@ -252,30 +252,38 @@ def _strongest_near(events: list[dict], t: float, window: float = AGREE_SECONDS)
 
 def find_moments(audio: list[dict], jolt: list[dict], max_moments: int = MAX_MOMENTS,
                  min_score: float = MIN_SCORE, exclude: list[dict] = (), *,
-                 vision: list[dict] = ()) -> list[dict]:
+                 vision: list[dict] = (), near_miss: list[dict] = ()) -> list[dict]:
     """Fuse the signals into ranked, well-separated candidates.
 
     `exclude` holds moments already reported, so the weaker `possible` list
     does not repeat them. `vision` holds video-model risk peaks
     ({'t_seconds', 'risk_prob', 'strength'}); empty, the result is as with
-    sound and jolt alone.
+    sound and jolt alone. `near_miss` holds tracking.near_miss_events; when
+    given, each candidate carries 'near_miss' (the strongest within
+    AGREE_SECONDS, or None), and empty, the result is unchanged.
     """
     candidates = []
-    for event in [*audio, *jolt, *vision]:
+    for event in [*audio, *jolt, *vision, *near_miss]:
         a = _strongest_near(audio, event['t_seconds'])
         j = _strongest_near(jolt, event['t_seconds'])
         v = _strongest_near(vision, event['t_seconds'], VISION_AGREE_SECONDS)
+        n = _strongest_near(near_miss, event['t_seconds'])
         # Each capped below the bar: a moment needs two to agree.
         a_strength = min(a['strength'], SINGLE_SIGNAL_MAX) if a else 0.0
         j_strength = min(j['strength'], SINGLE_SIGNAL_MAX) if j else 0.0
         v_strength = min(v['strength'], SINGLE_SIGNAL_MAX) if v else 0.0
-        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength)
+        n_strength = min(n['strength'], SINGLE_SIGNAL_MAX) if n else 0.0
+        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength) * (1 - n_strength)
         if score < min_score:
             continue
         # The audio peak locates an impact more precisely than a 10 fps jolt,
-        # and the jolt more precisely than a model scoring 2 s windows.
-        t = a['t_seconds'] if a else j['t_seconds'] if j else v['t_seconds']
-        candidates.append({'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v})
+        # the jolt more precisely than 5 fps tracks, and the tracks more
+        # precisely than a model scoring 2 s windows.
+        t = a['t_seconds'] if a else j['t_seconds'] if j else n['t_seconds'] if n else v['t_seconds']
+        candidate = {'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v}
+        if near_miss:
+            candidate['near_miss'] = n
+        candidates.append(candidate)
 
     moments = []
     for candidate in sorted(candidates, key=lambda c: (-c['score'], c['t_seconds'])):
@@ -299,11 +307,16 @@ def describe(moment: dict) -> list[str]:
         j = moment['jolt']
         reasons.append(f"camera jolt at {j['t_seconds']:.1f}s: image shift changed by "
                        f"{j['jerk_px']} px, {j['z']}x the clip's usual variation")
+    if moment.get('near_miss'):
+        reasons.append(describe_near_miss(moment['near_miss']))
     if moment.get('vision'):
         v = moment['vision']
         reasons.append(f"video model risk {v['risk_prob']:.2f} at {v['t_seconds']:.1f}s")
-    if moment.get('audio') and moment.get('jolt'):
+    agreeing = sum(1 for key in ('audio', 'jolt', 'near_miss') if moment.get(key))
+    if agreeing == 2:
         reasons.append('both signals agree within a second')
+    elif agreeing == 3:
+        reasons.append('all three signals agree within a second')
     if moment.get('vision'):
         if moment.get('audio') and moment.get('jolt'):
             reasons.append('the video model agrees with the sound and camera jolt')
@@ -312,6 +325,19 @@ def describe(moment: dict) -> list[str]:
         elif moment.get('jolt'):
             reasons.append('the video model agrees with the camera jolt')
     return reasons
+
+
+def describe_near_miss(event: dict) -> str:
+    """One plain line for a tracking.near_miss_events event."""
+    label, t = event.get('label') or 'road user', event['t_seconds']
+    if event.get('kind') == 'closing':
+        ttc = event.get('ttc_seconds')
+        if ttc is None:
+            return f"{label} closing fast at {t:.1f}s"
+        return f"{label} closing fast at {t:.1f}s: time to collision about {ttc:.1f} s from how fast it grew"
+    if event.get('kind') == 'cut_in':
+        return f"{label} cut into the lane ahead at {t:.1f}s"
+    return f"{label} close ahead vanished abruptly at {t:.1f}s"
 
 
 # --- Measurement ------------------------------------------------------------
@@ -451,7 +477,7 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
 
 def rank_candidates(audio: list[dict], jolt: list[dict],
                     looks_like_dashcam: bool = True, *,
-                    vision: list[dict] = ()) -> tuple[list[dict], list[dict]]:
+                    vision: list[dict] = (), near_miss: list[dict] = ()) -> tuple[list[dict], list[dict]]:
     """Split the candidates into (moments, possible).
 
     On dashcam footage the strong ones are moments and the weaker ones, below
@@ -461,10 +487,11 @@ def rank_candidates(audio: list[dict], jolt: list[dict],
     sees the times without the images.
     """
     if not looks_like_dashcam:
-        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision)
-    moments = find_moments(audio, jolt, vision=vision)
+        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision,
+                                near_miss=near_miss)
+    moments = find_moments(audio, jolt, vision=vision, near_miss=near_miss)
     possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments,
-                                        vision=vision)
+                                        vision=vision, near_miss=near_miss)
                 if m['score'] < MIN_SCORE]
     return moments, possible
 
