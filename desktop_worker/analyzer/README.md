@@ -422,18 +422,39 @@ dashcam timestamps, which produce no detection.
 
 ### Speed
 
-Model inference only, roughly, for a five-minute clip at one frame per second:
+Measured end to end with `eval/speed.py`: `metadata.analysis_seconds`, the
+median of 3 runs of `analyze.py CLIP --out-dir TMP`, as the worker calls it.
+The clip is the script's synthetic one: 120 s, 1920x1080, 30 fps mp4v, a
+textured scene panning 3 px a frame, no audio. Build host: RTX 5070 Ti,
+torch 2.13.0+cu130, no Tesseract, no BADAS (so the risk score is skipped), on
+2026-12-18.
 
-| Host | Device | Time |
+| Analyzer | `cuda` | `cpu` (`CUDA_VISIBLE_DEVICES=-1`) |
 |---|---|---|
-| Desktop, RTX 3070 Ti | `cuda` | seconds |
-| Mac, Apple M3 | `mps` | 10-20s |
-| Laptop, Intel i7-10610U | `cpu` | 1-2 min |
+| detect-4.6 (main) | 16.5 s | 24.0 s |
+| detect-4.7, dev before one pass (4d2282e) | 29.4 s | 85.1 s |
+| detect-4.7, one decode pass (FAC-456) | 22.1 s | 83.2 s |
 
-The whole job takes longer. In the 2026-12-18 desktop-worker evaluation, a
-five-minute 1080p clip took about 1 minute end to end on a CUDA host (decode,
-egomotion, overlay reading, evidence and upload included). The `mps` and `cpu`
-hosts have not been measured end to end.
+detect-4.7 added tracking (FAC-437): the detector runs on every 5 fps frame,
+600 single-frame calls on this clip, which is most of the difference from
+detect-4.6 (on CUDA, about 9 s of the 22 s; detection's 120 batched samples
+take about 7 s and decoding about 2.5 s). Reading the video once took the
+rest of detect-4.7 from 29.4 s to 22.1 s on CUDA; on CPU, inference dominates
+and the pass saves little.
+
+To reproduce, from this folder, with a second checkout of the version to
+compare against:
+
+```bash
+python eval/speed.py --make-clip /tmp/speed.mp4
+python eval/speed.py /tmp/speed.mp4 --runs 3 --analyzer ../../../base/desktop_worker/analyzer
+python eval/speed.py /tmp/speed.mp4 --runs 3
+CUDA_VISIBLE_DEVICES=-1 python eval/speed.py /tmp/speed.mp4 --runs 3
+```
+
+Each prints one JSON line per video: analyzer_version, device, the median
+analysis_seconds, every run's seconds, tags and looks_like_dashcam. Each
+analyzer folder needs its own `detect-2.0.pt` (see "Model weights").
 
 All workable. Lower `--sample-fps` if the slowest host becomes a problem.
 
