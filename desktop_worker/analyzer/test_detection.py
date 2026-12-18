@@ -540,3 +540,294 @@ class LetterboxTests(unittest.TestCase):
 
         self.assertEqual(
             detection.orientation_of({'width': 576, 'height': 1024}, detected), 'portrait')
+
+
+# --- Batched detection through frames.scan (FAC-454) -------------------------
+#
+# A fake model stands in for YOLO, so none of this imports torch or ultralytics.
+
+import math
+import os
+import shutil
+import tempfile
+from collections import defaultdict
+from unittest import mock
+
+import cv2
+import numpy as np
+
+import frames
+from test_frames import _recording
+
+_BAR = 12   # black letterbox rows above and below the picture
+
+
+def _alternating_clip(path: str, seconds: int = 40, fps: float = 10.0, size=(160, 120)):
+    """A panning texture, letterboxed, bright on even seconds and dark on odd ones."""
+    width, height = size
+    rng = np.random.default_rng(7)
+    texture = cv2.GaussianBlur(rng.integers(0, 255, (height, width + 600), dtype=np.uint8), (0, 0), 1.5)
+    texture = cv2.normalize(texture, None, 0, 60, cv2.NORM_MINMAX).astype(np.uint8)
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), fps, size)
+    for index in range(int(seconds * fps)):
+        base = 170 if (index // int(fps)) % 2 == 0 else 30
+        x = index % 600
+        picture = texture[_BAR:height - _BAR, x:x + width] + np.uint8(base)
+        frame = np.zeros((height, width, 3), dtype=np.uint8)
+        frame[_BAR:height - _BAR] = picture[:, :, None]
+        writer.write(frame)
+    writer.release()
+
+
+class _Box:
+    def __init__(self, cls, conf):
+        self.cls, self.conf = cls, conf
+
+
+class _Prediction:
+    names = {0: 'car', 1: 'person', 2: 'bike'}   # 'bike' is aliased
+
+    def __init__(self, boxes):
+        self.boxes = boxes
+
+
+class _FrameModel:
+    """Sees a 'car' in a bright frame and a 'person' in a dark one, with a
+    confidence that depends on the frame; records every predict call."""
+
+    def __init__(self):
+        self.calls = []   # (number of frames, keyword arguments)
+
+    def predict(self, frames, **kwargs):
+        if isinstance(frames, np.ndarray):   # the old per-frame call
+            frames = [frames]
+        self.calls.append((len(frames), kwargs))
+        out = []
+        for frame in frames:
+            mean = float(frame.mean())
+            score = round(0.4 + (mean % 50) / 100, 4)
+            out.append(_Prediction([_Box(0 if mean > 128 else 1, score)]))
+        return out
+
+
+def _old_detect(video_path, metadata, model, device, *, confidence=detection.DEFAULT_CONFIDENCE,
+                sample_fps=detection.DEFAULT_SAMPLE_FPS, max_frames=detection.DEFAULT_MAX_FRAMES):
+    """The seek-per-sample, one-frame-per-predict loop of detection.detect before FAC-454."""
+    d = detection
+    indices = d.frame_indices(metadata.get('frame_count', 0), metadata.get('fps', 0.0), sample_fps, max_frames)
+    capture = cv2.VideoCapture(video_path)
+    content_area = d.content_box(capture, indices)
+    frames_with_class, best_confidence = defaultdict(int), defaultdict(float)
+    appearances, egomotion_pairs, appearances_seen = defaultdict(list), [], []
+    sampled = 0
+    try:
+        for index in indices:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = capture.read()
+            if not ok:
+                continue
+            ok_next, next_frame = capture.read()
+            frame = d.crop_to_content(frame, content_area)
+            appearances_seen.append(d.frame_appearance(frame))
+            if ok_next:
+                egomotion_pairs.append(d.frame_pair_radiality(frame, d.crop_to_content(next_frame, content_area)))
+            sampled += 1
+            seen_in_frame = set()
+            for prediction in model.predict(frame, conf=confidence, device=device, verbose=False):
+                for box in prediction.boxes:
+                    raw = prediction.names[int(box.cls)]
+                    label = d.CLASS_ALIASES.get(raw, raw)
+                    seen_in_frame.add(label)
+                    best_confidence[label] = max(best_confidence[label], float(box.conf))
+            for label in seen_in_frame:
+                frames_with_class[label] += 1
+                appearances[label].append(d._frame_seconds(index, metadata))
+    finally:
+        capture.release()
+    threshold = max(1, math.ceil(sampled * d.MIN_FRAME_SHARE))
+    kept = {label: count for label, count in frames_with_class.items() if count >= threshold}
+    tags = sorted(kept, key=lambda label: (-kept[label], label))
+    return {
+        'tags': tags,
+        'events': d.build_events(kept, appearances, best_confidence, tags),
+        'counts': {label: kept[label] for label in tags},
+        'confidence': {label: round(best_confidence[label], 3) for label in tags},
+        'discarded': sorted(set(frames_with_class) - set(kept)),
+        'egomotion': d.summarize_egomotion(egomotion_pairs),
+        'appearance': d.summarize_conditions(appearances_seen),
+        'content_box': content_area,
+        'frames_sampled': sampled,
+        'frames_requested': len(indices),
+        'partial': d.is_partial(sampled, len(indices)),
+        'model': os.path.basename(d.DEFAULT_MODEL),
+        'device': device,
+        'confidence_threshold': confidence,
+    }
+
+
+_RealCapture = cv2.VideoCapture
+
+
+class _UndecodableCapture:
+    """A capture that opens and grabs, but whose frames never decode."""
+
+    def __init__(self, *args):
+        self._capture = _RealCapture(*args)
+
+    def read(self, *args):
+        self._capture.read()
+        return False, None
+
+    def retrieve(self, *args):
+        return False, None
+
+    def __getattr__(self, name):
+        return getattr(self._capture, name)
+
+
+class BatchedDetectTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.mkdtemp()
+        cls.path = os.path.join(cls.directory, 'alternating.avi')
+        _alternating_clip(cls.path)
+        cls.metadata = {'fps': 10.0, 'frame_count': 400}
+        cls.short = os.path.join(cls.directory, 'short.avi')
+        _alternating_clip(cls.short, seconds=1, fps=8.0)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.directory, ignore_errors=True)
+
+    def _detect(self, model=None, device='cpu', path=None, metadata=None, **kwargs):
+        with mock.patch.object(detection, 'load_model', side_effect=AssertionError('load_model called')):
+            return detection.detect(
+                path or self.path, metadata or self.metadata,
+                model=model or _FrameModel(), device=device, **kwargs)
+
+    # AC-1
+    def test_forty_samples_are_predicted_in_batches_of_16_16_and_8(self):
+        model = _FrameModel()
+        result = self._detect(model)
+
+        self.assertEqual([size for size, _ in model.calls], [16, 16, 8])
+        self.assertEqual(detection.BATCH_SIZE, 16)
+        self.assertEqual(result['batch_size'], 16)
+        self.assertEqual(result['frames_sampled'], 40)
+        for _, kwargs in model.calls:
+            self.assertEqual(kwargs['conf'], detection.DEFAULT_CONFIDENCE)
+            self.assertEqual(kwargs['device'], 'cpu')
+            self.assertIs(kwargs['verbose'], False)
+
+    # AC-2
+    def test_half_precision_on_cuda_only(self):
+        for device, half in (('cuda', True), ('cpu', False), ('mps', False)):
+            with self.subTest(device=device):
+                model = _FrameModel()
+                result = self._detect(model, device=device)
+                self.assertIs(result['half'], half)
+                self.assertEqual(result['device'], device)
+                self.assertTrue(model.calls)
+                for _, kwargs in model.calls:
+                    self.assertIs(kwargs['half'], half)
+                    self.assertEqual(kwargs['device'], device)
+
+    # AC-3
+    def test_batching_does_not_change_the_result(self):
+        batched = self._detect()
+        with mock.patch.object(detection, 'BATCH_SIZE', 1):
+            model = _FrameModel()
+            single = self._detect(model)
+        self.assertEqual([size for size, _ in model.calls], [1] * 40)
+        self.assertEqual(single.pop('batch_size'), 1)
+        self.assertEqual(batched.pop('batch_size'), 16)
+        self.assertEqual(batched, single)
+
+    def test_batching_matches_the_seek_per_frame_loop_it_replaced(self):
+        new = self._detect()
+        old = _old_detect(self.path, self.metadata, _FrameModel(), 'cpu')
+        for key in ('batch_size', 'half'):
+            new.pop(key)
+        self.assertEqual(new, old)
+        # The clip is letterboxed and moving, so the crop and the pairs are real.
+        self.assertEqual(new['content_box']['y'], _BAR)
+        self.assertGreater(new['egomotion']['pairs_measured'], 0)
+
+    def test_each_label_lands_on_its_own_frames_and_times(self):
+        result = self._detect()
+        indices = detection.frame_indices(400, 10.0, 1.0, detection.DEFAULT_MAX_FRAMES)
+        bright = [round(i / 10.0, 2) for i in indices if (i // 10) % 2 == 0]
+        dark = [round(i / 10.0, 2) for i in indices if (i // 10) % 2 == 1]
+        self.assertEqual(result['counts'], {'car': len(bright), 'person': len(dark)})
+        events = {event['label']: event for event in result['events']}
+        self.assertEqual(events['car']['timestamp_seconds'], min(bright))
+        self.assertEqual(events['car']['last_seen_seconds'], max(bright))
+        self.assertEqual(events['person']['timestamp_seconds'], min(dark))
+        self.assertEqual(events['person']['last_seen_seconds'], max(dark))
+
+    def test_a_short_clip_with_adjacent_samples_matches_the_old_loop(self):
+        """On an 8-frame clip every frame is sampled, and each is also the last one's neighbour."""
+        metadata = {'fps': 8.0, 'frame_count': 8}
+        new = self._detect(path=self.short, metadata=metadata)
+        old = _old_detect(self.short, metadata, _FrameModel(), 'cpu')
+        for key in ('batch_size', 'half'):
+            new.pop(key)
+        self.assertEqual(new['frames_sampled'], 8)
+        self.assertEqual(new, old)
+
+    def test_a_model_returning_the_wrong_number_of_results_is_an_error(self):
+        class Short(_FrameModel):
+            def predict(self, frames, **kwargs):
+                return super().predict(frames, **kwargs)[:-1]
+
+        with self.assertRaises(RuntimeError):
+            self._detect(Short())
+
+    # AC-4
+    def test_only_the_content_box_seeks_and_a_given_model_is_not_reloaded(self):
+        with _recording() as made:
+            self._detect()
+        self.assertLessEqual(sum(capture.set_calls for capture in made), 5)
+        scanned = [capture for capture in made if capture.during_scan]
+        self.assertEqual(len(scanned), 1)
+        self.assertEqual(scanned[0].set_calls, 0)
+
+    def test_without_a_model_it_loads_one(self):
+        model = _FrameModel()
+        with mock.patch.object(detection, 'load_model', return_value=(model, 'cpu')) as load:
+            result = detection.detect(self.path, self.metadata, model_name='x/weights.pt')
+        load.assert_called_once_with('x/weights.pt')
+        self.assertEqual(result['model'], 'weights.pt')
+        self.assertEqual(result['device'], 'cpu')
+        self.assertEqual(len(model.calls), 3)
+
+    # AC-5
+    def test_an_overstated_frame_count_gives_a_partial_result(self):
+        progress = []
+        result = self._detect(metadata={'fps': 10.0, 'frame_count': 1600}, on_progress=progress.append)
+        self.assertIs(result['partial'], True)
+        self.assertGreater(result['frames_sampled'], 0)
+        self.assertEqual(progress[-1], 100)
+        self.assertEqual(progress, sorted(set(progress)))
+
+    def test_frames_that_cannot_be_decoded_raise(self):
+        with mock.patch('cv2.VideoCapture', _UndecodableCapture):
+            with self.assertRaisesRegex(
+                    RuntimeError, r'^Could not read any frames from the video for detection\.$'):
+                self._detect()
+
+    def test_no_frames_gives_the_empty_result(self):
+        model = _FrameModel()
+        result = self._detect(model, metadata={'fps': 10.0, 'frame_count': 0})
+        self.assertEqual(result, detection._empty_result(detection.DEFAULT_MODEL, 'cpu', detection.DEFAULT_CONFIDENCE, 0))
+        self.assertEqual(result['frames_requested'], 0)
+        self.assertEqual(model.calls, [])
+
+    # Requirement 5
+    def test_progress_rises_and_ends_at_100(self):
+        progress = []
+        self._detect(on_progress=progress.append)
+        self.assertTrue(progress)
+        self.assertEqual(progress, sorted(set(progress)))   # strictly increasing
+        self.assertEqual(progress[-1], 100)
+        self.assertLessEqual(max(progress[:-1]), 99)

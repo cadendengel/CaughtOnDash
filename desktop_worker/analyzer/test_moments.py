@@ -409,18 +409,24 @@ class _Prediction:
 
 class _FakeModel:
     """Stands in for YOLO: a truck that grows as the clip goes on, plus a
-    person bigger than anything, who must be ignored."""
+    person bigger than anything, who must be ignored. Takes a list of frames,
+    as closest_approach sends them, and records each call's size and options."""
 
     def __init__(self):
-        self.calls = 0
+        self.frames = 0
+        self.calls = []   # (number of frames, keyword arguments) per call
 
-    def predict(self, frame, **kwargs):
-        self.calls += 1
-        grow = min(self.calls, 15)
-        return [_Prediction([
-            _Box(1, 0.8, (10, 10, 10 + 4 * grow, 10 + 2 * grow)),
-            _Box(2, 0.9, (0, 0, frame.shape[1], frame.shape[0])),
-        ])]
+    def predict(self, frames, **kwargs):
+        self.calls.append((len(frames), kwargs))
+        predictions = []
+        for frame in frames:
+            self.frames += 1
+            grow = min(self.frames, 15)
+            predictions.append(_Prediction([
+                _Box(1, 0.8, (10, 10, 10 + 4 * grow, 10 + 2 * grow)),
+                _Box(2, 0.9, (0, 0, frame.shape[1], frame.shape[0])),
+            ]))
+        return predictions
 
 
 class ClosestApproachTests(unittest.TestCase):
@@ -490,6 +496,55 @@ class ClosestApproachTests(unittest.TestCase):
                 capture, Empty(), 'cpu', {'t_seconds': 3.0}, self.metadata, None))
         finally:
             capture.release()
+
+
+class ClosestApproachBatchTests(unittest.TestCase):
+    """closest_approach predicts its frames detection.BATCH_SIZE at a time (FAC-454)."""
+
+    setUp = ClosestApproachTests.setUp
+    tearDown = ClosestApproachTests.tearDown
+
+    def _approach(self, model, device='cpu'):
+        import cv2
+
+        capture = cv2.VideoCapture(self.path)
+        try:
+            return moments.closest_approach(
+                capture, model, device, {'t_seconds': 3.0}, self.metadata,
+                {'x': 20, 'y': 10, 'width': 140, 'height': 110})
+        finally:
+            capture.release()
+
+    def test_one_moment_is_predicted_as_16_and_5_frames(self):
+        model = _FakeModel()
+        result = self._approach(model)
+        self.assertEqual([size for size, _ in model.calls], [16, 5])   # 4 s at 5 fps, both ends
+        self.assertEqual(model.frames, 21)
+        for _, kwargs in model.calls:
+            self.assertIs(kwargs['half'], False)
+            self.assertEqual(kwargs['device'], 'cpu')
+            self.assertIs(kwargs['verbose'], False)
+        self.assertEqual(result['observation']['label'], 'truck')
+
+    def test_half_precision_on_cuda_only(self):
+        for device, half in (('cuda', True), ('cpu', False), ('mps', False)):
+            with self.subTest(device=device):
+                model = _FakeModel()
+                self._approach(model, device)
+                self.assertTrue(model.calls)
+                for _, kwargs in model.calls:
+                    self.assertIs(kwargs['half'], half)
+
+    def test_batching_does_not_change_the_observation(self):
+        import detection
+
+        batched = self._approach(_FakeModel())
+        with mock.patch.object(detection, 'BATCH_SIZE', 1):
+            model = _FakeModel()
+            single = self._approach(model)
+        self.assertEqual([size for size, _ in model.calls], [1] * 21)
+        self.assertEqual(batched['observation'], single['observation'])
+        self.assertTrue(np.array_equal(batched['crop'], single['crop']))
 
 
 class FindAudioSignalTests(unittest.TestCase):
