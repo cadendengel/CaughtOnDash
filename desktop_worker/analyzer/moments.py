@@ -49,6 +49,15 @@ standalone detector on this footage, and it fails differently from sound and
 jolt -- which is what makes its agreement worth something. Without it,
 results are exactly those of the two physical signals.
 
+A fourth can be passed in: near-misses read from the object tracks
+(`tracking.near_miss_events`) -- a road user ahead growing fast (a low time
+to collision), one cutting into the lane ahead, or a close one vanishing
+mid-frame. These catch what sound and jolt miss: a near-miss with no impact,
+or a muted clip. They join the same capped noisy-OR with a 1 s agreement
+window, so a near-miss with the sound or the jolt makes a moment, and alone it
+is only `possible`. Their thresholds are the usual ones for time to collision,
+not tuned on this footage. Without them, results are unchanged.
+
 When the detection model is available, the closest vehicle around each
 candidate is measured and cropped. That is reported as an observation and does
 not change the score -- it has not been validated against labelled footage.
@@ -252,30 +261,38 @@ def _strongest_near(events: list[dict], t: float, window: float = AGREE_SECONDS)
 
 def find_moments(audio: list[dict], jolt: list[dict], max_moments: int = MAX_MOMENTS,
                  min_score: float = MIN_SCORE, exclude: list[dict] = (), *,
-                 vision: list[dict] = ()) -> list[dict]:
+                 vision: list[dict] = (), near_miss: list[dict] = ()) -> list[dict]:
     """Fuse the signals into ranked, well-separated candidates.
 
     `exclude` holds moments already reported, so the weaker `possible` list
     does not repeat them. `vision` holds video-model risk peaks
     ({'t_seconds', 'risk_prob', 'strength'}); empty, the result is as with
-    sound and jolt alone.
+    sound and jolt alone. `near_miss` holds tracking.near_miss_events; when
+    given, each candidate carries 'near_miss' (the strongest within
+    AGREE_SECONDS, or None), and empty, the result is unchanged.
     """
     candidates = []
-    for event in [*audio, *jolt, *vision]:
+    for event in [*audio, *jolt, *vision, *near_miss]:
         a = _strongest_near(audio, event['t_seconds'])
         j = _strongest_near(jolt, event['t_seconds'])
         v = _strongest_near(vision, event['t_seconds'], VISION_AGREE_SECONDS)
+        n = _strongest_near(near_miss, event['t_seconds'])
         # Each capped below the bar: a moment needs two to agree.
         a_strength = min(a['strength'], SINGLE_SIGNAL_MAX) if a else 0.0
         j_strength = min(j['strength'], SINGLE_SIGNAL_MAX) if j else 0.0
         v_strength = min(v['strength'], SINGLE_SIGNAL_MAX) if v else 0.0
-        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength)
+        n_strength = min(n['strength'], SINGLE_SIGNAL_MAX) if n else 0.0
+        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength) * (1 - n_strength)
         if score < min_score:
             continue
         # The audio peak locates an impact more precisely than a 10 fps jolt,
-        # and the jolt more precisely than a model scoring 2 s windows.
-        t = a['t_seconds'] if a else j['t_seconds'] if j else v['t_seconds']
-        candidates.append({'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v})
+        # the jolt more precisely than 5 fps tracks, and the tracks more
+        # precisely than a model scoring 2 s windows.
+        t = a['t_seconds'] if a else j['t_seconds'] if j else n['t_seconds'] if n else v['t_seconds']
+        candidate = {'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v}
+        if near_miss:
+            candidate['near_miss'] = n
+        candidates.append(candidate)
 
     moments = []
     for candidate in sorted(candidates, key=lambda c: (-c['score'], c['t_seconds'])):
@@ -299,11 +316,16 @@ def describe(moment: dict) -> list[str]:
         j = moment['jolt']
         reasons.append(f"camera jolt at {j['t_seconds']:.1f}s: image shift changed by "
                        f"{j['jerk_px']} px, {j['z']}x the clip's usual variation")
+    if moment.get('near_miss'):
+        reasons.append(describe_near_miss(moment['near_miss']))
     if moment.get('vision'):
         v = moment['vision']
         reasons.append(f"video model risk {v['risk_prob']:.2f} at {v['t_seconds']:.1f}s")
-    if moment.get('audio') and moment.get('jolt'):
+    agreeing = sum(1 for key in ('audio', 'jolt', 'near_miss') if moment.get(key))
+    if agreeing == 2:
         reasons.append('both signals agree within a second')
+    elif agreeing == 3:
+        reasons.append('all three signals agree within a second')
     if moment.get('vision'):
         if moment.get('audio') and moment.get('jolt'):
             reasons.append('the video model agrees with the sound and camera jolt')
@@ -312,6 +334,19 @@ def describe(moment: dict) -> list[str]:
         elif moment.get('jolt'):
             reasons.append('the video model agrees with the camera jolt')
     return reasons
+
+
+def describe_near_miss(event: dict) -> str:
+    """One plain line for a tracking.near_miss_events event."""
+    label, t = event.get('label') or 'road user', event['t_seconds']
+    if event.get('kind') == 'closing':
+        ttc = event.get('ttc_seconds')
+        if ttc is None:
+            return f"{label} closing fast at {t:.1f}s"
+        return f"{label} closing fast at {t:.1f}s: time to collision about {ttc:.1f} s from how fast it grew"
+    if event.get('kind') == 'cut_in':
+        return f"{label} cut into the lane ahead at {t:.1f}s"
+    return f"{label} close ahead vanished abruptly at {t:.1f}s"
 
 
 # --- Measurement ------------------------------------------------------------
@@ -470,7 +505,7 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
 
 def rank_candidates(audio: list[dict], jolt: list[dict],
                     looks_like_dashcam: bool = True, *,
-                    vision: list[dict] = ()) -> tuple[list[dict], list[dict]]:
+                    vision: list[dict] = (), near_miss: list[dict] = ()) -> tuple[list[dict], list[dict]]:
     """Split the candidates into (moments, possible).
 
     On dashcam footage the strong ones are moments and the weaker ones, below
@@ -480,17 +515,19 @@ def rank_candidates(audio: list[dict], jolt: list[dict],
     sees the times without the images.
     """
     if not looks_like_dashcam:
-        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision)
-    moments = find_moments(audio, jolt, vision=vision)
+        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision,
+                                near_miss=near_miss)
+    moments = find_moments(audio, jolt, vision=vision, near_miss=near_miss)
     possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments,
-                                        vision=vision)
+                                        vision=vision, near_miss=near_miss)
                 if m['score'] < MIN_SCORE]
     return moments, possible
 
 
 def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str = 'cpu',
          log=lambda message: None, looks_like_dashcam: bool = True, *,
-         vision: list[dict] | None = None, vision_reason: str | None = None) -> tuple[dict, list[dict]]:
+         vision: list[dict] | None = None, vision_reason: str | None = None,
+         tracks_result: dict | None = None) -> tuple[dict, list[dict]]:
     """Measure, score, and write images for each candidate moment.
 
     Returns (summary, artifacts). The summary goes in `private`; it says which
@@ -501,6 +538,10 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     `vision` holds the video model's risk peaks: None when the model was not
     run (signals.vision 'unavailable', with `vision_reason` if given), a list
     -- possibly empty -- when it was ('measured').
+
+    `tracks_result` is tracking.track_clip's result, read for near-miss
+    events: signals.near_miss is 'measured' when tracking was available,
+    'skipped' when the clip was too long to track, else 'unavailable'.
     """
     import os
 
@@ -508,6 +549,7 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
 
     import detection
     import evidence
+    import tracking
     import frames as frame_reader   # 'frames' is the burst's tile list below
 
     audio_samples = read_audio(path)
@@ -533,8 +575,11 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
         audio = usable_events(audio, duration, cuts)
         jolt = usable_events(jolt_scores(shifts), duration, cuts)
         vision_events = usable_events(vision, duration, cuts) if vision is not None else []
-        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam, vision=vision_events)
-        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt, vision=vision_events))
+        near_miss = usable_events(tracking.near_miss_events(tracks_result), duration, cuts)
+        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam, vision=vision_events,
+                                            near_miss=near_miss)
+        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt, vision=vision_events,
+                                                                      near_miss=near_miss))
 
         for number, moment in enumerate(moments, start=1):
             t = moment['t_seconds']
@@ -593,6 +638,7 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
             # and a reader should know the moments were found around its cuts.
             'scene_cuts': len(cuts),
             'vision': 'measured' if vision is not None else 'unavailable',
+            'near_miss': _near_miss_signal(tracks_result),
         },
         'moments': moments,
         'possible': possible,
@@ -602,3 +648,11 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     if not looks_like_dashcam:
         summary['demoted'] = {'reason': 'not dashcam footage', 'count': demoted_count}
     return summary, artifacts
+
+
+def _near_miss_signal(tracks_result) -> str:
+    if not isinstance(tracks_result, dict):
+        return 'unavailable'
+    if tracks_result.get('available') is True:
+        return 'measured'
+    return 'skipped' if tracks_result.get('skipped') is True else 'unavailable'

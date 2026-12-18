@@ -244,6 +244,18 @@ reported and skipped.
   into the moments (`private.moments.signals.vision`). See
   [Video risk score (BADAS-Open)](#video-risk-score-badas-open).
 
+  Near-misses read from the object tracks join as another signal: a road
+  user ahead growing fast (time to collision 1.5 s or less on two
+  consecutive estimates, box height smoothed over 0.6 s), one cutting into
+  the middle third of the frame within a second, or a close one (10% of the
+  frame or more) vanishing mid-frame at least a second before the clip ends.
+  Each is capped like the other signals, so a near-miss alone is only
+  `possible`, and with a sound or jolt within a second it is a moment; the
+  candidate carries `near_miss` and a reason line. `signals.near_miss` is
+  `measured`, `skipped` (clip too long to track) or `unavailable`. The
+  thresholds are the common ones for time to collision, not tuned on this
+  footage.
+
   Calibrated on one labelled clip, the 2026-09-26 collision: it reports one
   moment at 26.1 s (score 1.0) -- the audio peak the manual investigation
   found, -12.7 dBFS over a -19.3 median -- and lists a close car-carrier pass
