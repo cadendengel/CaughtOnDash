@@ -256,6 +256,20 @@ def track_clip(path: str, metadata: dict, model, device: str, box: dict | None =
     """
     import frames
 
+    sampler = sampler_for(metadata, model, device, box, log=log)
+    if isinstance(sampler, dict):
+        return sampler
+    frames.scan(path, [sampler])
+    return finish(sampler, log=log)
+
+
+def sampler_for(metadata: dict, model, device: str, box: dict | None = None,
+                log=lambda message: None) -> TrackSampler | dict:
+    """The TrackSampler for this clip, or track_clip's skip dict when it is too long.
+
+    For callers that feed the sampler from their own pass (analyze.py); call
+    finish() on it afterwards.
+    """
     fps = float(metadata.get('fps') or 0.0) or 30.0
     duration = float(metadata.get('duration_seconds') or 0.0) or (metadata.get('frame_count') or 0) / fps
     rate = sample_rate(duration)
@@ -263,9 +277,11 @@ def track_clip(path: str, metadata: dict, model, device: str, box: dict | None =
         limit = TRACK_MAX_FRAMES / TRACK_MIN_FPS
         log(f'Tracking skipped: clip of {duration:.0f} s is longer than {limit:g} s')
         return {'available': False, 'skipped': True, 'reason': f'clip longer than {limit:g} s'}
+    return TrackSampler(fps, rate, model, device, box)
 
-    sampler = TrackSampler(fps, rate, model, device, box)
-    frames.scan(path, [sampler])
+
+def finish(sampler: TrackSampler, log=lambda message: None) -> dict:
+    """track_clip's result from a sampler that has been fed. Raises when it took no frame."""
     result = sampler.result()
     log(f'Tracked {sum(1 for track in result["tracks"] if track["confirmed"])} object(s) '
         f'over {result["frames"]} frames at {sampler.effective:g} fps, {result["cuts"]} scene cut(s)')

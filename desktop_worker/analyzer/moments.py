@@ -537,7 +537,8 @@ def rank_candidates(audio: list[dict], jolt: list[dict],
 def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str = 'cpu',
          log=lambda message: None, looks_like_dashcam: bool = True, *,
          vision: list[dict] | None = None, vision_reason: str | None = None,
-         tracks_result: dict | None = None) -> tuple[dict, list[dict]]:
+         tracks_result: dict | None = None, shifts: list | None = None, cuts: list[float] | None = None,
+         box: dict | None = None) -> tuple[dict, list[dict]]:
     """Measure, score, and write images for each candidate moment.
 
     Returns (summary, artifacts). The summary goes in `private`; it says which
@@ -552,6 +553,12 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     `tracks_result` is tracking.track_clip's result, read for near-miss
     events: signals.near_miss is 'measured' when tracking was available,
     'skipped' when the clip was too long to track, else 'unavailable'.
+
+    `shifts` and `cuts` are a ShiftMeter's result from the caller's own pass
+    (analyze.py), and `box` the content box that pass used; given shifts, find
+    neither computes a box nor runs its own pass. `box` and `cuts` are read
+    only with `shifts`. The capture is still opened for the bursts, key frames
+    and closest approach of each moment.
     """
     import os
 
@@ -576,12 +583,15 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     try:
         fps = metadata.get('fps') or 30.0
         frame_count = metadata.get('frame_count') or 0
-        box = detection.content_box(
-            capture, detection.frame_indices(frame_count, fps, 1.0, 60))
+        if shifts is None:
+            box = detection.content_box(
+                capture, detection.frame_indices(frame_count, fps, 1.0, 60))
+            meter = ShiftMeter(fps, box)
+            frame_reader.scan(path, [meter])
+            shifts, cuts = meter.result()
+        else:
+            cuts = list(cuts or [])
         duration = metadata.get('duration_seconds') or (frame_count / fps if fps else 0)
-        meter = ShiftMeter(fps, box)
-        frame_reader.scan(path, [meter])
-        shifts, cuts = meter.result()
         audio = usable_events(audio, duration, cuts)
         jolt = usable_events(jolt_scores(shifts), duration, cuts)
         vision_events = usable_events(vision, duration, cuts) if vision is not None else []

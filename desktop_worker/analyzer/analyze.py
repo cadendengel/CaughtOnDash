@@ -142,6 +142,68 @@ def describe(metadata: dict) -> str:
     return ', '.join(parts) + '. Object detection was not run.'
 
 
+class _Guarded:
+    """A frames.scan consumer wrapper that keeps one step's failure to itself.
+
+    The first exception from making the consumer, wants() or take() is kept in
+    `error`; after it the step wants nothing more, and the pass and the other
+    steps go on. The step then reports `error` as it would its own failure.
+    """
+
+    def __init__(self, consumer):
+        self.consumer = consumer
+        self.last_index = getattr(consumer, 'last_index', 0)
+        self.error: BaseException | None = None
+
+    @classmethod
+    def make(cls, factory) -> '_Guarded':
+        try:
+            return cls(factory())
+        except Exception as exc:
+            guard = cls(None)
+            guard.error = exc
+            return guard
+
+    def wants(self, index: int) -> bool:
+        if self.error is not None:
+            return False
+        try:
+            return self.consumer.wants(index)
+        except Exception as exc:
+            self.error = exc
+            return False
+
+    def take(self, index: int, frame) -> None:
+        if self.error is not None:
+            return
+        try:
+            self.consumer.take(index, frame)
+        except Exception as exc:
+            self.error = exc
+
+
+def _fail(guards, error: BaseException) -> None:
+    """Mark every step still running as failed with `error` (the pass itself failed)."""
+    for guard in guards:
+        if guard.error is None:
+            guard.error = error
+
+
+def _content_box(path: str, indices: list[int]) -> dict | None:
+    """detection.content_box on a capture of its own; None when it will not open."""
+    import cv2
+
+    import detection
+
+    capture = cv2.VideoCapture(path)
+    try:
+        if not capture.isOpened():
+            return None
+        return detection.content_box(capture, indices)
+    finally:
+        capture.release()
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description='Analyze a dashcam video.')
     # Prints the analyzer version and exits. The worker calls this to learn the
@@ -202,48 +264,30 @@ def main(argv: list[str]) -> int:
     tags: list[str] = []
     events: list[dict] = []
     summary = describe(metadata)
+    detecting = not args.no_detect
 
-    if not args.no_detect:
+    import detection
+    import evidence
+    import frames
+    import moments
+    import overlay
+    import tracking
+
+    sample_fps = args.sample_fps if args.sample_fps is not None else detection.DEFAULT_SAMPLE_FPS
+    max_frames = args.max_frames if args.max_frames is not None else detection.DEFAULT_MAX_FRAMES
+    confidence = args.confidence if args.confidence is not None else detection.DEFAULT_CONFIDENCE
+    fps = metadata['fps']
+    frame_count = metadata['frame_count']
+    duration = metadata['duration_seconds']
+
+    # One model, loaded once, for detection, tracking and each moment's
+    # closest vehicle. With --no-detect it is never loaded.
+    model, device = None, 'cpu'
+    if detecting:
         try:
-            import detection
-
-            options = {}
-            if args.sample_fps is not None:
-                options['sample_fps'] = args.sample_fps
-            if args.max_frames is not None:
-                options['max_frames'] = args.max_frames
-            if args.confidence is not None:
-                options['confidence'] = args.confidence
-
             log('Loading detection model...')
             progress('analyzing', 15)
-
-            # Detection dominates the runtime, so map it across most of the bar.
-            result = detection.detect(
-                args.video_path,
-                metadata,
-                on_progress=lambda pct: progress('detecting_events', 15 + int(pct * 0.7)),
-                **options,
-            )
-
-            tags = result['tags']
-            events = result.get('events') or []
-            summary = detection.summarize(metadata, result)
-            # tags and events are emitted as their own fields; copying them in
-            # here as well would store each one twice.
-            metadata['detection'] = {
-                key: value for key, value in result.items()
-                if key not in ('tags', 'events')
-            }
-            # Reported as a signal with its reasoning, not folded into the tags:
-            # it is a judgement about the footage, and a moderator should be able
-            # to see why before acting on it.
-            metadata['classification'] = detection.classify_footage(metadata, result)
-            log(f"Detected {len(tags)} tag(s) on {result['device']} "
-                f"from {result['frames_sampled']} frames")
-            if result.get('partial'):
-                log(f"Partial result: only {result['frames_sampled']} of "
-                    f"{result['frames_requested']} requested frames could be decoded.")
+            model, device = detection.load_model()
         except ImportError as exc:
             log(f'Missing Python dependency: {exc}. Install the analyzer requirements.')
             return 3
@@ -251,68 +295,145 @@ def main(argv: list[str]) -> int:
             log(f'Object detection failed: {exc}')
             return 5
 
-    # Tracks: the same object linked across frames, read in order at up to
-    # 5 fps. The model is loaded once here and reused by the moments step.
-    # Only counts are published; the tracks themselves stay in tracks_result.
-    # Never fails the job.
-    model, device = None, 'cpu'
+    # The content box, found once from detection's samples (a few seeks) and
+    # used by every step, so they all look at the image and not its padding.
+    indices = detection.frame_indices(frame_count, fps, sample_fps, max_frames)
+    try:
+        box = _content_box(args.video_path, indices)
+    except Exception as exc:
+        if detecting:
+            log(f'Object detection failed: {exc}')
+            return 5
+        log(f'Content box skipped: {exc}')
+        box = None
+
+    # One forward pass feeds every step. Detection is not guarded: its failure
+    # fails the job. Every other step is, so its failure costs only itself.
+    sampler = None
+    if detecting and indices:
+        sampler = detection.DetectionSampler(
+            indices, model, confidence=confidence, device=device, box=box, metadata=metadata)
     tracks_result = None
-    if not args.no_detect:
+    tracker = None
+    if detecting:
+        made = _Guarded.make(lambda: tracking.sampler_for(metadata, model, device, box, log=log))
+        if isinstance(made.consumer, dict):
+            tracks_result = made.consumer   # too long to track: the skip result
+        else:
+            tracker = made
+    sheet = None
+    if args.out_dir:
+        sheet_indices = evidence.contact_sheet_indices(frame_count, fps)
+        if sheet_indices:
+            sheet = _Guarded.make(lambda: evidence.SheetTiles(sheet_indices, box, metadata))
+    meter = _Guarded.make(lambda: moments.ShiftMeter(fps or 30.0, box))
+    reader = None
+    if duration > 0 and overlay.find_tesseract():
+        reader = _Guarded.make(lambda: overlay.OverlaySampler(overlay.sample_times(duration), metadata))
+    guards = [guard for guard in (tracker, sheet, meter, reader) if guard is not None]
+    consumers = ([sampler] if sampler is not None else []) + [guard for guard in guards if guard.error is None]
+
+    # Detection dominates the runtime, so map the pass across most of the bar.
+    # The last batch is predicted after it, so the pass reports at most 99.
+    stage = 'detecting_events' if detecting else 'analyzing'
+    try:
+        frames.scan(args.video_path, consumers,
+                    on_progress=lambda pct: progress(stage, 15 + int(min(pct, 99) * 0.7)))
+        if detecting:
+            if sampler is not None:
+                sampler.finish()
+            result = detection.result_from(sampler, indices, box, device=device, confidence=confidence)
+    except ImportError as exc:
+        if detecting:
+            log(f'Missing Python dependency: {exc}. Install the analyzer requirements.')
+            return 3
+        _fail(guards, exc)
+    except Exception as exc:
+        if detecting:
+            log(f'Object detection failed: {exc}')
+            return 5
+        # Only the video failing to open can stop an unguarded pass here.
+        _fail(guards, RuntimeError('video could not be reopened') if isinstance(exc, RuntimeError) else exc)
+    progress(stage, 85)
+
+    if detecting:
+        tags = result['tags']
+        events = result.get('events') or []
+        summary = detection.summarize(metadata, result)
+        # tags and events are emitted as their own fields; copying them in
+        # here as well would store each one twice.
+        metadata['detection'] = {
+            key: value for key, value in result.items()
+            if key not in ('tags', 'events')
+        }
+        # Reported as a signal with its reasoning, not folded into the tags:
+        # it is a judgement about the footage, and a moderator should be able
+        # to see why before acting on it.
+        metadata['classification'] = detection.classify_footage(metadata, result)
+        log(f"Detected {len(tags)} tag(s) on {result['device']} "
+            f"from {result['frames_sampled']} frames")
+        if result.get('partial'):
+            log(f"Partial result: only {result['frames_sampled']} of "
+                f"{result['frames_requested']} requested frames could be decoded.")
+
+    # Tracks: the same object linked across frames, sampled in the pass at up
+    # to 5 fps. Only counts are published; the tracks themselves stay in
+    # tracks_result for the moments step. Never fails the job.
+    if detecting:
         progress('analyzing', 86)
         try:
-            model, device = detection.load_model()
+            if tracker is not None:
+                if tracker.error is not None:
+                    raise tracker.error
+                tracks_result = tracking.finish(tracker.consumer, log=log)
+            if tracks_result.get('available'):
+                metadata['tracking'] = {
+                    'available': True,
+                    'fps': tracks_result['fps'],
+                    'frames': tracks_result['frames'],
+                    'tracks': sum(1 for track in tracks_result['tracks'] if track['confirmed']),
+                    'cuts': tracks_result['cuts'],
+                }
+            else:
+                metadata['tracking'] = {'available': False, 'reason': tracks_result.get('reason')}
         except Exception as exc:
-            log(f'Tracking and closest-vehicle measurement skipped: {exc}')
+            log(f'Tracking skipped: {exc}')
             metadata['tracking'] = {'available': False, 'reason': str(exc)}
-        if model is not None:
-            try:
-                import tracking
-
-                tracks_result = tracking.track_clip(
-                    args.video_path, metadata, model, device,
-                    box=(metadata.get('detection') or {}).get('content_box'), log=log)
-                if tracks_result.get('available'):
-                    metadata['tracking'] = {
-                        'available': True,
-                        'fps': tracks_result['fps'],
-                        'frames': tracks_result['frames'],
-                        'tracks': sum(1 for track in tracks_result['tracks'] if track['confirmed']),
-                        'cuts': tracks_result['cuts'],
-                    }
-                else:
-                    metadata['tracking'] = {'available': False, 'reason': tracks_result.get('reason')}
-            except Exception as exc:
-                log(f'Tracking skipped: {exc}')
-                metadata['tracking'] = {'available': False, 'reason': str(exc)}
+            tracks_result = None
 
     # Private evidence. Never fails the job: see evidence.py.
     try:
-        import evidence
-
         progress('analyzing', 88)
-        private, artifacts = evidence.collect(args.video_path, metadata, args.out_dir, log=log)
+        if sheet is not None and sheet.error is not None:
+            log(f'Contact sheet skipped: {sheet.error}')
+            private, artifacts = evidence.collect(args.video_path, metadata, None, log=log)
+        else:
+            private, artifacts = evidence.collect(
+                args.video_path, metadata, args.out_dir, log=log,
+                tiles=sheet.consumer.frames if sheet is not None else [])
     except ImportError as exc:
         log(f'Evidence skipped, missing dependency: {exc}')
         private, artifacts = {}, []
 
     # The video risk score (BADAS-Open), fused into the moments below. Private
     # like them. Never fails the job: see risk_stage.
-    if not args.no_detect:
+    if detecting:
         progress('analyzing', 88)
     vision, vision_reason, private['risk'], analyzer_version = risk_stage(
-        args.video_path, not args.no_detect, log=log)
+        args.video_path, detecting, log=log)
 
     # Candidate incident moments. Private too: "something happened at 0:26"
     # belongs with the evidence, not on the public video. Never fails the job.
     try:
-        import moments
-
         progress('analyzing', 89)
+        if meter.error is not None:
+            raise meter.error
+        shifts, cuts = meter.consumer.result()
         private['moments'], moment_artifacts = moments.find(
             args.video_path, metadata, args.out_dir, model=model, device=device, log=log,
             vision=vision, vision_reason=vision_reason,
             looks_like_dashcam=(metadata.get('classification') or {}).get('looks_like_dashcam', True) is not False,
-            tracks_result=tracks_result)
+            tracks_result=tracks_result, shifts=shifts, cuts=cuts, box=box)
         artifacts.extend(moment_artifacts)
         demoted = private['moments'].get('demoted')
         if demoted:
@@ -327,10 +448,11 @@ def main(argv: list[str]) -> int:
     # The dashcam's own overlay: clock, speed, position. The uploader's
     # location and speed, so private like the rest. Never fails the job.
     try:
-        import overlay
-
         progress('analyzing', 89)
-        private['overlay'] = overlay.read(args.video_path, metadata, log=log)
+        if reader is not None and reader.error is not None:
+            raise reader.error
+        private['overlay'] = overlay.read(args.video_path, metadata, log=log,
+                                          sampler=reader.consumer if reader is not None else None)
         # Put a time, speed and place on each candidate moment -- the
         # timeline row the manual investigation had to assemble by hand.
         for key in ('moments', 'possible'):
