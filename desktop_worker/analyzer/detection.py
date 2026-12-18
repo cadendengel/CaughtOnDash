@@ -618,6 +618,7 @@ def detect(
         'content_box': content_area,
         'frames_sampled': sampled,
         'frames_requested': len(indices),
+        'partial': is_partial(sampled, len(indices)),
         'model': os.path.basename(model_name),
         'device': device,
         'confidence_threshold': confidence,
@@ -635,10 +636,24 @@ def _empty_result(model_name: str, device: str, confidence: float, sampled: int)
         'appearance': summarize_conditions([]),
         'frames_sampled': sampled,
         'frames_requested': 0,
+        'partial': False,
         'model': os.path.basename(model_name),
         'device': device,
         'confidence_threshold': confidence,
     }
+
+
+def is_partial(frames_sampled, frames_requested) -> bool:
+    """True when fewer than half of the requested frames could be decoded.
+
+    A truncated or damaged file decodes only a few of the frames asked for, and
+    every share computed against the few that did decode is overstated. None or
+    a missing value counts as 0, so a result without frames_requested is never
+    partial.
+    """
+    sampled = frames_sampled or 0
+    requested = frames_requested or 0
+    return requested > 0 and sampled * 2 < requested
 
 
 def orientation_of(metadata: dict, detection: dict | None = None) -> str:
@@ -763,17 +778,32 @@ def summarize(metadata: dict, detection: dict) -> str:
     described = [LOW_CONTRAST_MEANING if c == 'low contrast' else c for c in conditions]
     shot_in = f' Shot in {" and ".join(described)}.' if conditions else ''
 
+    # Results from older code have no 'partial' key: work it out from the counts.
+    partial = detection.get('partial')
+    if partial is None:
+        partial = is_partial(detection.get('frames_sampled'),
+                             detection.get('frames_requested'))
+    partial_note = (
+        f" Only {detection.get('frames_sampled') or 0} of "
+        f"{detection.get('frames_requested') or 0} requested frames could be "
+        'read, so the file may be truncated or damaged.'
+    ) if partial else ''
+
     counts = detection.get('counts') or {}
     if not counts:
         return (f'{size} clip, {length}. No recognisable objects were '
-                f'detected in the sampled frames.{shot_in}')
+                f'detected in the sampled frames.{shot_in}{partial_note}')
 
     def phrase(label: str) -> str:
         share = counts[label] / max(1, detection['frames_sampled'])
-        qualifier = 'throughout' if share > 0.6 else 'briefly' if share < 0.2 else ''
+        # Shares of a partial result are measured against too few frames to
+        # support "throughout".
+        qualifier = ('throughout' if share > 0.6 and not partial
+                     else 'briefly' if share < 0.2 else '')
         return f'{label} ({qualifier})' if qualifier else label
 
     leading = [phrase(label) for label in detection['tags'][:4]]
     detected = ', '.join(leading)
     return (f'{size} clip, {length}. Detected across '
-            f"{detection['frames_sampled']} sampled frames: {detected}.{shot_in}")
+            f"{detection['frames_sampled']} sampled frames: {detected}.{shot_in}"
+            f'{partial_note}')

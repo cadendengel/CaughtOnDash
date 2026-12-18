@@ -165,6 +165,73 @@ class SummarizeTests(unittest.TestCase):
         self.assertIn('2m 05s', summary)
 
 
+class IsPartialTests(unittest.TestCase):
+    def test_fewer_than_half_decoded_is_partial(self):
+        self.assertTrue(detection.is_partial(1, 19))
+        self.assertTrue(detection.is_partial(9, 19))
+
+    def test_half_or_more_decoded_is_not_partial(self):
+        self.assertFalse(detection.is_partial(10, 19))
+        self.assertFalse(detection.is_partial(5, 10))
+
+    def test_nothing_requested_or_missing_is_not_partial(self):
+        self.assertFalse(detection.is_partial(0, 0))
+        self.assertFalse(detection.is_partial(None, None))
+        self.assertFalse(detection.is_partial(3, None))
+
+    def test_empty_result_is_not_partial(self):
+        self.assertIs(detection._empty_result('m.pt', 'cpu', 0.35, 0)['partial'], False)
+
+
+class PartialSummaryTests(unittest.TestCase):
+    METADATA = {'width': 1280, 'height': 720, 'duration_seconds': 18}
+    SENTENCE = ('Only 1 of 19 requested frames could be read, '
+                'so the file may be truncated or damaged.')
+
+    def test_partial_result_is_not_called_throughout(self):
+        found = _detection({'bicycle': 1, 'bus': 1}, 1)
+        found['frames_requested'] = 19
+        summary = detection.summarize(self.METADATA, found)
+
+        self.assertNotIn('throughout', summary)
+        self.assertIn('bicycle, bus', summary)
+        self.assertTrue(summary.endswith(self.SENTENCE), summary)
+
+    def test_partial_flag_is_used_when_present(self):
+        found = _detection({'car': 1}, 1)
+        found['frames_requested'] = 19
+        found['partial'] = False
+        self.assertNotIn('Only', detection.summarize(self.METADATA, found))
+
+    def test_partial_result_with_nothing_detected_says_so(self):
+        found = _detection({}, 2)
+        found['frames_requested'] = 19
+        summary = detection.summarize(self.METADATA, found)
+
+        self.assertIn('No recognisable objects', summary)
+        self.assertTrue(summary.endswith(
+            'Only 2 of 19 requested frames could be read, '
+            'so the file may be truncated or damaged.'), summary)
+
+    def test_full_result_keeps_throughout_and_has_no_sentence(self):
+        found = _detection({'car': 9}, 9)
+        found['frames_requested'] = 9
+        summary = detection.summarize(self.METADATA, found)
+
+        self.assertIn('car (throughout)', summary)
+        self.assertNotIn('Only', summary)
+
+    def test_result_without_frames_requested_does_not_raise(self):
+        summary = detection.summarize(self.METADATA, _detection({'car': 9}, 9))
+
+        self.assertIn('car (throughout)', summary)
+        self.assertNotIn('Only', summary)
+
+        found = _detection({'car': 9}, 9)
+        found['frames_requested'] = None
+        self.assertNotIn('Only', detection.summarize(self.METADATA, found))
+
+
 class BuildEventsTests(unittest.TestCase):
     """Events carry timestamps, so a wrong one sends a viewer to the wrong place.
 
