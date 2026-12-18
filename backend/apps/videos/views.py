@@ -371,9 +371,19 @@ def upload_file_view(request):
     video.analysis_status = 'not_started'
     video.analysis_stage = 'queued'
     video.analysis_requested_at = timezone.now()
+    # A replaced file is not the one any worker claimed: drop the claim so the
+    # old worker cannot report results for the old bytes.
+    video.worker_id = None
+    video.worker_name = ''
+    video.worker_claimed_at = None
+    video.worker_last_seen_at = None
+    video.analysis_progress = 0
+    video.analysis_error = ''
     video.save(update_fields=[
         'playback_url', 'thumbnail_url', 'media_bucket', 'video_object_path', 'poster_object_path',
         'status', 'approval_status', 'analysis_status', 'analysis_stage', 'analysis_requested_at',
+        'worker_id', 'worker_name', 'worker_claimed_at', 'worker_last_seen_at',
+        'analysis_progress', 'analysis_error',
         'updated_at',
     ])
     open_analysis_run(video, video.owner_clerk_user_id)
