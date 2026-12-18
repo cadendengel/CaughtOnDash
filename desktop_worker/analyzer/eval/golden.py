@@ -204,3 +204,98 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     _write_manifest(path, rows)
     print(f'{path}: {len(rows)} rows to fill in (label, event_seconds, dashcam)')
     return rows
+
+
+# --- Freeze and verify ------------------------------------------------------
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as handle:
+        for block in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def freeze(data: Path, force: bool = False) -> dict:
+    """Validate the manifest and pin it and every clip by SHA-256 in the lock."""
+    data = Path(data)
+    lock_path = data / LOCK
+    if lock_path.exists() and not force:
+        raise SystemExit(f'{lock_path}: already frozen; pass --force to freeze again')
+    rows = read_manifest(data)
+    missing = [f'{row["clip_id"]} ({row["path"]})' for row in rows if not row['path'].is_file()]
+    if missing:
+        raise SystemExit('missing clip file(s):\n  ' + '\n  '.join(missing))
+    lock = {
+        'manifest_sha256': _sha256(data / MANIFEST),
+        'frozen_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        'clips': {row['clip_id']: _sha256(row['path']) for row in rows},
+    }
+    lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    print(f'{lock_path}: froze {len(rows)} clips')
+    return lock
+
+
+def verify(data: Path) -> dict:
+    """The lock, if manifest.csv and every clip still match it; else SystemExit
+    listing each difference. Never writes the lock."""
+    data = Path(data)
+    lock_path = data / LOCK
+    if not lock_path.exists():
+        raise SystemExit(f'{lock_path}: not frozen: run freeze first')
+    lock = json.loads(lock_path.read_text(encoding='utf-8'))
+    problems = []
+    manifest_path = data / MANIFEST
+    if not manifest_path.exists():
+        raise SystemExit(f'{manifest_path}: missing; the set frozen at {lock.get("frozen_at")} is gone')
+    if _sha256(manifest_path) != lock.get('manifest_sha256'):
+        problems.append(f'{MANIFEST} changed since freeze')
+    try:
+        rows = read_manifest(data)
+    except SystemExit as error:
+        if not problems:
+            raise
+        raise SystemExit('\n'.join(problems + [str(error)])) from None
+    pinned = lock.get('clips') or {}
+    listed = set()
+    for row in rows:
+        clip_id = row['clip_id']
+        listed.add(clip_id)
+        if clip_id not in pinned:
+            problems.append(f'clip {clip_id} added since freeze')
+        elif not row['path'].is_file():
+            problems.append(f'clip {clip_id} missing ({row["path"]})')
+        elif _sha256(row['path']) != pinned[clip_id]:
+            problems.append(f'clip {clip_id} changed since freeze')
+    for clip_id in sorted(set(pinned) - listed):
+        problems.append(f'clip {clip_id} missing from {MANIFEST}')
+    if problems:
+        raise SystemExit(f'{data}: the golden set does not match {LOCK}:\n  ' + '\n  '.join(problems))
+    return lock
+
+
+# --- Command line -----------------------------------------------------------
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('command', choices=('draft', 'freeze', 'verify'))
+    parser.add_argument('--data', type=Path, default=DEFAULT_DATA,
+                        help=f'golden set folder, outside the repo (default {DEFAULT_DATA})')
+    parser.add_argument('--videos', type=Path, help='draft: folder of own clips, one row per video')
+    parser.add_argument('--moment-labels', type=Path, help='draft: CSV from manage.py export_moment_labels')
+    parser.add_argument('--nexar', type=Path, help='draft: Nexar data folder (as eval/nexar.py fetch writes it)')
+    parser.add_argument('--nexar-limit', type=int, help='draft: at most this many Nexar negatives')
+    parser.add_argument('--force', action='store_true', help='draft/freeze: overwrite the manifest or lock')
+    args = parser.parse_args(argv)
+
+    if args.command == 'draft':
+        draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force)
+    elif args.command == 'freeze':
+        freeze(args.data, args.force)
+    else:
+        lock = verify(args.data)
+        print(f'OK: {len(lock["clips"])} clips match the lock frozen at {lock["frozen_at"]}')
+
+
+if __name__ == '__main__':
+    main()
