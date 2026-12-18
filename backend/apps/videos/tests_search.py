@@ -130,6 +130,32 @@ class VideoSearchBatchLoadingTests(TestCase):
 
         self.assertEqual([(item['id'], item['liked']) for item in items], [(str(older.id), True)])
 
+    def test_a_huge_page_answers_200_with_no_items(self):
+        self._video('user_alice', 'hello road')
+
+        data = self._search(q='hello', page='99999999999999999999')
+
+        self.assertEqual(data['kind'], 'video-search')
+        self.assertEqual((data['count'], data['items']), (1, []))
+
+    def test_page_1000_is_served_and_a_larger_page_reads_as_1000(self):
+        self._video('user_alice', 'hello road')
+
+        for page in ('1000', '1001'):
+            data = self._search(q='hello', page=page)
+            self.assertEqual(data['kind'], 'video-search')
+            self.assertEqual((data['count'], data['items']), (1, []))
+
+        self.assertEqual(
+            [item['title'] for item in self._search(q='hello', page='1')['items']], ['hello road'])
+
+    def test_a_missing_non_numeric_or_negative_page_is_still_page_1(self):
+        self._video('user_alice', 'hello road')
+
+        for params in ({}, {'page': 'abc'}, {'page': '-5'}, {'page': '0'}):
+            items = self._search(q='hello', **params)['items']
+            self.assertEqual([item['title'] for item in items], ['hello road'], params)
+
     def test_empty_query_does_no_like_lookup(self):
         video = self._video('user_alice')
         VideoLike.objects.create(video=video, user_clerk_user_id=VIEWER)
