@@ -493,6 +493,13 @@ namespace CaughtOnDash.Worker.Services
                         state.Status = "Error";
                         break;
 
+                    case "risk_model_unavailable":
+                        // Online (heartbeats go on) but claiming nothing; the
+                        // event's message, logged below, says why.
+                        state.Status = "Not taking jobs";
+                        state.CanCancelJob = false;
+                        break;
+
                     case "heartbeat":
                         // Connection health only. It does not touch Status, so a
                         // beat arriving mid-job cannot overwrite "Processing".
