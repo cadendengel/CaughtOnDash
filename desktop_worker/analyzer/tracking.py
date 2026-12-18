@@ -116,3 +116,115 @@ def _observation(t_seconds: float, detection) -> dict:
         'bbox': [round(float(v), 1) for v in box],
         'confidence': round(float(confidence), 3),
     }
+
+
+# --- The tracking pass --------------------------------------------------------
+#
+# A second decode of the clip, in order, at up to TRACK_FPS. Budgeted the way
+# detection.DEFAULT_MAX_FRAMES caps the detection pass: at most
+# TRACK_MAX_FRAMES inferences, thinned for long clips, and skipped outright
+# when thinning would fall below TRACK_MIN_FPS (clips over 450 s), where
+# samples are too far apart for boxes to overlap.
+TRACK_FPS = 5.0
+TRACK_MAX_FRAMES = 900
+TRACK_MIN_FPS = 2.0
+
+
+def sample_rate(duration_seconds: float) -> float | None:
+    """Frames per second to sample, or None when the clip is too long to track."""
+    duration = float(duration_seconds or 0.0)
+    if duration * TRACK_FPS <= TRACK_MAX_FRAMES:
+        return TRACK_FPS
+    rate = TRACK_MAX_FRAMES / duration
+    return rate if rate >= TRACK_MIN_FPS else None
+
+
+def track_clip(path: str, metadata: dict, model, device: str, box: dict | None = None,
+               log=lambda message: None) -> dict:
+    """Run the detector over the clip in order and link its boxes into tracks.
+
+    Frames are read with grab() and decoded with retrieve() only when sampled,
+    never with a seek per sample. Each sampled frame is cropped to the content
+    box, so boxes are in cropped-frame pixels. The tracker is reset at every
+    scene cut, so no track spans one. Raises when the video cannot be read.
+    """
+    import cv2
+
+    import detection
+    import moments
+
+    fps = float(metadata.get('fps') or 0.0) or 30.0
+    duration = float(metadata.get('duration_seconds') or 0.0) or (metadata.get('frame_count') or 0) / fps
+    rate = sample_rate(duration)
+    if rate is None:
+        limit = TRACK_MAX_FRAMES / TRACK_MIN_FPS
+        log(f'Tracking skipped: clip of {duration:.0f} s is longer than {limit:g} s')
+        return {'available': False, 'skipped': True, 'reason': f'clip longer than {limit:g} s'}
+    # A clip slower than the sampling rate is sampled every frame.
+    effective = min(rate, fps)
+
+    capture = cv2.VideoCapture(path)
+    if not capture.isOpened():
+        raise RuntimeError(f'OpenCV could not open the video for tracking: {path}')
+
+    tracker = Tracker()
+    frames = cuts = 0
+    frame_width = frame_height = 0
+    previous_hist = None
+    next_t = 0.0
+    index = 0
+    try:
+        while frames < TRACK_MAX_FRAMES:
+            # grab() skips the decode-to-image for frames that are not sampled.
+            if not capture.grab():
+                break
+            t = index / fps
+            index += 1
+            if t < next_t - 1e-6:
+                continue
+            next_t += 1.0 / effective
+            ok, frame = capture.retrieve()
+            if not ok or frame is None:
+                continue
+            frame = detection.crop_to_content(frame, box)
+            height, width = frame.shape[:2]
+            if not frames:
+                frame_width, frame_height = int(width), int(height)
+            frames += 1
+
+            # The cut test of moments.measure_shifts: colours that share little
+            # with the last sample mean a new scene.
+            small = cv2.resize(frame, (moments.JOLT_WIDTH, max(1, round(height * moments.JOLT_WIDTH / width))))
+            hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_BGR2HSV)], [0, 1], None, [16, 16], [0, 180, 0, 256])
+            cv2.normalize(hist, hist)
+            if previous_hist is not None and \
+                    cv2.compareHist(previous_hist, hist, cv2.HISTCMP_CORREL) < moments.CUT_MAX_CORRELATION:
+                tracker.reset()
+                cuts += 1
+            previous_hist = hist
+
+            found = []
+            for prediction in model.predict(frame, conf=detection.DEFAULT_CONFIDENCE, device=device, verbose=False):
+                for item in prediction.boxes:
+                    raw = prediction.names[int(item.cls)]
+                    label = detection.CLASS_ALIASES.get(raw, raw)
+                    found.append((label, float(item.conf), tuple(float(v) for v in item.xyxy[0].tolist())))
+            tracker.update(t, found)
+    finally:
+        capture.release()
+
+    if not frames:
+        raise RuntimeError('Could not read any frames for tracking.')
+
+    tracks = tracker.tracks()
+    log(f'Tracked {sum(1 for track in tracks if track["confirmed"])} object(s) '
+        f'over {frames} frames at {effective:g} fps, {cuts} scene cut(s)')
+    return {
+        'available': True,
+        'fps': round(effective, 3),
+        'frames': frames,
+        'cuts': cuts,
+        'frame_width': frame_width,
+        'frame_height': frame_height,
+        'tracks': tracks,
+    }
