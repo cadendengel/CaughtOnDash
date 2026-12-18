@@ -132,6 +132,37 @@ describe('Upload failure cleanup', () => {
     expect(deleteCalls()).toHaveLength(0)
     expectFormKept()
   })
+
+  it("shows the server's detail when upload-url refuses", async () => {
+    responses.uploadUrl = () => Promise.resolve({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: 'That username is taken. Please try again.' }),
+    })
+    submitUpload()
+
+    await screen.findByText('That username is taken. Please try again.')
+    expect(screen.queryByText('Could not create upload record.')).toBeNull()
+    expect(deleteCalls()).toHaveLength(0)
+    expectFormKept()
+  })
+
+  it.each([
+    ['a page that is not JSON', () => Promise.reject(new SyntaxError('Unexpected token <'))],
+    ['a null detail', async () => ({ detail: null })],
+    ['a number as detail', async () => ({ detail: 42 })],
+    ['an object as detail', async () => ({ detail: { message: 'nope' } })],
+    ['a blank detail', async () => ({ detail: '   ' })],
+    ['a null body', async () => null],
+  ])('shows the fixed text when upload-url refuses with %s', async (_name, json) => {
+    responses.uploadUrl = () => Promise.resolve({ ok: false, status: 502, json })
+    submitUpload()
+
+    await screen.findByText('Could not create upload record.')
+    expect(screen.queryByText(/Unexpected token/)).toBeNull()
+    expect(deleteCalls()).toHaveLength(0)
+    expectFormKept()
+  })
 })
 
 describe('Upload notice on the Feed', () => {
