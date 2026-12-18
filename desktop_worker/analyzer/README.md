@@ -29,6 +29,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 ```
 
+`pip install` can fail with a path-too-long error when the checkout sits in a
+deep folder (Windows MAX_PATH, 260 characters). Either enable Windows long
+paths (registry value `LongPathsEnabled` = 1 under
+`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`; needs an administrator), or
+clone the repo or create the venv in a short path such as `C:\cod`.
+
 ### NVIDIA GPU (optional)
 
 The default wheels give MPS on macOS and CPU everywhere else, which is enough to
