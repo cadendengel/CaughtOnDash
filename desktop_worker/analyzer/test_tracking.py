@@ -12,6 +12,8 @@ from unittest import mock
 import cv2
 import numpy as np
 
+import frames
+import moments
 import risk
 import tracking
 
@@ -268,6 +270,54 @@ class TrackClipTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             tracking.track_clip(self.path, {'fps': 10.0, 'frame_count': 40, 'duration_seconds': 4.0},
                                 _FakeModel(), 'cpu')
+
+
+class TrackSamplerTests(unittest.TestCase):
+    META = {'fps': 10.0, 'frame_count': 40, 'duration_seconds': 4.0}
+
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.path = os.path.join(self.directory, 'clip.avi')
+
+    def tearDown(self):
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+    def test_one_scan_feeds_the_sampler_and_a_shift_meter(self):
+        _write_clip(self.path, [(255, 0, 0)] * 20 + [(0, 0, 255)] * 20)
+        expected_tracks = tracking.track_clip(self.path, self.META, _FakeModel(), 'cpu')
+        alone = moments.ShiftMeter(10.0, None)
+        frames.scan(self.path, [alone])
+
+        sampler = tracking.TrackSampler(10.0, tracking.sample_rate(4.0), _FakeModel(), 'cpu')
+        meter = moments.ShiftMeter(10.0, None)
+        _CaptureSpy.instances = []
+        with mock.patch.object(cv2, 'VideoCapture', _CaptureSpy):
+            frames.scan(self.path, [sampler, meter])
+        self.assertEqual(len(_CaptureSpy.instances), 1)
+        self.assertEqual(sampler.result(), expected_tracks)
+        self.assertEqual(expected_tracks['cuts'], 1)
+        self.assertEqual(meter.result(), alone.result())
+        self.assertEqual(meter.result()[1], alone.cuts)
+        self.assertTrue(meter.cuts)
+
+    def test_take_leaves_the_frame_unchanged(self):
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        frame[:] = (255, 0, 0)
+        frame[10:50, 20:90] = (0, 128, 255)
+        before = frame.copy()
+        box = {'x': 10, 'y': 0, 'width': 140, 'height': 120, 'padded_width': 160, 'padded_height': 120}
+        for sampler_box in (None, box):
+            sampler = tracking.TrackSampler(10.0, 5.0, _FakeModel(), 'cpu', sampler_box)
+            self.assertTrue(sampler.wants(0))
+            sampler.take(0, frame)
+            sampler.take(2, frame)   # a second sample runs the cut test too
+            self.assertTrue(np.array_equal(frame, before))
+            self.assertEqual(sampler.result()['frames'], 2)
+
+    def test_result_without_a_frame_raises(self):
+        sampler = tracking.TrackSampler(10.0, 5.0, _FakeModel(), 'cpu')
+        with self.assertRaises(RuntimeError):
+            sampler.result()
 
 
 def _track(boxes, label='car', track_id=1, confirmed=True, start=0.0, step=0.2):
