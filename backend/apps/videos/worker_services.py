@@ -382,8 +382,8 @@ def update_job_progress(job_id: uuid.UUID, worker_id: str, stage: str, progress:
     if job.worker_id != worker_id:
         return {'success': False, 'error': 'Worker does not own this job'}
     
-    # Cannot update completed or cancelled jobs
-    if job.analysis_status in ('complete', 'cancelled'):
+    # Only a job being processed can be updated.
+    if job.analysis_status != 'processing':
         return {'success': False, 'error': f'Cannot update job in state: {job.analysis_status}'}
     
     # Update progress
@@ -418,9 +418,13 @@ def complete_job(
     # Verify worker owns this job
     if job.worker_id != worker_id:
         return {'success': False, 'error': 'Worker does not own this job'}
-    
+
+    # A job that was replaced or reset is no longer this worker's to complete.
+    if job.analysis_status != 'processing':
+        return {'success': False, 'error': f'Cannot complete job in state: {job.analysis_status}'}
+
     now = timezone.now()
-    
+
     # Mark complete
     job.analysis_status = 'complete'
     job.analysis_stage = 'complete'
@@ -485,9 +489,12 @@ def fail_job(job_id: uuid.UUID, worker_id: str, error: str, stage: str | None = 
     # Verify worker owns this job
     if job.worker_id != worker_id:
         return {'success': False, 'error': 'Worker does not own this job'}
-    
+
+    if job.analysis_status != 'processing':
+        return {'success': False, 'error': f'Cannot fail job in state: {job.analysis_status}'}
+
     now = timezone.now()
-    
+
     # Mark failed
     job.analysis_status = 'failed'
     job.analysis_stage = stage or 'failed'
