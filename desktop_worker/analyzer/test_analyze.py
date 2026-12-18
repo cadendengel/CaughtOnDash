@@ -26,7 +26,7 @@ import overlay
 import risk
 import tracking
 from test_eval_nexar import _knocked_clip
-from test_frames import _RecordingCapture
+from capture_recording import RecordingCapture
 
 
 class EmptyModel:
@@ -83,7 +83,7 @@ class AnalyzeMainTests(unittest.TestCase):
 
     def run_main(self, *argv, path=None, patches=(), tesseract=True):
         def recording(*args):
-            capture = _RecordingCapture(*args)
+            capture = RecordingCapture(*args)
             self.captures.append(capture)
             return capture
 
