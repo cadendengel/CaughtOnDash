@@ -95,3 +95,51 @@ def risk_peaks(curve: list[dict]) -> list[dict]:
         peak['strength'] = round(_ramp(peak['risk_prob'], RISK_MIN_PROB, RISK_FULL_PROB), 3)
         peaks.append(peak)
     return sorted(peaks, key=lambda p: p['t_seconds'])
+
+
+# --- The model's curve ------------------------------------------------------
+
+def _number(value) -> float | None:
+    """A finite float, or None for anything else (None, NaN, text, a bool)."""
+    if value is None or isinstance(value, (bool, str, bytes)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _stride_frames(model) -> int:
+    """RISK_STRIDE_SECONDS in the model's sampled frames (badas's stride unit)."""
+    fps = _number(getattr(model, 'target_fps', None))
+    if fps is None or fps <= 0:
+        fps = DEFAULT_MODEL_FPS
+    return max(1, round(RISK_STRIDE_SECONDS * fps))
+
+
+def risk_curve(model, path: str) -> list[dict]:
+    """The model's per-window collision probability over the clip, by time.
+
+    Predictions without a usable timestamp or a probability in [0, 1] are
+    skipped. Errors from the model itself propagate; find() catches them.
+    """
+    curve = []
+    for row in model.predict_video(path, stride=_stride_frames(model), quiet=True) or []:
+        if not isinstance(row, dict):
+            continue
+        t = _number(row.get('timestamp'))
+        p = _number(row.get('probability'))
+        if t is None or p is None or t < 0 or not 0.0 <= p <= 1.0:
+            continue
+        curve.append({'t_seconds': round(t, 2), 'risk_prob': round(p, 3)})
+    return sorted(curve, key=lambda point: point['t_seconds'])
+
+
+def find(path: str, model) -> tuple[list[dict], list[dict]]:
+    """(curve, peaks) for the clip. Never raises: on any error, ([], [])."""
+    try:
+        curve = risk_curve(model, path)
+        return curve, risk_peaks(curve)
+    except Exception:  # the caller (analyze.py) logs that risk produced nothing
+        return [], []
