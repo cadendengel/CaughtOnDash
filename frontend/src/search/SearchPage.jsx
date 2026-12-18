@@ -1,6 +1,8 @@
-// The Search page: the search form, result count, start and no-match cards and
-// the list of results. App owns the query, results and search status, so they
-// survive leaving the page; each card is drawn by renderPost, as on the Feed.
+// The Search page: the search form, result count, start and no-match cards,
+// the list of results and Load more. App owns the query, results, total count
+// and search status, so they survive leaving the page; each card is drawn by
+// renderPost, as on the Feed. The label shows the server's total match count,
+// or the number of loaded results when the count is missing or too small.
 import {
   CARD,
   CARD_COPY,
@@ -21,11 +23,19 @@ export function SearchPage({
   loading,
   error,
   hasSearched,
+  totalCount = null,
+  hasMore = false,
+  loadingMore = false,
+  loadMoreError = '',
+  onLoadMore,
   onQueryChange,
   onSearch,
   onClear,
   renderPost,
 }) {
+  const shownCount =
+    Number.isFinite(totalCount) && totalCount >= results.length ? totalCount : results.length
+
   const handleSubmit = (event) => {
     event.preventDefault()
     onSearch()
@@ -73,7 +83,7 @@ export function SearchPage({
 
       {hasSearched && !loading && !error ? (
         <div className="flex flex-wrap items-center gap-2 text-[0.94rem] text-muted">
-          <span>{results.length} result{results.length === 1 ? '' : 's'}</span>
+          <span>{shownCount} result{shownCount === 1 ? '' : 's'}</span>
           {searchedQuery ? <span>for “{searchedQuery}”</span> : null}
         </div>
       ) : null}
@@ -99,6 +109,22 @@ export function SearchPage({
       ) : null}
 
       {results.length > 0 ? <div className="grid gap-4">{results.map(renderPost)}</div> : null}
+
+      {results.length > 0 && hasMore && !loading && !error ? (
+        <div className="grid w-full gap-2">
+          {loadMoreError ? (
+            <p role="alert" className={FORM_MESSAGE_ERROR}>{loadMoreError}</p>
+          ) : null}
+          <button
+            type="button"
+            className={`${SECONDARY_BTN} w-full`}
+            disabled={loadingMore}
+            onClick={() => onLoadMore()}
+          >
+            {loadingMore ? 'Loading…' : 'Load more'}
+          </button>
+        </div>
+      ) : null}
     </section>
   )
 }

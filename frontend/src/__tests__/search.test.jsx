@@ -202,3 +202,226 @@ describe('Search UI', () => {
     expect(screen.getByText(/Search the video catalog/i)).toBeTruthy()
   })
 })
+describe('Search paging', () => {
+  const makeItem = (id, title) => ({
+    id,
+    title,
+    playback_url: '',
+    tags: [],
+    owner_clerk_user_id: 'u1',
+    username: 'dashdriver',
+    display_name: 'Dash Driver',
+    likes_count: 0,
+    comments_count: 0,
+    liked: false,
+    created_at: new Date().toISOString(),
+  })
+  const makePage = (prefix, page, size) =>
+    Array.from({ length: size }, (_, i) => makeItem(`${prefix}-${page}-${i}`, `${prefix} clip ${page}-${i}`))
+
+  // Search answers by q and page: 'brake' has 45 matches (20, 20, 5);
+  // 'merge' has 30 (20, 10). pageOverrides[page] replaces the brake answer.
+  let pageOverrides
+  const searchParams = (url) => new URL(String(url), 'http://localhost').searchParams
+  const searchCalls = () =>
+    globalThis.fetch.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes('/api/videos/search'))
+      .map(searchParams)
+  const answer = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body })
+  const defaultSearch = (url) => {
+    const params = searchParams(url)
+    const page = Number(params.get('page') || '1')
+    if (params.get('q') === 'merge') {
+      return answer({ kind: 'search', query: 'merge', count: 30, items: makePage('merge', page, page === 1 ? 20 : 10) })
+    }
+    return answer({ kind: 'search', query: 'brake', count: 45, items: makePage('brake', page, page < 3 ? 20 : 5) })
+  }
+
+  beforeEach(() => {
+    pageOverrides = {}
+    globalThis.fetch = vi.fn((url) => {
+      const text = String(url)
+      if (text.includes('/api/videos/search')) {
+        const page = Number(searchParams(url).get('page') || '1')
+        const override = pageOverrides[page]
+        if (override) return override(url)
+        return defaultSearch(url)
+      }
+      if (text.includes('/api/feed/')) return answer({ items: [] })
+      if (text.includes('/api/auth/me/')) return answer({ is_admin: false })
+      return answer({})
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const cards = (container) => container.querySelectorAll('article')
+
+  const search = async (text) => {
+    const input = screen.getByPlaceholderText(/freeway merge, near miss, brake check/i)
+    fireEvent.change(input, { target: { value: text } })
+    fireEvent.submit(input.closest('form'))
+    return input
+  }
+
+  const openAndSearchBrake = async () => {
+    const view = render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const input = await search('brake')
+    expect(await screen.findByText('45 results')).toBeTruthy()
+    return { ...view, input }
+  }
+
+  // A page answer the test releases by hand.
+  const deferPage = (page) => {
+    const deferred = {}
+    pageOverrides[page] = (url) =>
+      new Promise((resolve) => {
+        deferred.release = () => resolve(defaultSearch(url))
+      })
+    return deferred
+  }
+
+  it('shows the total count, loads the next pages of the searched query and stops at the end', async () => {
+    const { container, input } = await openAndSearchBrake()
+    expect(screen.getByText('for “brake”')).toBeTruthy()
+    expect(screen.queryByText('20 results')).toBe(null)
+    expect(cards(container)).toHaveLength(20)
+    const first = searchCalls()
+    expect(first).toHaveLength(1)
+    expect(first[0].get('limit')).toBe('20')
+    expect(first[0].get('page')).toBe('1')
+
+    // The box text changes after the search; Load more still uses 'brake'.
+    fireEvent.change(input, { target: { value: 'merge' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(cards(container)).toHaveLength(40))
+    let calls = searchCalls()
+    expect(calls).toHaveLength(2)
+    expect(calls[1].get('q')).toBe('brake')
+    expect(calls[1].get('limit')).toBe('20')
+    expect(calls[1].get('page')).toBe('2')
+    expect(screen.getByText('45 results')).toBeTruthy()
+    expect(screen.getByText('for “brake”')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(cards(container)).toHaveLength(45))
+    calls = searchCalls()
+    expect(calls).toHaveLength(3)
+    expect(calls[2].get('q')).toBe('brake')
+    expect(calls[2].get('page')).toBe('3')
+    expect(screen.getByText('45 results')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^(Load more|Loading…)$/ })).toBe(null)
+  })
+
+  it('lists a card once when a later page repeats an id', async () => {
+    pageOverrides[2] = () =>
+      answer({ count: 45, items: [makeItem('brake-1-0', 'brake clip 1-0'), ...makePage('brake', 2, 19)] })
+    const { container } = await openAndSearchBrake()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(cards(container)).toHaveLength(39))
+    expect(screen.getAllByText('brake clip 1-0')).toHaveLength(1)
+    expect(screen.getByText('45 results')).toBeTruthy()
+  })
+
+  it('sends one request when Load more is clicked twice', async () => {
+    const page2 = deferPage(2)
+    const { container } = await openAndSearchBrake()
+
+    const button = screen.getByRole('button', { name: 'Load more' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await waitFor(() => expect(page2.release).toBeTypeOf('function'))
+    expect(screen.getByRole('button', { name: 'Loading…' }).disabled).toBe(true)
+    expect(searchCalls().filter((params) => params.get('page') === '2')).toHaveLength(1)
+
+    page2.release()
+    await waitFor(() => expect(cards(container)).toHaveLength(40))
+    expect(searchCalls().filter((params) => params.get('page') === '2')).toHaveLength(1)
+  })
+
+  it.each([
+    ['answers 500', () => Promise.resolve({ ok: false, status: 500, json: async () => ({}) })],
+    ['answers 503', () => Promise.resolve({ ok: false, status: 503, headers: new Headers(), json: async () => ({}) })],
+    ['rejects', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('keeps the results and offers a retry when the next page %s', async (_label, fail) => {
+    pageOverrides[2] = fail
+    const { container } = await openAndSearchBrake()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('Couldn’t load more results.')
+    expect(cards(container)).toHaveLength(20)
+    expect(screen.getByText('45 results')).toBeTruthy()
+    expect(screen.queryByText('Could not search videos.')).toBe(null)
+    expect(screen.queryByText(/Service unavailable/)).toBe(null)
+
+    delete pageOverrides[2]
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(cards(container)).toHaveLength(40))
+    const page2Calls = searchCalls().filter((params) => params.get('page') === '2')
+    expect(page2Calls).toHaveLength(2)
+    expect(screen.queryByRole('alert')).toBe(null)
+  })
+
+  it('drops a next page that arrives after Clear', async () => {
+    const page2 = deferPage(2)
+    const { container, input } = await openAndSearchBrake()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(page2.release).toBeTypeOf('function'))
+    fireEvent.click(screen.getByRole('button', { name: /clear/i }))
+    expect(input.value).toBe('')
+
+    page2.release()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(cards(container)).toHaveLength(0)
+    expect(screen.getByText(/Search the video catalog/i)).toBeTruthy()
+    expect(screen.queryByText(/^\d+ results?$/)).toBe(null)
+    expect(screen.queryByRole('button', { name: /^(Load more|Loading…)$/ })).toBe(null)
+  })
+
+  it('drops a next page that arrives after a new search', async () => {
+    const page2 = deferPage(2)
+    const { container } = await openAndSearchBrake()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(page2.release).toBeTypeOf('function'))
+    await search('merge')
+    expect(await screen.findByText('30 results')).toBeTruthy()
+
+    page2.release()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(cards(container)).toHaveLength(20)
+    expect(screen.getByText('30 results')).toBeTruthy()
+    expect(screen.getByText('for “merge”')).toBeTruthy()
+    expect(screen.queryByText(/brake clip/)).toBe(null)
+
+    // The late answer did not leave the new search's Load more stuck.
+    delete pageOverrides[2]
+    const button = screen.getByRole('button', { name: 'Load more' })
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    await waitFor(() => expect(cards(container)).toHaveLength(30))
+    const last = searchCalls().at(-1)
+    expect(last.get('q')).toBe('merge')
+    expect(last.get('page')).toBe('2')
+    expect(screen.queryByRole('button', { name: /^(Load more|Loading…)$/ })).toBe(null)
+  })
+
+  it('shows the loaded items as the count when the response has none', async () => {
+    pageOverrides[1] = () => answer({ payload: { items: makePage('brake', 1, 1) } })
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await search('brake')
+    expect(await screen.findByText('1 result')).toBeTruthy()
+    expect(screen.queryByText(/undefined|NaN/)).toBe(null)
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBe(null)
+  })
+})

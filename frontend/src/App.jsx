@@ -20,6 +20,17 @@ import { EYEBROW, SCREEN } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
 const FEED_PAGE_SIZE = 24
+// Results per search page; Load more on the Search page fetches the next page.
+const SEARCH_PAGE_SIZE = 20
+
+// The total number of matches in a search response, or null when it is missing
+// or not a number (older mocks and responses send none).
+function readSearchCount(data) {
+  const isCount = (value) => typeof value === 'number' && Number.isFinite(value)
+  if (isCount(data?.count)) return data.count
+  if (isCount(data?.payload?.count)) return data.payload.count
+  return null
+}
 
 // Keyed on the signed-in user id, so a change of account without a page reload
 // remounts the app and drops the previous account's feed, search results,
@@ -60,6 +71,14 @@ function AppContent() {
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [searchHasSearched, setSearchHasSearched] = useState(false)
+  // The server's total match count (null: unknown), the last page loaded and
+  // whether Load more can fetch another page of the searched query.
+  const [searchTotalCount, setSearchTotalCount] = useState(null)
+  const [searchPage, setSearchPage] = useState(0)
+  const [searchHasMore, setSearchHasMore] = useState(false)
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false)
+  const [searchLoadMoreError, setSearchLoadMoreError] = useState('')
+  const searchLoadMoreInFlightRef = useRef(false)
   const [likeLoadingByPostId, setLikeLoadingByPostId] = useState({})
   const viewedVideoIdsRef = useRef(new Set())
   // Feed outage retry: one pending timer at most, cleared on success, on any
@@ -320,6 +339,17 @@ function AppContent() {
     }
   }
 
+  // Forgets the count, the loaded page and any Load more in flight or failed;
+  // a new search, Refresh results and Clear call it.
+  const resetSearchPaging = () => {
+    searchLoadMoreInFlightRef.current = false
+    setSearchTotalCount(null)
+    setSearchPage(0)
+    setSearchHasMore(false)
+    setSearchLoadingMore(false)
+    setSearchLoadMoreError('')
+  }
+
   const loadSearchResults = async (query) => {
     const normalizedQuery = String(query || '').trim()
     searchRequestSeqRef.current += 1
@@ -327,6 +357,7 @@ function AppContent() {
     const isSuperseded = () => requestSeq !== searchRequestSeqRef.current
 
     setSearchError('')
+    resetSearchPaging()
     setSearchHasSearched(true)
     setSearchedQuery(normalizedQuery)
 
@@ -339,7 +370,7 @@ function AppContent() {
     setSearchLoading(true)
     try {
       const response = await authFetch(
-        `${API_BASE}/api/videos/search/?q=${encodeURIComponent(normalizedQuery)}&limit=20`,
+        `${API_BASE}/api/videos/search/?q=${encodeURIComponent(normalizedQuery)}&limit=${SEARCH_PAGE_SIZE}&page=1`,
       )
 
       if (isServiceUnavailable(response)) {
@@ -353,7 +384,11 @@ function AppContent() {
       const payload = data.payload || {}
       const items = payload.items || data.items || []
       if (isSuperseded()) return []
+      const count = readSearchCount(data)
       setSearchResults(items)
+      setSearchTotalCount(count)
+      setSearchPage(1)
+      setSearchHasMore(items.length > 0 && count !== null && SEARCH_PAGE_SIZE < count)
       return items
     } catch (err) {
       if (isSuperseded()) return []
@@ -362,6 +397,53 @@ function AppContent() {
       return []
     } finally {
       if (!isSuperseded()) setSearchLoading(false)
+    }
+  }
+
+  // Appends the next page of the searched query (not the box text). It does
+  // not bump searchRequestSeqRef: a new search, Refresh results or Clear bumps
+  // it, and the late page is then dropped. A failure only shows an inline
+  // message; a click retries the same page.
+  const loadMoreSearchResults = async () => {
+    if (!searchHasMore || searchLoadMoreInFlightRef.current) {
+      return
+    }
+    searchLoadMoreInFlightRef.current = true
+    const requestSeq = searchRequestSeqRef.current
+    const isSuperseded = () => requestSeq !== searchRequestSeqRef.current
+    const query = searchedQuery
+    const nextPage = searchPage + 1
+    const previousCount = searchTotalCount
+    setSearchLoadingMore(true)
+    setSearchLoadMoreError('')
+    try {
+      const res = await authFetch(
+        `${API_BASE}/api/videos/search/?q=${encodeURIComponent(query)}&limit=${SEARCH_PAGE_SIZE}&page=${nextPage}`,
+      )
+      if (!res.ok) {
+        throw new Error('Could not load more results.')
+      }
+      const data = await res.json()
+      if (isSuperseded()) return
+      const payload = data.payload || {}
+      const items = payload.items || data.items || []
+      setSearchResults((current) => {
+        const seen = new Set(current.map((post) => post.id))
+        return [...current, ...items.filter((post) => !seen.has(post.id))]
+      })
+      const count = readSearchCount(data) ?? previousCount
+      setSearchTotalCount(count)
+      setSearchPage(nextPage)
+      setSearchHasMore(items.length > 0 && count !== null && nextPage * SEARCH_PAGE_SIZE < count)
+    } catch {
+      if (!isSuperseded()) setSearchLoadMoreError('Couldn’t load more results.')
+    } finally {
+      // A superseded call must not clear the state of a newer one; the reset
+      // in loadSearchResults and Clear already cleared it.
+      if (!isSuperseded()) {
+        searchLoadMoreInFlightRef.current = false
+        setSearchLoadingMore(false)
+      }
     }
   }
 
@@ -906,6 +988,11 @@ function AppContent() {
               loading={searchLoading}
               error={searchError}
               hasSearched={searchHasSearched}
+              totalCount={searchTotalCount}
+              hasMore={searchHasMore}
+              loadingMore={searchLoadingMore}
+              loadMoreError={searchLoadMoreError}
+              onLoadMore={() => loadMoreSearchResults()}
               onQueryChange={(value) => setSearchQuery(value)}
               onSearch={() => loadSearchResults(searchQuery)}
               onClear={() => {
@@ -915,6 +1002,7 @@ function AppContent() {
                 setSearchedQuery('')
                 setSearchResults([])
                 setSearchError('')
+                resetSearchPaging()
                 setSearchHasSearched(false)
               }}
               renderPost={renderPost}

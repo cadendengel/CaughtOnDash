@@ -117,4 +117,99 @@ describe('SearchPage', () => {
     expect(callbacks.onClear).toHaveBeenCalledTimes(1)
     expect(callbacks.onSearch).not.toHaveBeenCalled()
   })
+  describe('total count and Load more', () => {
+    const loadMoreButton = () => screen.queryByRole('button', { name: /^(Load more|Loading…)$/ })
+
+    it('labels the result line with the total count, not the loaded cards', () => {
+      const { container } = renderSearch({ searchedQuery: 'brake', results: twoPosts, totalCount: 45, hasSearched: true })
+      expect(screen.getByText('45 results')).toBeTruthy()
+      expect(screen.getByText('for “brake”')).toBeTruthy()
+      expect(container.querySelectorAll('article')).toHaveLength(2)
+    })
+
+    it('uses the singular only for a total of 1', () => {
+      renderSearch({ results: [twoPosts[0]], totalCount: 1, hasSearched: true })
+      expect(screen.getByText('1 result')).toBeTruthy()
+    })
+
+    it('shows the no-matches card and no Load more for a total of 0', () => {
+      renderSearch({ results: [], totalCount: 0, hasMore: true, hasSearched: true })
+      expect(screen.getByText('0 results')).toBeTruthy()
+      expect(screen.getByRole('heading', { name: 'Nothing matched your search' })).toBeTruthy()
+      expect(loadMoreButton()).toBe(null)
+    })
+
+    it.each([
+      ['undefined', undefined],
+      ['null', null],
+      ['NaN', Number.NaN],
+      ['a string', '45'],
+      ['smaller than the loaded results', 1],
+    ])('falls back to the loaded results when the total is %s', (_label, totalCount) => {
+      renderSearch({ results: twoPosts, totalCount, hasSearched: true })
+      expect(screen.getByText('2 results')).toBeTruthy()
+    })
+
+    it('shows no Load more when all results are listed', () => {
+      renderSearch({ results: twoPosts, totalCount: 2, hasSearched: true })
+      expect(loadMoreButton()).toBe(null)
+    })
+
+    it('shows Load more below the results when there is more to load', () => {
+      const { container } = renderSearch({ results: twoPosts, totalCount: 45, hasMore: true, hasSearched: true })
+      const button = screen.getByRole('button', { name: 'Load more' })
+      expect(button.disabled).toBe(false)
+      expect(button.className).toContain('w-full')
+      const lastCard = container.querySelectorAll('article')[1]
+      expect(lastCard.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('hides Load more while a search is loading or after a search error', () => {
+      const { rerender } = renderSearch({ results: twoPosts, totalCount: 45, hasMore: true, hasSearched: true, loading: true })
+      expect(loadMoreButton()).toBe(null)
+      rerender(
+        <SearchPage
+          query=""
+          results={twoPosts}
+          loading={false}
+          error="Could not search videos."
+          hasSearched
+          totalCount={45}
+          hasMore
+          renderPost={renderPost}
+          onQueryChange={vi.fn()}
+          onSearch={vi.fn()}
+          onClear={vi.fn()}
+        />,
+      )
+      expect(loadMoreButton()).toBe(null)
+    })
+
+    it('reads Loading… and is disabled while a page loads', () => {
+      renderSearch({ results: twoPosts, totalCount: 45, hasMore: true, loadingMore: true, hasSearched: true })
+      expect(screen.getByRole('button', { name: 'Loading…' }).disabled).toBe(true)
+    })
+
+    it('shows the Load more error as an alert above the button', () => {
+      renderSearch({
+        results: twoPosts,
+        totalCount: 45,
+        hasMore: true,
+        loadMoreError: 'Couldn’t load more results.',
+        hasSearched: true,
+      })
+      const alert = screen.getByRole('alert')
+      expect(alert.textContent).toBe('Couldn’t load more results.')
+      const button = screen.getByRole('button', { name: 'Load more' })
+      expect(alert.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(screen.getByText('45 results')).toBeTruthy()
+    })
+
+    it('calls onLoadMore on a click', () => {
+      const onLoadMore = vi.fn()
+      renderSearch({ results: twoPosts, totalCount: 45, hasMore: true, hasSearched: true, onLoadMore })
+      fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+      expect(onLoadMore).toHaveBeenCalledTimes(1)
+    })
+  })
 })
