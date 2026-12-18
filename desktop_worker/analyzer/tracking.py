@@ -148,7 +148,9 @@ class TrackSampler:
     from sample_rate(); a clip slower than `rate` is sampled every frame. Frames
     are cropped to the content box, so boxes are in cropped-frame pixels. The
     tracker is reset at every scene cut, so no track spans one. Never modifies
-    the frame it is given.
+    the frame it is given. Cropped frames queue and go to the detector
+    detection.BATCH_SIZE at a time (fp16 on CUDA); finish(), which result()
+    calls, predicts the last partial batch.
     """
 
     last_index = None   # reads to the end of the file, like moments.ShiftMeter
@@ -164,6 +166,7 @@ class TrackSampler:
         self.frame_width = self.frame_height = 0
         self._previous_hist = None
         self._next_t = 0.0
+        self._queue: list[tuple[int, object, bool]] = []
 
     def wants(self, index: int) -> bool:
         if self.frames >= TRACK_MAX_FRAMES:
@@ -190,22 +193,46 @@ class TrackSampler:
         small = cv2.resize(frame, (moments.JOLT_WIDTH, max(1, round(height * moments.JOLT_WIDTH / width))))
         hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_BGR2HSV)], [0, 1], None, [16, 16], [0, 180, 0, 256])
         cv2.normalize(hist, hist)
-        if self._previous_hist is not None and \
-                cv2.compareHist(self._previous_hist, hist, cv2.HISTCMP_CORREL) < moments.CUT_MAX_CORRELATION:
-            self.tracker.reset()
+        cut = self._previous_hist is not None and \
+            cv2.compareHist(self._previous_hist, hist, cv2.HISTCMP_CORREL) < moments.CUT_MAX_CORRELATION
+        if cut:
             self.cuts += 1
         self._previous_hist = hist
 
-        found = []
-        for prediction in self.model.predict(frame, conf=detection.DEFAULT_CONFIDENCE, device=self.device,
-                                             verbose=False):
+        # The detector runs BATCH_SIZE frames at a time; the cut's tracker reset
+        # waits for the flush so it lands just before this frame's update.
+        self._queue.append((index, frame, bool(cut)))
+        if len(self._queue) >= detection.BATCH_SIZE:
+            self._flush()
+
+    def finish(self) -> None:
+        """Predict whatever is still queued."""
+        if self._queue:
+            self._flush()
+
+    def _flush(self) -> None:
+        import detection
+
+        batch, self._queue = self._queue, []
+        results = list(self.model.predict(
+            [frame for _, frame, _ in batch], conf=detection.DEFAULT_CONFIDENCE, device=self.device,
+            half=(self.device == 'cuda'), verbose=False))
+        if len(results) != len(batch):
+            # Zipping a short list would shift every later box onto the wrong time.
+            raise RuntimeError(f'The detector returned {len(results)} results for {len(batch)} frames.')
+
+        for (index, _, cut), prediction in zip(batch, results):
+            if cut:
+                self.tracker.reset()
+            found = []
             for item in prediction.boxes:
                 raw = prediction.names[int(item.cls)]
                 label = detection.CLASS_ALIASES.get(raw, raw)
                 found.append((label, float(item.conf), tuple(float(v) for v in item.xyxy[0].tolist())))
-        self.tracker.update(index / self.fps, found)
+            self.tracker.update(index / self.fps, found)
 
     def result(self) -> dict:
+        self.finish()
         if not self.frames:
             raise RuntimeError('Could not read any frames for tracking.')
         return {
