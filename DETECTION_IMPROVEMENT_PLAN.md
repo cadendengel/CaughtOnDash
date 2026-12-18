@@ -1,5 +1,17 @@
 # Making the analyzer better — a plan, not a tweak
 
+> **Status (2026-12-18): the main steps below have shipped.** The BDD100K
+> detector (`detect-2.0`, yolo26s trained on BDD100K) and the egomotion signal
+> are both in `desktop_worker/analyzer/detection.py`. The verdict is now
+> **landscape AND (road objects OR forward/rearward egomotion)**: either signal
+> is enough, so an empty road passes on egomotion and busy traffic passes on
+> objects. Measured on our labeled clips (from `desktop_worker/analyzer/README.md`):
+> 14/14 driving clips correct, 9/11 others rejected. The current analyzer
+> version is `detect-4.6`. The analysis below is kept as history of why these
+> changes were made; it describes the verdict as it was *before* they shipped.
+> What is still open is marked in "If egomotion proves insufficient" and
+> "Recommended sequence".
+
 ## The problem, precisely
 
 The dashcam classifier decides `looks_like_dashcam` from two signals
@@ -66,8 +78,8 @@ static).
 ### If egomotion proves insufficient
 
 Fallbacks, in increasing cost:
-- Upgrade the detector (YOLOv8n → v8s/m) for fewer misses and fewer
-  hallucinations at a saner confidence.
+- ~~Upgrade the detector~~ — **done**: the detector is now yolo26s trained on
+  BDD100K, a driving dataset (`detect-2.0`), instead of the COCO YOLOv8n.
 - Confidence-weight the object share instead of a hard count.
 - Fine-tune a small scene classifier on labeled dashcam frames (the highest
   ceiling, the most effort).
@@ -83,8 +95,14 @@ safely iterable, which is the precondition for "ever-improving."
 
 ## Recommended sequence
 
-1. **Label a small ground-truth set** from our own clips (dashcam / not) — needed
-   to measure any change honestly. Without it, every tweak is a guess.
-2. **Prototype the egomotion score** in `detection.py`, measure against the set.
-3. If it clears the bar, ship it as `detect-2.0`, requeue-all, spot-check.
-4. Keep the object signal as corroboration, never the sole gate.
+1. ~~**Label a small ground-truth set** from our own clips (dashcam / not) — needed
+   to measure any change honestly. Without it, every tweak is a guess.~~
+   **Done**: 14 driving clips and 11 others.
+2. ~~**Prototype the egomotion score** in `detection.py`, measure against the set.~~
+   **Done**: 14/14 driving, 9/11 others.
+3. ~~If it clears the bar, ship it as `detect-2.0`, requeue-all, spot-check.~~
+   **Done**: shipped; the analyzer is now at `detect-4.6`.
+4. Keep the object signal as corroboration, never the sole gate. **Shipped
+   differently**: the object signal is not only corroboration but one of two
+   sufficient signals (road objects OR egomotion), both behind the landscape
+   check.

@@ -73,18 +73,20 @@ default, so a misconfigured worker still runs rather than failing to start.
 
 A heartbeat goes out every 10 seconds throughout, carrying the current stage and
 progress. A worker that dies mid-job leaves its video in `processing`; the
-backend treats that as stale after five minutes and lets it be re-queued.
+backend treats that as stale after two minutes (`STALE_PROCESSING_MINUTES` in
+`backend/apps/videos/worker_services.py`) and lets it be re-queued.
 
 ## What the analyzer reports
 
 Real container metadata — resolution, fps, frame count, duration — and object
-tags detected with YOLOv8n over sampled frames. Detected tags are published to
-the video's `tags` with source `ai`, which is what the feed renders and what
-search indexes.
+tags detected over sampled frames with yolo26s trained on BDD100K, a driving
+dataset (`shravanda/yolo26-bdd100k`, shipped as `detect-2.0.pt`). Detected tags
+are published to the video's `tags` with source `ai`, which is what the feed
+renders and what search indexes.
 
-`events` is deliberately empty. Locating an incident in time is a different
-problem from recognising objects, and timestamps that were never measured would
-be worse than none.
+`events` list each detected tag once, at the time it was first seen. That is an
+observation of what was on screen and when, not incident detection. The fields
+are described in [`analyzer/README.md`](analyzer/README.md).
 
 ## Logs
 
