@@ -372,6 +372,10 @@ describe('App: replying from the Admin list', () => {
     window.history.pushState({}, '', '/')
   })
 
+  // The Admin button only shows once App has awaited POST /api/auth/bootstrap/,
+  // then read GET /api/auth/me/. Under a loaded full run that chain can take
+  // longer than Testing Library's default 1000 ms, so the waits below are
+  // explicit and the test has a timeout that fits them.
   it('reloads that video’s comments so the reply appears', async () => {
     const VIDEO = {
       id: 'v-1',
@@ -383,10 +387,20 @@ describe('App: replying from the Admin list', () => {
     }
     const parent = { id: 'c1', text: 'Original comment', username: 'driver', replies: [] }
     let thread = [parent]
+    let meRead = false
     const ok = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body })
     globalThis.fetch = vi.fn((url, options = {}) => {
       const target = String(url)
-      if (target.includes('/api/auth/me/')) return ok({ is_admin: true })
+      if (target.includes('/api/auth/me/')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => {
+            meRead = true
+            return { is_admin: true }
+          },
+        })
+      }
       if (target.includes('/api/videos/admin/all/')) return ok({ count: 1, total: 1, items: [VIDEO] })
       if (target.includes('/api/videos/admin/moderation/')) return ok({ counts: { total: 0 }, groups: {} })
       if (target.includes('/api/videos/v-1/comments/')) {
@@ -402,9 +416,12 @@ describe('App: replying from the Admin list', () => {
     })
 
     render(<App />)
-    fireEvent.click(await screen.findByRole('button', { name: /^admin$/i }))
-    await screen.findByRole('heading', { name: 'Admin' })
-    await screen.findByText('Original comment')
+    // Wait until the /api/auth/me/ answer has been read before looking for
+    // the Admin button it unlocks.
+    await vi.waitFor(() => expect(meRead).toBe(true), { timeout: 5000 })
+    fireEvent.click(await screen.findByRole('button', { name: /^admin$/i }, { timeout: 5000 }))
+    await screen.findByRole('heading', { name: 'Admin' }, { timeout: 5000 })
+    await screen.findByText('Original comment', {}, { timeout: 5000 })
 
     fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
     fireEvent.change(screen.getByPlaceholderText('Reply to @driver'), { target: { value: 'Admin reply' } })
@@ -412,8 +429,11 @@ describe('App: replying from the Admin list', () => {
 
     // Wait for the composer to close: React mirrors a textarea's value into
     // its text, so the draft itself would satisfy findByText.
-    await vi.waitFor(() => expect(screen.queryByPlaceholderText('Reply to @driver')).toBeNull())
-    expect(await screen.findByText('Admin reply')).toBeTruthy()
+    await vi.waitFor(
+      () => expect(screen.queryByPlaceholderText('Reply to @driver')).toBeNull(),
+      { timeout: 5000 },
+    )
+    expect(await screen.findByText('Admin reply', {}, { timeout: 5000 })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Admin' })).toBeTruthy()
-  })
+  }, 15000)
 })
