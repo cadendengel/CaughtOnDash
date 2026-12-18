@@ -5,6 +5,7 @@ import { useRef } from 'react'
 import { CommentNode } from '../comments/CommentNode'
 import { CommentsLoadError } from '../comments/CommentsLoadError'
 import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from '../components/VideoInfo'
+import { COMMENT_MAX_LENGTH } from '../textLimits'
 import { getDisplayName, getHandle } from '../videoFormat'
 import {
   ACTION_ROW,
@@ -218,6 +219,7 @@ export function VideoDetailPage({
             onChange={(event) => comments.setCommentDraft(video.id, event.target.value)}
             rows="3"
             placeholder="Add a comment..."
+            maxLength={COMMENT_MAX_LENGTH}
           />
           <button type="submit" className={PRIMARY_BTN} disabled={comments.commentLoadingByPostId[video.id]}>
             {comments.commentLoadingByPostId[video.id] ? 'Posting...' : 'Post comment'}

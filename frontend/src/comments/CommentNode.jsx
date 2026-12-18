@@ -8,6 +8,7 @@ import {
   PRIMARY_BTN,
   SECONDARY_BTN,
 } from '../ui'
+import { COMMENT_MAX_LENGTH } from '../textLimits'
 import { formatTimestamp, getDisplayName, getHandle } from '../videoFormat'
 
 // One comment card with its reply composer and replies. comments is the
@@ -72,6 +73,7 @@ export function CommentNode({ comment, videoId, depth = 0, showAdminActions = fa
             onChange={(event) => comments.setReplyDraft(comment.id, event.target.value)}
             rows="2"
             placeholder={`Reply to @${handle}`}
+            maxLength={COMMENT_MAX_LENGTH}
           />
           <div className="mt-0 flex flex-wrap gap-2">
             <button type="submit" className={`${PRIMARY_BTN} mt-0 justify-self-start`} disabled={comments.replyLoadingByCommentId[comment.id]}>

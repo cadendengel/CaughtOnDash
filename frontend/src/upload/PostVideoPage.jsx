@@ -15,6 +15,7 @@ import {
   UPLOAD_FIELDS,
   VISIBILITY_OPTIONS,
 } from '../ui'
+import { DESCRIPTION_MAX_LENGTH } from '../textLimits'
 import { MAX_UPLOAD_BYTES } from '../uploadLimits'
 import { getTagColorClass } from '../videoFormat'
 
@@ -47,6 +48,7 @@ export function PostVideoPage({ form, onBack }) {
             onChange={(event) => form.setUploadDescription(event.target.value)}
             placeholder="Tell people what happened..."
             rows="4"
+            maxLength={DESCRIPTION_MAX_LENGTH}
           />
         </label>
 
