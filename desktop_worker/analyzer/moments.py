@@ -404,13 +404,32 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
 
 # --- Orchestration ----------------------------------------------------------
 
+def rank_candidates(audio: list[dict], jolt: list[dict],
+                    looks_like_dashcam: bool = True) -> tuple[list[dict], list[dict]]:
+    """Split the candidates into (moments, possible).
+
+    On dashcam footage the strong ones are moments and the weaker ones, below
+    MIN_SCORE, are possible. On footage judged not to be dashcam footage no
+    candidate is a full moment: each one scoring at least MIN_POSSIBLE_SCORE is
+    listed as possible, strongest first, whatever its score, so a reviewer still
+    sees the times without the images.
+    """
+    if not looks_like_dashcam:
+        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE)
+    moments = find_moments(audio, jolt)
+    possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments)
+                if m['score'] < MIN_SCORE]
+    return moments, possible
+
+
 def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str = 'cpu',
-         log=lambda message: None) -> tuple[dict, list[dict]]:
+         log=lambda message: None, looks_like_dashcam: bool = True) -> tuple[dict, list[dict]]:
     """Measure, score, and write images for each candidate moment.
 
     Returns (summary, artifacts). The summary goes in `private`; it says which
     signals were available, so "no moments" from a silent clip is not read as
-    "nothing happened".
+    "nothing happened". With looks_like_dashcam False no moment gets images:
+    the candidates are listed as possible and the summary says it demoted them.
     """
     import os
 
@@ -436,9 +455,8 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
         shifts, cuts = measure_shifts(capture, fps, box)
         audio = usable_events(audio, duration, cuts)
         jolt = usable_events(jolt_scores(shifts), duration, cuts)
-        moments = find_moments(audio, jolt)
-        possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments)
-                    if m['score'] < MIN_SCORE]
+        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam)
+        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt))
 
         for number, moment in enumerate(moments, start=1):
             t = moment['t_seconds']
@@ -500,4 +518,6 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
         'moments': moments,
         'possible': possible,
     }
+    if not looks_like_dashcam:
+        summary['demoted'] = {'reason': 'not dashcam footage', 'count': demoted_count}
     return summary, artifacts

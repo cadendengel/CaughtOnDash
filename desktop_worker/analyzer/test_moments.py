@@ -128,6 +128,40 @@ class FusionTests(unittest.TestCase):
         self.assertEqual(found, sorted(found, key=lambda m: m['t_seconds']))
 
 
+class RankCandidatesTests(unittest.TestCase):
+    def test_the_collision_is_a_moment_on_dashcam_footage_and_only_possible_otherwise(self):
+        audio, jolt = [_audio(26.1, 6.6, 0.717)], [_jolt(26.2, 15.2, 1.0)]
+        found, possible = moments.rank_candidates(audio, jolt, True)
+        self.assertEqual([(m['t_seconds'], m['score']) for m in found], [(26.1, 0.91)])
+        self.assertEqual(possible, [])
+        found, possible = moments.rank_candidates(audio, jolt, False)
+        self.assertEqual(found, [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in possible], [(26.1, 0.91)])
+
+    def test_dashcam_is_the_default(self):
+        audio, jolt = [_audio(26.1, 6.6, 0.717)], [_jolt(26.2, 15.2, 1.0)]
+        self.assertEqual(moments.rank_candidates(audio, jolt), moments.rank_candidates(audio, jolt, True))
+
+    def test_a_weak_candidate_is_possible_either_way(self):
+        audio, jolt = [_audio(15.7, 3.5, 0.1)], [_jolt(16.5, 9.2, 0.65)]
+        on_dashcam = moments.rank_candidates(audio, jolt, True)
+        self.assertEqual(on_dashcam[0], [])
+        self.assertEqual([m['t_seconds'] for m in on_dashcam[1]], [15.7])
+        self.assertEqual(moments.rank_candidates(audio, jolt, False), on_dashcam)
+
+    def test_no_signals_means_nothing_either_way(self):
+        self.assertEqual(moments.rank_candidates([], [], True), ([], []))
+        self.assertEqual(moments.rank_candidates([], [], False), ([], []))
+
+    def test_demoted_list_is_the_strongest_few(self):
+        times = (10.0, 30.0, 50.0, 70.0, 90.0)
+        audio = [_audio(t, 8, 1.0) for t in times]
+        jolt = [_jolt(t, 12, 1.0) for t in times]
+        found, possible = moments.rank_candidates(audio, jolt, False)
+        self.assertEqual(found, [])
+        self.assertEqual(len(possible), moments.MAX_POSSIBLE)
+
+
 class CorpusFailureModeTests(unittest.TestCase):
     """The false alarms found reviewing the production corpus, one each."""
 
