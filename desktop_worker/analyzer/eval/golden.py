@@ -120,7 +120,8 @@ def read_manifest(data: Path) -> list[dict]:
 def _video_rows(videos: Path) -> list[dict]:
     if not videos.is_dir():
         raise SystemExit(f'{videos}: not a folder')
-    files = sorted(p for p in videos.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
+    files = sorted((p for p in videos.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS),
+                   key=lambda p: (p.name.lower(), p.name))
     return [{'clip_id': p.stem, 'path': str(p.resolve()), 'source': 'own', 'label': '',
              'event_seconds': '', 'dashcam': '', 'notes': ''} for p in files]
 
