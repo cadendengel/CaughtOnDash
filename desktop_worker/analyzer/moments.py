@@ -146,6 +146,22 @@ def audio_rises(samples, rate: int = AUDIO_RATE) -> list[dict]:
     return events
 
 
+def audio_signal(samples, rate: int = AUDIO_RATE) -> str:
+    """How the clip's audio was measured: 'unavailable', 'silent' or 'measured'.
+
+    'silent' means the loudest sample of the whole track is below
+    AUDIO_SILENT_DBFS -- the floor audio_rises uses, over a peak that can only
+    be as high or higher than its windowed one, so audio_rises returns [] for
+    every track called silent. A muted dashcam clip lands here.
+    """
+    import numpy as np
+
+    if samples is None or len(samples) == 0:
+        return 'unavailable'
+    peak = 20 * np.log10(float(np.abs(np.asarray(samples, dtype=np.float32)).max()) + 1e-9)
+    return 'silent' if peak < AUDIO_SILENT_DBFS else 'measured'
+
+
 def jolt_scores(shifts: list[tuple[float, float, float, float]]) -> list[dict]:
     """Sudden changes in whole-image shift.
 
@@ -440,6 +456,9 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
 
     audio_samples = read_audio(path)
     audio = audio_rises(audio_samples) if audio_samples is not None and len(audio_samples) else []
+    audio_state = audio_signal(audio_samples)
+    if audio_state == 'silent':
+        log('Audio track is silent (below -60 dBFS throughout); only camera movement was measured.')
 
     capture = cv2.VideoCapture(path)
     if not capture.isOpened():
@@ -508,7 +527,7 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     summary = {
         'available': True,
         'signals': {
-            'audio': 'measured' if audio_samples is not None and len(audio_samples) else 'unavailable',
+            'audio': audio_state,
             'jolt': 'measured',
             'closest_vehicle': 'measured' if model is not None else 'unavailable',
             # An edited clip -- cuts between shots -- is not continuous footage,

@@ -206,7 +206,9 @@ reported and skipped.
   frames, and -- when the detection model is loaded -- the closest vehicle
   measured and cropped with its box in the file's pixels. Weaker candidates
   are listed as `possible`, without images. `signals` says which were
-  measured, so no moments on a muted clip is not read as "nothing happened".
+  measured: `signals.audio` is `measured`, `silent` (the track never rises
+  above -60 dBFS, so it can back no moment) or `unavailable` (no audio
+  track), so no moments on a muted clip is not read as "nothing happened".
   When `metadata.classification.looks_like_dashcam` is false, every candidate
   is listed as `possible` (strongest first, at most three, no images or
   vehicle crops) and `private.moments.demoted` says so, with the count that

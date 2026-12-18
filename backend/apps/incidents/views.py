@@ -7,7 +7,7 @@ import uuid
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
-from django.http import HttpResponse, JsonResponse
+from django.http import FileResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
@@ -228,6 +228,14 @@ def incident_photos_view(request, video_id):
     if not (is_owner or is_admin):
         return _not_found()
 
+    # Plate crops and worker images are other kinds and do not count. Reports
+    # saved over the limit keep their photos; only new uploads are refused.
+    # A plain count, not locked: two simultaneous uploads may reach 21.
+    if EvidenceArtifact.objects.filter(video=video, kind='photo').count() >= photos.MAX_PHOTOS_PER_REPORT:
+        return JsonResponse(
+            {'detail': f'Reports hold at most {photos.MAX_PHOTOS_PER_REPORT} photos. Remove one to add another.'},
+            status=400)
+
     upload = request.FILES.get('file')
     if upload is None:
         return JsonResponse({'detail': 'file is required.'}, status=400)
@@ -370,14 +378,14 @@ def incident_export_view(request, video_id):
     for artifact in payload['artifacts']:
         artifact['storage_path'] = paths.get(uuid.UUID(artifact['id']), '')
 
-    data, missing = export.build_zip(video, payload, download_private_bytes)
+    zip_file, missing = export.build_zip(video, payload, download_private_bytes)
     if missing:
         logger.warning('Export for %s left out %d file(s)', video.id, len(missing))
 
-    response = HttpResponse(data, content_type='application/zip')
+    # FileResponse closes (and so deletes) the temp file when the response is closed.
     stamp = timezone.now().strftime('%Y%m%d-%H%M%S')
-    response['Content-Disposition'] = f'attachment; filename="incident-{video.id}-{stamp}.zip"'
-    return response
+    return FileResponse(zip_file, as_attachment=True, filename=f'incident-{video.id}-{stamp}.zip',
+                        content_type='application/zip')
 
 
 # How close a label's time must be to a listed moment's: they come from the

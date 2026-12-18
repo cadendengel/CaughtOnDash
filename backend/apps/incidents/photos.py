@@ -17,6 +17,7 @@ import threading
 from datetime import datetime
 
 MAX_PHOTO_BYTES = 40 * 1024 * 1024
+MAX_PHOTOS_PER_REPORT = 20   # kind='photo' rows one video's report holds
 PREVIEW_MAX_SIDE = 2048
 PREVIEW_QUALITY = 85
 

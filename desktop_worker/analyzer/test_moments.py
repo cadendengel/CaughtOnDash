@@ -6,6 +6,7 @@ model. The numbers in the fusion tests are the ones measured on the
 """
 
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -49,6 +50,24 @@ class AudioTests(unittest.TestCase):
     def test_silence_is_no_audio_rather_than_no_events(self):
         self.assertEqual(moments.audio_rises(np.zeros(RATE * 5, dtype=np.float32)), [])
         self.assertEqual(moments.audio_rises(np.zeros(10, dtype=np.float32)), [])
+
+    def test_missing_audio_is_unavailable(self):
+        self.assertEqual(moments.audio_signal(None), 'unavailable')
+        self.assertEqual(moments.audio_signal(np.array([], dtype=np.float32)), 'unavailable')
+
+    def test_a_muted_or_near_silent_track_is_silent(self):
+        self.assertEqual(moments.audio_signal(np.zeros(5 * RATE, dtype=np.float32)), 'silent')
+        self.assertEqual(moments.audio_signal(_noise(5, level=0.0005)), 'silent')   # about -66 dBFS
+        self.assertEqual(moments.audio_signal(np.zeros(10, dtype=np.float32)), 'silent')
+
+    def test_road_noise_is_measured(self):
+        self.assertEqual(moments.audio_signal(_noise(5, level=0.1)), 'measured')
+
+    def test_a_silent_track_never_has_audio_rises(self):
+        for samples in (np.zeros(5 * RATE, dtype=np.float32), _noise(5, level=0.0005),
+                        _noise(5, level=0.0009, seed=3), np.zeros(10, dtype=np.float32)):
+            self.assertEqual(moments.audio_signal(samples), 'silent')
+            self.assertEqual(moments.audio_rises(samples), [])
 
 
 class JoltTests(unittest.TestCase):
@@ -286,6 +305,39 @@ class ClosestApproachTests(unittest.TestCase):
                 capture, Empty(), 'cpu', {'t_seconds': 3.0}, self.metadata, None))
         finally:
             capture.release()
+
+
+class FindAudioSignalTests(unittest.TestCase):
+    """find() on a small synthetic clip, with the audio patched in (no ffmpeg)."""
+
+    setUp = ClosestApproachTests.setUp
+    tearDown = ClosestApproachTests.tearDown
+
+    def _find(self, samples):
+        messages = []
+        with mock.patch.object(moments, 'read_audio', return_value=samples):
+            summary, _ = moments.find(self.path, self.metadata, None, model=None, log=messages.append)
+        return summary, messages
+
+    def test_a_muted_clip_reports_its_audio_as_silent(self):
+        summary, messages = self._find(np.zeros(5 * RATE, dtype=np.float32))
+        self.assertIs(summary['available'], True)
+        self.assertEqual(summary['signals']['audio'], 'silent')
+        self.assertEqual(summary['signals']['jolt'], 'measured')
+        self.assertEqual(summary['signals']['closest_vehicle'], 'unavailable')
+        self.assertEqual(summary['moments'], [])
+        self.assertEqual(messages.count(
+            'Audio track is silent (below -60 dBFS throughout); only camera movement was measured.'), 1)
+
+    def test_audible_audio_is_still_measured(self):
+        summary, messages = self._find(_noise(5, level=0.1))
+        self.assertEqual(summary['signals']['audio'], 'measured')
+        self.assertFalse(any('silent' in m for m in messages))
+
+    def test_missing_audio_is_still_unavailable(self):
+        summary, messages = self._find(None)
+        self.assertEqual(summary['signals']['audio'], 'unavailable')
+        self.assertFalse(any('silent' in m for m in messages))
 
 
 if __name__ == '__main__':
