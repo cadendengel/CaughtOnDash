@@ -69,6 +69,9 @@ JOLT_MIN_Z = 4.0
 JOLT_FULL_Z = 12.0
 
 AGREE_SECONDS = 1.0
+# The video model scores a 2 s window and anticipates the event, so its peak
+# can lead the sound or jolt by more than a second.
+VISION_AGREE_SECONDS = 2.0
 # The most either signal can contribute alone -- below MIN_SCORE, so a moment
 # needs both. Two signals at this strength combine to 0.91.
 SINGLE_SIGNAL_MAX = 0.7
@@ -232,8 +235,8 @@ def burst_window(t: float, duration: float, span: float = BURST_SPAN_SECONDS) ->
     return start, start + width
 
 
-def _strongest_near(events: list[dict], t: float) -> dict | None:
-    near = [event for event in events if abs(event['t_seconds'] - t) <= AGREE_SECONDS]
+def _strongest_near(events: list[dict], t: float, window: float = AGREE_SECONDS) -> dict | None:
+    near = [event for event in events if abs(event['t_seconds'] - t) <= window]
     return max(near, key=lambda event: event['strength'], default=None)
 
 
