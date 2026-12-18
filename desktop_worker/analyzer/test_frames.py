@@ -7,7 +7,6 @@ import os
 import shutil
 import tempfile
 import unittest
-from contextlib import contextmanager
 from unittest import mock
 
 import cv2
@@ -16,6 +15,7 @@ import numpy as np
 import evidence
 import frames
 import moments
+from capture_recording import REAL_CAPTURE, RecordingCapture, recording
 from test_eval_nexar import _knocked_clip
 
 
@@ -111,59 +111,7 @@ class _Collect:
         self.taken.append((index, frame))
 
 
-_RealCapture = cv2.VideoCapture
-
-
-class _RecordingCapture:
-    """A real cv2.VideoCapture that counts set() and grab() calls."""
-
-    def __init__(self, *args, during_scan=False):
-        self._capture = _RealCapture(*args)
-        self.during_scan = during_scan
-        self.set_calls = 0
-        self.grab_calls = 0
-        self.retrieve_calls = 0
-        self.fail_retrieve = set()   # which retrieve() calls (1-based) report failure
-
-    def retrieve(self, *args):
-        self.retrieve_calls += 1
-        if self.retrieve_calls in self.fail_retrieve:
-            return False, None
-        return self._capture.retrieve(*args)
-
-    def set(self, *args):
-        self.set_calls += 1
-        return self._capture.set(*args)
-
-    def grab(self):
-        self.grab_calls += 1
-        return self._capture.grab()
-
-    def __getattr__(self, name):
-        return getattr(self._capture, name)
-
-
-@contextmanager
-def _recording():
-    """Patch cv2.VideoCapture; yield every capture made, tagged if frames.scan made it."""
-    made = []
-    state = {'in_scan': False}
-    real_scan = frames.scan
-
-    def factory(*args):
-        capture = _RecordingCapture(*args, during_scan=state['in_scan'])
-        made.append(capture)
-        return capture
-
-    def scan(*args, **kwargs):
-        state['in_scan'] = True
-        try:
-            return real_scan(*args, **kwargs)
-        finally:
-            state['in_scan'] = False
-
-    with mock.patch('cv2.VideoCapture', factory), mock.patch.object(frames, 'scan', scan):
-        yield made
+_recording = recording
 
 
 class _ClipTest(unittest.TestCase):
@@ -184,7 +132,7 @@ class ScanTests(_ClipTest):
         _random_clip(self.clip, count=60)
 
     def _seeked(self, index):
-        capture = _RealCapture(self.clip)
+        capture = REAL_CAPTURE(self.clip)
         try:
             capture.set(cv2.CAP_PROP_POS_FRAMES, index)
             ok, frame = capture.read()
@@ -232,7 +180,7 @@ class ScanTests(_ClipTest):
 
     def test_a_failed_retrieve_is_skipped(self):
         consumer = _Collect({1, 2, 3}, last_index=3)
-        capture = _RecordingCapture(self.clip)
+        capture = RecordingCapture(self.clip)
         capture.fail_retrieve = {2}
         with mock.patch('cv2.VideoCapture', lambda *args: capture):
             grabbed = frames.scan(self.clip, [consumer])
@@ -260,7 +208,7 @@ class ScanTests(_ClipTest):
 
 class ShiftTests(_ClipTest):  # AC-3
     def _check_unchanged(self, clip, fps, expect_cuts):
-        capture = _RealCapture(clip)
+        capture = REAL_CAPTURE(clip)
         try:
             expected = _old_measure_shifts(capture, fps, None)
             via_wrapper = moments.measure_shifts(capture, fps, None)
@@ -294,7 +242,7 @@ class ShiftTests(_ClipTest):  # AC-3
     def test_unknown_fps_defaults_to_30(self):
         clip = self.path('knock.mp4')
         _knocked_clip(clip)
-        capture = _RealCapture(clip)
+        capture = REAL_CAPTURE(clip)
         try:
             expected = _old_measure_shifts(capture, 0, None)
         finally:
@@ -307,7 +255,7 @@ class ShiftTests(_ClipTest):  # AC-3
     def test_measure_shifts_rewinds_a_capture_moved_by_a_seek(self):
         clip = self.path('knock.mp4')
         _knocked_clip(clip)
-        capture = _RealCapture(clip)
+        capture = REAL_CAPTURE(clip)
         try:
             expected = _old_measure_shifts(capture, 30.0, None)
             capture.set(cv2.CAP_PROP_POS_FRAMES, 90)   # as content_box leaves it
@@ -375,7 +323,7 @@ class ContactSheetTests(_ClipTest):
         indices = evidence.contact_sheet_indices(100, 10.0)
         self.assertEqual([label for _, label in captured['frames']],
                          [evidence.format_timestamp(i / 10.0) for i in indices])
-        capture = _RealCapture(self.clip)
+        capture = REAL_CAPTURE(self.clip)
         try:
             for (tile, _), index in zip(captured['frames'], indices):
                 capture.set(cv2.CAP_PROP_POS_FRAMES, index)
