@@ -270,6 +270,139 @@ class TrackClipTests(unittest.TestCase):
                                 _FakeModel(), 'cpu')
 
 
+def _track(boxes, label='car', track_id=1, confirmed=True, start=0.0, step=0.2):
+    """A track with one (x1, y1, x2, y2) box per 5 fps sample from `start`."""
+    return {'id': track_id, 'label': label, 'confirmed': confirmed,
+            'observations': [{'t_seconds': round(start + i * step, 3), 'bbox': [float(v) for v in box],
+                              'confidence': 0.9} for i, box in enumerate(boxes)]}
+
+
+def _result(*tracks, frames=31, fps=5.0):
+    """A 1000x1000 track_clip result; 31 frames at 5 fps end at 6.0 s."""
+    return {'available': True, 'fps': fps, 'frames': frames, 'cuts': 0,
+            'frame_width': 1000, 'frame_height': 1000, 'tracks': list(tracks)}
+
+
+def _centred(height, cx=500, top=300, aspect=1.0):
+    width = height * aspect
+    return (cx - width / 2, top, cx + width / 2, top + height)
+
+
+class NearMissTests(unittest.TestCase):
+    def test_a_fast_growing_car_is_closing_with_a_ttc(self):
+        # Steady at 20% of the frame height, then 20% -> 45% over 1.2 s, then steady.
+        heights = []
+        for i in range(31):
+            t = i * 0.2
+            heights.append(200 if t <= 3.0 else 450 if t >= 4.2 else 200 + 250 * (t - 3.0) / 1.2)
+        events = tracking.near_miss_events(_result(_track([_centred(h) for h in heights])))
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event['kind'], 'closing')
+        self.assertEqual((event['label'], event['track_id']), ('car', 1))
+        self.assertLessEqual(event['ttc_seconds'], tracking.TTC_MAX_SECONDS)
+        self.assertGreater(event['strength'], 0)
+        self.assertTrue(3.0 < event['t_seconds'] <= 4.4, event)
+        self.assertEqual(set(event), {'t_seconds', 'kind', 'label', 'track_id', 'ttc_seconds',
+                                      'frame_share', 'strength'})
+        self.assertAlmostEqual(event['strength'], round(min(1.0, (2.0 - event['ttc_seconds']) / 1.5), 3), places=2)
+
+    def test_steady_following_is_not_a_near_miss(self):
+        # 300 px +-2% jitter for 5 s (26 samples), ending at the clip's sampled end.
+        jitter = [0, 6, -6, 3, -3, 6, 0, -6, 4, -4, 6, -2, 2, -6, 5, 0, -5, 6, -6, 3, 0, -3, 6, -6, 2, 0]
+        track = _track([_centred(300 + j) for j in jitter])
+        self.assertEqual(tracking.near_miss_events(_result(track, frames=26)), [])
+
+    def test_one_noisy_jump_does_not_trigger_closing(self):
+        heights = [300] * 26
+        heights[12] = 390   # +30% for a single frame
+        track = _track([_centred(h) for h in heights])
+        events = tracking.near_miss_events(_result(track, frames=26))
+        self.assertEqual([e for e in events if e['kind'] == 'closing'], [])
+
+    def test_a_small_box_is_never_closing(self):
+        # Doubling every 0.6 s, but under 10% of the frame height throughout.
+        track = _track([_centred(8 * 2 ** (i * 0.2 / 0.6)) for i in range(11)])
+        self.assertEqual(tracking.near_miss_events(_result(track, frames=11)), [])
+
+    def test_a_cut_in_across_the_lane_is_flagged(self):
+        # 20% of the frame wide; centre at 0.1W for 1 s, then to 0.5W within 0.8 s, then held.
+        centres = [100] * 5 + [100 + 100 * k for k in range(5)] + [500] * 11
+        track = _track([(c - 100, 400, c + 100, 500) for c in centres])
+        events = tracking.near_miss_events(_result(track, frames=21))
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event['kind'], 'cut_in')
+        self.assertNotIn('ttc_seconds', event)
+        # The first sample inside the middle third: centre 400 at t = 1.6 s.
+        self.assertEqual(event['t_seconds'], 1.6)
+        self.assertEqual(event['strength'], 0.25)   # ramp(0.20, 0.15, 0.35)
+        self.assertEqual(event['frame_share'], 0.02)
+
+    def test_a_narrow_box_or_one_staying_aside_is_not_a_cut_in(self):
+        # 10% of the frame wide: a distant car, whatever it does.
+        narrow = _track([(c - 50, 400, c + 50, 500) for c in [100] * 5 + [100 + 100 * k for k in range(5)]
+                         + [500] * 11])
+        # Wide, moving, but never into the middle third.
+        aside = _track([(c - 100, 400, c + 100, 500) for c in [100 + 10 * k for k in range(21)]], track_id=2)
+        self.assertEqual(tracking.near_miss_events(_result(narrow, aside, frames=21)), [])
+
+    def test_a_close_car_vanishing_mid_frame_is_flagged(self):
+        # 400 x 500 of 1000 x 1000: 20% of the frame, gone at 3.0 s of a 6 s clip.
+        track = _track([(300, 300, 700, 800)] * 16)
+        events = tracking.near_miss_events(_result(track))
+        self.assertEqual(events, [{'t_seconds': 3.0, 'kind': 'vanished_close', 'label': 'car', 'track_id': 1,
+                                   'frame_share': 0.2, 'strength': 0.5}])
+
+    def test_a_car_leaving_at_an_edge_is_passing_not_vanishing(self):
+        boxes = [(300, 300, 700, 800)] * 15
+        right = _track(boxes + [(590, 300, 990, 800)])
+        left = _track(boxes + [(15, 300, 415, 800)], track_id=2)
+        bottom = _track(boxes + [(300, 485, 700, 985)], track_id=3)
+        self.assertEqual(tracking.near_miss_events(_result(right, left, bottom)), [])
+
+    def test_a_track_ending_near_the_clip_end_or_small_is_not_vanished(self):
+        late = _track([(300, 300, 700, 800)] * 27)                         # ends at 5.2 s of 6.0
+        small = _track([(400, 400, 600, 800)] * 10, track_id=2)            # 8% of the frame
+        self.assertEqual(tracking.near_miss_events(_result(late, small)), [])
+
+    def test_without_frames_the_clip_end_is_the_last_observation(self):
+        gone = _track([(300, 300, 700, 800)] * 16)
+        other = _track([(100, 100, 150, 150)] * 31, track_id=2)            # seen until 6.0 s
+        result = _result(gone, other)
+        del result['frames'], result['fps']
+        self.assertEqual([e['kind'] for e in tracking.near_miss_events(result)], ['vanished_close'])
+
+    def test_each_track_gives_only_its_strongest_event(self):
+        # Closes fast (strength ~1) and then vanishes mid-frame at 30% (strength 1): closing wins the tie.
+        heights = [200] * 10 + [200 * 1.6 ** k for k in range(1, 4)]
+        track = _track([_centred(h, top=100, aspect=1.0) for h in heights])
+        events = tracking.near_miss_events(_result(track))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['kind'], 'closing')
+
+    def test_events_from_several_tracks_are_in_time_order(self):
+        late = _track([(300, 300, 700, 800)] * 21, track_id=1)             # vanishes at 4.0 s
+        early = _track([(320, 300, 720, 800)] * 11, track_id=2, label='truck')   # vanishes at 2.0 s
+        events = tracking.near_miss_events(_result(late, early))
+        self.assertEqual([(e['t_seconds'], e['track_id'], e['label']) for e in events],
+                         [(2.0, 2, 'truck'), (4.0, 1, 'car')])
+
+    def test_unconfirmed_static_and_missing_tracking_give_nothing(self):
+        two = _track([(300, 300, 700, 800)] * 2, confirmed=False)
+        sign = _track([_centred(100 * 1.5 ** k) for k in range(6)], label='traffic sign', track_id=2)
+        self.assertEqual(tracking.near_miss_events(_result(two, sign)), [])
+        self.assertEqual(tracking.near_miss_events(None), [])
+        self.assertEqual(tracking.near_miss_events({'available': False, 'skipped': True}), [])
+        self.assertEqual(tracking.near_miss_events({'available': False, 'reason': 'boom'}), [])
+
+    def test_the_input_is_not_changed(self):
+        result = _result(_track([(300, 300, 700, 800)] * 16))
+        before = json.dumps(result, sort_keys=True)
+        tracking.near_miss_events(result)
+        self.assertEqual(json.dumps(result, sort_keys=True), before)
+
+
 class AnalyzeTrackingTests(unittest.TestCase):
     """analyze.main with detection, the model and tracking mocked."""
 
@@ -341,12 +474,15 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.assertNotIn('bbox', published)
         self.assertNotIn('observations', published)
         self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        # The tracks themselves go to the moments step, for near-miss events.
+        self.assertIs(self.find.call_args.kwargs['tracks_result'], self.tracks)
 
     def test_a_tracking_failure_does_not_fail_the_job(self):
         code, result = self._run(track_clip=RuntimeError('boom'))
         self.assertEqual(code, 0)
         self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': 'boom'})
         self.assertIs(self.find.call_args.kwargs['model'], self.model)
+        self.assertIsNone(self.find.call_args.kwargs['tracks_result'])
 
     def test_a_model_that_will_not_load_does_not_fail_the_job(self):
         code, result = self._run(load_model=RuntimeError('no weights'))
@@ -354,6 +490,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': 'no weights'})
         self.track_clip.assert_not_called()
         self.assertIsNone(self.find.call_args.kwargs['model'])
+        self.assertIsNone(self.find.call_args.kwargs['tracks_result'])
 
     def test_a_skipped_clip_is_summarised_with_its_reason(self):
         self.tracks = {'available': False, 'skipped': True, 'reason': 'clip longer than 450 s'}
@@ -361,6 +498,8 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(result['metadata']['tracking'],
                          {'available': False, 'reason': 'clip longer than 450 s'})
+        # Passed on as it is, so the moments summary can say near-misses were skipped.
+        self.assertIs(self.find.call_args.kwargs['tracks_result'], self.tracks)
 
     def test_no_detect_leaves_out_tracking(self):
         code, result = self._run(argv=['--no-detect'])
@@ -369,6 +508,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.load_model.assert_not_called()
         self.track_clip.assert_not_called()
         self.assertIsNone(self.find.call_args.kwargs['model'])
+        self.assertIsNone(self.find.call_args.kwargs['tracks_result'])
 
 
 if __name__ == '__main__':
