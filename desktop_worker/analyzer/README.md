@@ -238,6 +238,11 @@ reported and skipped.
   is listed as `possible` (strongest first, at most three, no images or
   vehicle crops) and `private.moments.demoted` says so, with the count that
   would have been moments.
+- *Video risk score* (`private.risk`): BADAS-Open's collision-risk curve over
+  2 s windows every second, when this host can run it; otherwise
+  `{"available": false, "reason": ...}`. Its peaks are the third signal fused
+  into the moments (`private.moments.signals.vision`). See
+  [Video risk score (BADAS-Open)](#video-risk-score-badas-open).
 
   Near-misses read from the object tracks join as another signal: a road
   user ahead growing fast (time to collision 1.5 s or less on two
@@ -298,6 +303,51 @@ reported and skipped.
   characters are flagged even when the reads agree. About 15 s per photo.
   Photos are read when the video is next analyzed: after adding photos to a
   report, request analysis again.
+
+## Video risk score (BADAS-Open)
+
+An optional third signal: the BADAS-Open video model scores 2 s windows
+(`window_seconds` 2.0, `stride_seconds` 1.0) and its peaks join sound and camera
+jolt when moments are found. It is not needed for anything else and is not
+installed in CI.
+
+**Install** (NVIDIA GPU only; there is no CPU or MPS fallback). After the
+requirements and the CUDA torch above:
+
+```bash
+./.venv/bin/python -m pip install -r requirements-risk.txt -c requirements.txt
+```
+
+The `-c requirements.txt` keeps the pinned opencv, numpy and torch. The weights
+are in the gated Hugging Face repo `nexar-ai/BADAS-Open`: accept its terms on
+the model page, then run `hf auth login` on this host before the first run.
+
+**Two versions.** `analyze.py --version` prints `detect-4.7+badas-open`, the
+version of a result made with the risk score. A host that could not run it
+(no badas package, no CUDA, weights not loadable) still completes the analysis
+from sound and jolt alone and stamps `metadata.analyzer_version` as
+`detect-4.7`, with `private.risk.reason` and `private.moments.signals.vision_reason`
+saying why. The worker's "requeue outdated" button compares against the full
+string, so results made without the model are re-run on a host that has it. A
+failure while loading or scoring never fails the job; it is logged and
+reported the same way. With `--no-detect` the score is skipped (reason
+`detection disabled`).
+
+**`--risk-check`** loads the model and prints `available` (exit 0) or
+`unavailable: <reason>`, for example `unavailable: CUDA not available`
+(exit 1), and nothing else on stdout. No video path is needed. The worker uses
+it to tell whether this host can run the model.
+
+```bash
+./.venv/bin/python analyze.py --risk-check
+```
+
+**Fusion rule.** Each signal counts for at most 0.7 alone and the signals
+combine as `1 - (1 - audio)(1 - jolt)(1 - vision)`; a candidate is a *moment*
+from 0.75, so at least two signals must agree: sound and jolt within 1 s, or a
+risk peak within 2 s of either (the model anticipates, so its peak can lead the
+impact). A risk peak with no sound or jolt is a `possible` candidate, never a
+moment. The curve is private, never in the published metadata.
 
 ## Tests
 
@@ -411,3 +461,45 @@ sounds (crashes, horns, potholes, doors, sirens, driving). Clone that repository
 to `~/datasets/nina`, then `fetch` (audio from YouTube via yt-dlp, which needs
 Node or another JavaScript runtime), `measure`, `score`. The audio is YouTube
 content: keep it local. Results for both are in `eval/RESULTS.md`.
+
+`eval/golden.py measure` and `score` score the whole moment output against our own labelled clips,
+which is the only way to judge a model such as BADAS that was trained on Nexar.
+`measure` runs `analyze.py` on every clip as the worker does and caches the
+result per clip and analyzer version; `score` prints recall within the window
+(as a moment, and as a moment or possible), false moments per hour and possible
+entries per hour on ordinary clips, per analyzer version, and writes
+`golden-results.json`:
+
+```bash
+python eval/golden.py measure --labels labels.csv --videos ~/datasets/golden/videos
+python eval/golden.py score   --labels labels.csv [--window 1.0]
+```
+
+The labels CSV has the columns `file`, `kind` (`crash`, `near_miss` or
+`ordinary`), `event_seconds` (blank for ordinary; required for the other two)
+and `source`. A row whose `source` starts with `nexar` and contains `train` is
+refused with "Nexar train clips cannot be used: BADAS was trained on them", and
+both commands exit 2. The set and its cache (default `~/datasets/golden/cache`)
+stay outside the repo: uploads carry other people's plates and the uploader's
+location.
+
+**Golden set.** `eval/golden.py` keeps a held-out, hand-labelled set of the
+project's own clips (plus BADAS 3 DCA clips typed in by hand and Nexar
+ordinary-driving negatives) in `manifest.csv`, with columns `clip_id, path,
+source, label, event_seconds, dashcam, notes`. The set stays outside the repo
+(default `~/datasets/golden`, or `--data DIR`): own uploads and their incident
+times are private evidence, so never commit a clip, the manifest, the lock or a
+clip id. Never tune thresholds on this set; it only measures a change once made.
+
+```bash
+python eval/golden.py draft --videos VDIR                        # one row per video, to fill in
+python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
+python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
+python eval/golden.py verify                                     # fails if anything changed since freeze
+```
+
+`--moment-labels` takes the output of `manage.py export_moment_labels` and
+matches its `video_id` to a clip named `<video_id>.mp4`: a single `incident`
+verdict pre-fills a collision at that time. Nexar may only supply `ordinary`
+negatives, because BADAS was trained on Nexar. `freeze` refuses an unfilled
+manifest; anything that measures or scores the set should call `verify` first.

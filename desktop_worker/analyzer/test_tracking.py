@@ -12,6 +12,7 @@ from unittest import mock
 import cv2
 import numpy as np
 
+import risk
 import tracking
 
 
@@ -447,6 +448,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
                     (tracking, 'track_clip', self.track_clip),
                     (evidence, 'collect', mock.Mock(return_value=({}, []))),
                     (moments, 'find', self.find),
+                    (risk, 'load_risk_model', mock.Mock(return_value=(None, 'CUDA not available'))),
                     (overlay, 'read', mock.Mock(return_value={'available': False}))):
                 stack.enter_context(mock.patch.object(target, name, value))
             stack.enter_context(contextlib.redirect_stdout(stdout))

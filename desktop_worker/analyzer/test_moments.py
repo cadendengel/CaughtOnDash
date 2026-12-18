@@ -597,7 +597,7 @@ class FindNearMissSignalTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(moments, 'read_audio', return_value=None))
             stack.enter_context(mock.patch.object(moments, 'jolt_scores', return_value=list(jolt)))
             if cuts is not None:
-                stack.enter_context(mock.patch.object(moments, 'measure_shifts', return_value=([], cuts)))
+                stack.enter_context(mock.patch.object(moments.ShiftMeter, 'result', return_value=([], cuts)))
             summary, _ = moments.find(self.path, self.metadata, None, model=None, **kwargs)
         return summary
 

@@ -31,7 +31,12 @@ import os
 import sys
 import time
 
-ANALYZER_VERSION = 'detect-4.7'
+import risk
+
+# The version without the video risk score. Results made on a host that could
+# not run BADAS-Open carry this, so "requeue outdated" re-runs them elsewhere.
+BASE_VERSION = 'detect-4.7'
+ANALYZER_VERSION = f'{BASE_VERSION}+{risk.RISK_MODEL_NAME}'
 
 
 def emit(payload: dict) -> None:
@@ -51,6 +56,36 @@ def progress(stage: str, value: int) -> None:
 def log(message: str) -> None:
     sys.stderr.write(message + '\n')
     sys.stderr.flush()
+
+
+def risk_stage(video_path: str, enabled: bool, log=log) -> tuple[list[dict] | None, str | None, dict, str]:
+    """Run the video risk score if this host can: (peaks, reason, private_risk, version).
+
+    peaks is None when the score did not run, with the reason why; the version
+    is ANALYZER_VERSION only when it ran. Never raises: a failure to load or
+    score the model is logged and reported as 'unavailable' with its text.
+    """
+    if not enabled:
+        reason = 'detection disabled'
+        log(f'Video risk score skipped: {reason}')
+        return None, reason, {'available': False, 'reason': reason}, BASE_VERSION
+    try:
+        model, reason = risk.load_risk_model()
+        if model is None:
+            reason = reason or 'model not available'
+        else:
+            curve, peaks = risk.find(video_path, model)
+            log(f'Video risk score: {len(peaks)} peak(s) from {len(curve)} windows')
+            return peaks, None, {
+                'model': risk.RISK_MODEL_NAME,
+                'window_seconds': risk.RISK_WINDOW_SECONDS,
+                'stride_seconds': risk.RISK_STRIDE_SECONDS,
+                'curve': curve,
+            }, ANALYZER_VERSION
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+    log(f'Video risk score skipped: {reason}')
+    return None, reason, {'available': False, 'reason': reason}, BASE_VERSION
 
 
 def probe_video(path: str) -> dict:
@@ -113,7 +148,11 @@ def main(argv: list[str]) -> int:
     # current version so its "requeue outdated" button can ask the backend to
     # re-run everything not on it -- analyze.py stays the single source of truth.
     parser.add_argument('--version', action='version', version=ANALYZER_VERSION)
-    parser.add_argument('video_path', help='Path to the video file')
+    parser.add_argument('video_path', nargs='?', help='Path to the video file')
+    # The worker asks this before routing a job to this host.
+    parser.add_argument('--risk-check', action='store_true',
+                        help="Print 'available' (exit 0) or 'unavailable: <reason>' (exit 1) "
+                             'for the video risk score on this host, and exit')
     parser.add_argument('--no-detect', action='store_true',
                         help='Skip object detection and report metadata only')
     parser.add_argument('--sample-fps', type=float, default=None,
@@ -127,6 +166,19 @@ def main(argv: list[str]) -> int:
     parser.add_argument('--photo', action='append', default=[], metavar='ID=PATH',
                         help="An owner's photo from the incident report, to read text from. Repeatable.")
     args = parser.parse_args(argv)
+
+    if args.risk_check:
+        try:
+            model, reason = risk.load_risk_model()
+        except Exception as exc:
+            model, reason = None, str(exc) or type(exc).__name__
+        if model is not None:
+            print('available')
+            return 0
+        print('unavailable: ' + (reason or 'model not available'))
+        return 1
+    if not args.video_path:
+        parser.error('the following arguments are required: video_path')
 
     started = time.monotonic()
 
@@ -243,6 +295,13 @@ def main(argv: list[str]) -> int:
         log(f'Evidence skipped, missing dependency: {exc}')
         private, artifacts = {}, []
 
+    # The video risk score (BADAS-Open), fused into the moments below. Private
+    # like them. Never fails the job: see risk_stage.
+    if not args.no_detect:
+        progress('analyzing', 88)
+    vision, vision_reason, private['risk'], analyzer_version = risk_stage(
+        args.video_path, not args.no_detect, log=log)
+
     # Candidate incident moments. Private too: "something happened at 0:26"
     # belongs with the evidence, not on the public video. Never fails the job.
     try:
@@ -251,6 +310,7 @@ def main(argv: list[str]) -> int:
         progress('analyzing', 89)
         private['moments'], moment_artifacts = moments.find(
             args.video_path, metadata, args.out_dir, model=model, device=device, log=log,
+            vision=vision, vision_reason=vision_reason,
             looks_like_dashcam=(metadata.get('classification') or {}).get('looks_like_dashcam', True) is not False,
             tracks_result=tracks_result)
         artifacts.extend(moment_artifacts)
@@ -301,7 +361,7 @@ def main(argv: list[str]) -> int:
 
     progress('uploading_results', 90)
 
-    metadata['analyzer_version'] = ANALYZER_VERSION
+    metadata['analyzer_version'] = analyzer_version
     metadata['analysis_seconds'] = round(time.monotonic() - started, 3)
 
     emit({

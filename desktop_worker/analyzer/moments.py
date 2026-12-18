@@ -368,52 +368,71 @@ def read_audio(path: str):
     return np.frombuffer(completed.stdout, dtype=np.float32)
 
 
-def measure_shifts(capture, fps: float, box: dict | None) -> tuple[list[tuple[float, float, float, float]], list[float]]:
-    """Whole-image shift between 10 fps samples, and the times of scene cuts.
+class ShiftMeter:
+    """A frames.scan consumer: whole-image shift between 10 fps samples, and cuts.
 
     A sample identical to the last is a repeated frame and is skipped; the
     shift to the next real frame is divided by the steps it spans. A sample
     whose colours share little with the last is a cut: no shift is recorded
-    across it, and its time is returned.
+    across it, and its time is kept.
+    """
+
+    last_index = None   # reads to the end of the file
+
+    def __init__(self, fps: float, box: dict | None):
+        self.fps = fps or 30.0
+        self.step = max(1, round(self.fps / JOLT_FPS))
+        self.box = box
+        self.shifts: list[tuple[float, float, float, float]] = []
+        self.cuts: list[float] = []
+        self._previous = self._previous_hist = None
+        self._previous_index = 0
+
+    def wants(self, index: int) -> bool:
+        return index % self.step == 0
+
+    def take(self, index: int, frame) -> None:
+        import cv2
+        import numpy as np
+
+        import detection
+
+        frame = detection.crop_to_content(frame, self.box)
+        height, width = frame.shape[:2]
+        small = cv2.resize(frame, (JOLT_WIDTH, max(1, round(height * JOLT_WIDTH / width))))
+        grey = np.float32(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+        hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_BGR2HSV)], [0, 1], None, [16, 16], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        previous = self._previous
+        if previous is not None and previous.shape == grey.shape:
+            if float(np.mean(np.abs(grey - previous))) <= DUPLICATE_MAX_DIFF:
+                return   # a repeated frame: wait for the next real one
+            if cv2.compareHist(self._previous_hist, hist, cv2.HISTCMP_CORREL) < CUT_MAX_CORRELATION:
+                self.cuts.append(round(index / self.fps, 2))
+            else:
+                steps = max(1.0, (index - self._previous_index) / self.step)
+                (dx, dy), response = cv2.phaseCorrelate(previous, grey)
+                self.shifts.append((index / self.fps, float(dx) / steps, float(dy) / steps, float(response)))
+        self._previous, self._previous_hist, self._previous_index = grey, hist, index
+
+    def result(self) -> tuple[list[tuple[float, float, float, float]], list[float]]:
+        return self.shifts, self.cuts
+
+
+def measure_shifts(capture, fps: float, box: dict | None) -> tuple[list[tuple[float, float, float, float]], list[float]]:
+    """Whole-image shift between 10 fps samples, and the times of scene cuts.
+
+    Reads `capture` from frame 0 through a ShiftMeter; see it for the rules.
+    For callers that already hold an open capture (eval/nexar.py, eval/dota.py).
     """
     import cv2
-    import numpy as np
 
-    import detection
+    import frames
 
-    fps = fps or 30.0
-    step = max(1, round(fps / JOLT_FPS))
+    meter = ShiftMeter(fps, box)
     capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
-    shifts, cuts = [], []
-    previous = previous_hist = None
-    previous_index = 0
-    index = 0
-    while True:
-        # grab() skips the decode-to-image for frames that are not sampled.
-        if not capture.grab():
-            break
-        if index % step == 0:
-            ok, frame = capture.retrieve()
-            if ok:
-                frame = detection.crop_to_content(frame, box)
-                height, width = frame.shape[:2]
-                small = cv2.resize(frame, (JOLT_WIDTH, max(1, round(height * JOLT_WIDTH / width))))
-                grey = np.float32(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
-                hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_BGR2HSV)], [0, 1], None, [16, 16], [0, 180, 0, 256])
-                cv2.normalize(hist, hist)
-                if previous is not None and previous.shape == grey.shape:
-                    if float(np.mean(np.abs(grey - previous))) <= DUPLICATE_MAX_DIFF:
-                        index += 1
-                        continue   # a repeated frame: wait for the next real one
-                    if cv2.compareHist(previous_hist, hist, cv2.HISTCMP_CORREL) < CUT_MAX_CORRELATION:
-                        cuts.append(round(index / fps, 2))
-                    else:
-                        steps = max(1.0, (index - previous_index) / step)
-                        (dx, dy), response = cv2.phaseCorrelate(previous, grey)
-                        shifts.append((index / fps, float(dx) / steps, float(dy) / steps, float(response)))
-                previous, previous_hist, previous_index = grey, hist, index
-        index += 1
-    return shifts, cuts
+    frames.feed(capture, [meter])
+    return meter.result()
 
 
 def _read_at(capture, seconds: float, fps: float, frame_count: int):
@@ -531,6 +550,7 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     import detection
     import evidence
     import tracking
+    import frames as frame_reader   # 'frames' is the burst's tile list below
 
     audio_samples = read_audio(path)
     audio = audio_rises(audio_samples) if audio_samples is not None and len(audio_samples) else []
@@ -549,7 +569,9 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
         box = detection.content_box(
             capture, detection.frame_indices(frame_count, fps, 1.0, 60))
         duration = metadata.get('duration_seconds') or (frame_count / fps if fps else 0)
-        shifts, cuts = measure_shifts(capture, fps, box)
+        meter = ShiftMeter(fps, box)
+        frame_reader.scan(path, [meter])
+        shifts, cuts = meter.result()
         audio = usable_events(audio, duration, cuts)
         jolt = usable_events(jolt_scores(shifts), duration, cuts)
         vision_events = usable_events(vision, duration, cuts) if vision is not None else []

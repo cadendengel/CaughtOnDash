@@ -1,0 +1,20 @@
+# Optional: the BADAS-Open collision-risk model (risk.py). Not needed for the
+# rest of the analyzer, and not installed in CI.
+#
+# Needs an NVIDIA GPU with CUDA. There is no CPU fallback: risk.py loads the
+# model only when torch.cuda.is_available() is true.
+#
+# Install after requirements.txt (and after the CUDA torch from README.md),
+# constrained by it:
+#
+#     python -m pip install -r requirements-risk.txt -c requirements.txt
+#
+# The -c keeps the opencv-python, numpy and torch pins. Without it badas could
+# pull a second opencv build, and two opencv builds overwrite each other's cv2,
+# as requirements.txt explains.
+#
+# The weights come from the Hugging Face repo nexar-ai/BADAS-Open, which is
+# gated: accept its terms on the model page, then run `hf auth login` on this
+# host before the first run.
+
+badas==1.1.3

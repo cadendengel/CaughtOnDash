@@ -240,6 +240,26 @@ def write_sheet(frames: list, target: str, max_columns: int = 6,
             'tiles': len(tiles), 'grid': (columns, rows)}
 
 
+class _SheetTiles:
+    """A frames.scan consumer collecting the contact sheet's (tile, label) pairs."""
+
+    def __init__(self, indices: list[int], box: dict | None, metadata: dict):
+        self.wanted = set(indices)
+        self.last_index = max(indices) if indices else 0
+        self.box = box
+        self.metadata = metadata
+        self.frames: list = []
+
+    def wants(self, index: int) -> bool:
+        return index in self.wanted
+
+    def take(self, index: int, frame) -> None:
+        import detection
+
+        self.frames.append((detection.crop_to_content(frame, self.box),
+                            format_timestamp(detection._frame_seconds(index, self.metadata))))
+
+
 def contact_sheet(path: str, metadata: dict, out_dir: str) -> dict | None:
     """Evenly spaced frames across the whole clip, each stamped with its time.
 
@@ -249,22 +269,26 @@ def contact_sheet(path: str, metadata: dict, out_dir: str) -> dict | None:
     import cv2
 
     import detection
+    import frames as frame_reader
 
     capture = cv2.VideoCapture(path)
     if not capture.isOpened():
         return None
     try:
+        # This capture only finds the content box; the tiles come from one
+        # forward pass, which never seeks.
         indices = contact_sheet_indices(metadata.get('frame_count') or 0, metadata.get('fps') or 0.0)
         box = detection.content_box(capture, indices)
-        frames = []
-        for index in indices:
-            capture.set(cv2.CAP_PROP_POS_FRAMES, index)
-            ok, frame = capture.read()
-            if ok:
-                frames.append((detection.crop_to_content(frame, box),
-                               format_timestamp(detection._frame_seconds(index, metadata))))
     finally:
         capture.release()
+
+    collector = _SheetTiles(indices, box, metadata)
+    if indices:
+        try:
+            frame_reader.scan(path, [collector])
+        except RuntimeError:
+            return None
+    frames = collector.frames
 
     sheet = write_sheet(frames, os.path.join(out_dir, 'contact_sheet.jpg'))
     if sheet is None:
