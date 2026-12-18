@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import uuid
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
-from django.http import FileResponse, JsonResponse
+from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
@@ -24,6 +25,7 @@ from apps.incidents import export, photos
 from apps.incidents.services import sha256_hex
 from apps.storage import delete_private_objects, download_private_bytes, signed_object_url, upload_private_bytes
 from apps.store import MalformedJSON, current_clerk_user_id, parse_json_request_strict, response_envelope
+from apps.streaming import async_file_response
 from apps.videos.models import Video
 
 logger = logging.getLogger(__name__)
@@ -379,13 +381,16 @@ def incident_export_view(request, video_id):
         artifact['storage_path'] = paths.get(uuid.UUID(artifact['id']), '')
 
     zip_file, missing = export.build_zip(video, payload, download_private_bytes)
+    if isinstance(zip_file, (bytes, bytearray)):   # a build_zip that returns the package as bytes
+        zip_file = io.BytesIO(zip_file)
     if missing:
         logger.warning('Export for %s left out %d file(s)', video.id, len(missing))
 
-    # FileResponse closes (and so deletes) the temp file when the response is closed.
+    # Streamed a block at a time under ASGI; the response closes (and so
+    # deletes) the temp file after sending or when the client goes away.
     stamp = timezone.now().strftime('%Y%m%d-%H%M%S')
-    return FileResponse(zip_file, as_attachment=True, filename=f'incident-{video.id}-{stamp}.zip',
-                        content_type='application/zip')
+    return async_file_response(zip_file, filename=f'incident-{video.id}-{stamp}.zip',
+                               content_type='application/zip')
 
 
 # How close a label's time must be to a listed moment's: they come from the
