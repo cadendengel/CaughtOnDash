@@ -18,8 +18,8 @@ Scores combine as a noisy-OR: two signals agreeing within a second make a
 strong candidate, and one alone has to be strong on its own. These are
 *candidates*, never "collisions": a person looks at the burst and decides.
 
-A moment needs both signals. Either one alone is capped below the bar, so it
-can only ever be `possible` (listed, without images). That rule comes from
+A moment needs two agreeing signals. Any one alone is capped below the bar, so
+it can only ever be `possible` (listed, without images). That rule comes from
 reviewing every moment the production corpus produced (detect-4.5, 19 videos):
 of 17 flagged moments only the 2026-09-26 collision was an incident, and it was
 the only one where sound and jolt agreed. The other 16, checked frame by frame
@@ -38,6 +38,16 @@ The collision still scores 0.91 (sound 6.6 dB, jolt 15x, agreeing). A car
 carrier passing close in the same drive stays `possible`, as does the jolt
 alone when the audio is stripped. These judgements are one reviewer's reading
 of the frames, not labels from the people who filmed them.
+
+A third signal can be passed in: risk peaks from a learned video model
+(`vision`). It joins the same capped noisy-OR, so vision agreeing with the
+sound or the jolt makes a moment, and vision alone, capped at
+SINGLE_SIGNAL_MAX like the others, is only `possible`. Its agreement window is
+2 s rather than 1 s, because the model scores a 2 s window and anticipates the
+event. It is not trusted alone because it has not been validated as a
+standalone detector on this footage, and it fails differently from sound and
+jolt -- which is what makes its agreement worth something. Without it,
+results are exactly those of the two physical signals.
 
 When the detection model is available, the closest vehicle around each
 candidate is measured and cropped. That is reported as an observation and does
@@ -72,8 +82,8 @@ AGREE_SECONDS = 1.0
 # The video model scores a 2 s window and anticipates the event, so its peak
 # can lead the sound or jolt by more than a second.
 VISION_AGREE_SECONDS = 2.0
-# The most either signal can contribute alone -- below MIN_SCORE, so a moment
-# needs both. Two signals at this strength combine to 0.91.
+# The most any signal can contribute alone -- below MIN_SCORE, so a moment
+# needs two. Two signals at this strength combine to 0.91.
 SINGLE_SIGNAL_MAX = 0.7
 MIN_SCORE = 0.75
 MIN_POSSIBLE_SCORE = 0.5
