@@ -29,6 +29,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 ```
 
+`pip install` can fail with a path-too-long error when the checkout sits in a
+deep folder (Windows MAX_PATH, 260 characters). Either enable Windows long
+paths (registry value `LongPathsEnabled` = 1 under
+`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`; needs an administrator), or
+clone the repo or create the venv in a short path such as `C:\cod`.
+
 ### NVIDIA GPU (optional)
 
 The default wheels give MPS on macOS and CPU everywhere else, which is enough to
@@ -36,8 +42,18 @@ run. On a machine with an NVIDIA GPU, install CUDA torch afterwards for a large
 speedup. Nothing else changes — the analyzer detects the device at runtime.
 
 ```bash
-./.venv/bin/pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision
+# macOS / Linux
+./.venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
 ```
+
+```powershell
+# Windows
+.\.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
+```
+
+Keep the versions pinned to `requirements.txt`: an unpinned or older CUDA index
+(cu124 installs torch 2.6.0) silently replaces the pinned torch, and RTX
+50-series cards need the cu130 build.
 
 `.venv/` is gitignored. Each host provisions its own.
 
@@ -100,7 +116,10 @@ One JSON object per line on stdout:
 
 ```
 {"type":"progress","stage":"analyzing","progress":45}
-{"type":"result","summary":"...","tags":[],"events":[],"metadata":{...},
+{"type":"result","summary":"...","tags":["car"],
+ "events":[{"timestamp_seconds":14.0,"label":"car","description":"car first seen",
+            "confidence":0.912,"frames_seen":212,"last_seen_seconds":298.0}],
+ "metadata":{...},
  "private":{"provenance":{...}},"artifacts":[{"path":"...","kind":"contact_sheet",...}]}
 ```
 
@@ -129,8 +148,9 @@ reporting one:
 
 **Container metadata** — width, height, fps, frame count, duration, file size.
 
-**Object tags** — YOLOv8 trained on BDD100K over sampled frames. A driving
-vocabulary: `car`, `truck`, `bus`, `motorcycle`, `bicycle`, `person`, `rider`,
+**Object tags** — yolo26s trained on BDD100K (Hugging Face
+`shravanda/yolo26-bdd100k`, saved as `detect-2.0.pt`) over sampled frames. A
+driving vocabulary: `car`, `truck`, `bus`, `motorcycle`, `bicycle`, `person`, `rider`,
 `traffic light`, `traffic sign`, `train`.
 
 Sampling defaults to one frame per second, capped at 300 frames. The cap is
@@ -182,9 +202,14 @@ It is a heuristic and reports itself as one. The signals behind the verdict are
 returned alongside it so a person can disagree. It is not turned into a tag,
 because it is a judgement about the upload rather than an observation of it.
 
-`events` stays empty. Locating an incident in time is a different problem from
-recognising objects, and inventing timestamps would be exactly the placeholder
-behaviour this replaced.
+**Events** — one entry per detected tag, at the moment that tag was first seen
+in the sampled frames. Each has `timestamp_seconds` (the first sighting),
+`label`, `description` (`"<label> first seen"`), `confidence` (the best score,
+to 3 decimals), `frames_seen` (how many sampled frames it appeared in) and
+`last_seen_seconds`. Entries are sorted by time, then label. It is an
+observation of what was visible and when, enough to jump to that part of the
+clip, not incident detection: it claims nothing about whether anything
+happened.
 
 **Private evidence** — reported under `private` and `artifacts`, never in
 `metadata`. Never fails a job: a missing ffprobe or unwritable directory is
@@ -282,10 +307,12 @@ implying nothing was there.
 
 ### Model weights
 
-`detect-2.0.pt` (~20 MB) is a YOLOv8 trained on BDD100K, a real driving
-dataset. It is **not** downloaded automatically. The COCO `yolov8n.pt` it
-replaced was a well-known checkpoint that ultralytics fetched on demand; these
-are custom weights, so each host fetches them once:
+`detect-2.0.pt` (~20 MB) is yolo26s trained on BDD100K, a real driving
+dataset, from the Hugging Face repo `shravanda/yolo26-bdd100k` (downloaded as
+`yolo26-bdd100k.pt` and saved as `detect-2.0.pt`). It is **not** downloaded
+automatically. The COCO `yolov8n.pt` it replaced was a well-known checkpoint
+that ultralytics fetched on demand; these are custom weights, so each host
+fetches them once:
 
 ```bash
 ./fetch-weights.sh          # macOS / Linux
@@ -329,13 +356,18 @@ dashcam timestamps, which produce no detection.
 
 ### Speed
 
-Roughly, for a five-minute clip at one frame per second:
+Model inference only, roughly, for a five-minute clip at one frame per second:
 
 | Host | Device | Time |
 |---|---|---|
 | Desktop, RTX 3070 Ti | `cuda` | seconds |
 | Mac, Apple M3 | `mps` | 10-20s |
 | Laptop, Intel i7-10610U | `cpu` | 1-2 min |
+
+The whole job takes longer. In the 2026-12-18 desktop-worker evaluation, a
+five-minute 1080p clip took about 1 minute end to end on a CUDA host (decode,
+egomotion, overlay reading, evidence and upload included). The `mps` and `cpu`
+hosts have not been measured end to end.
 
 All workable. Lower `--sample-fps` if the slowest host becomes a problem.
 
