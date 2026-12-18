@@ -125,6 +125,54 @@ def _video_rows(videos: Path) -> list[dict]:
              'event_seconds': '', 'dashcam': '', 'notes': ''} for p in files]
 
 
+def _prefill_from_moment_labels(rows: list[dict], csv_path: Path) -> None:
+    """Pre-fill rows from `manage.py export_moment_labels` output, in place.
+
+    The CSV's video_id is the app's video id, so it matches a clip whose file
+    is named <video_id>.mp4. One 'incident' verdict gives a collision at that
+    time; several are only listed in notes, for the owner to decide.
+    """
+    if not csv_path.exists():
+        raise SystemExit(f'{csv_path}: no such moment-label CSV')
+    by_id = {row['clip_id']: row for row in rows}
+    incidents: dict[str, list[float]] = {}
+    unmatched = 0
+    with csv_path.open(newline='', encoding='utf-8-sig') as handle:
+        reader = csv.DictReader(handle)
+        for number, label in enumerate(reader, start=2):
+            video_id = (label.get('video_id') or '').strip()
+            if video_id not in by_id:
+                unmatched += 1
+                continue
+            if (label.get('verdict') or '').strip() != 'incident':
+                continue
+            try:
+                incidents.setdefault(video_id, []).append(float(label.get('t_seconds') or ''))
+            except ValueError:
+                raise SystemExit(f'{csv_path}: row {number}: t_seconds {label.get("t_seconds")!r} '
+                                 'is not a number') from None
+    for video_id, times in incidents.items():
+        row = by_id[video_id]
+        times = sorted(times)
+        if len(times) == 1:
+            row.update(label='collision', event_seconds=str(times[0]), notes='from moment label')
+        else:
+            row['notes'] = 'incident moment labels at ' + ', '.join(str(t) for t in times) + ' s'
+    print(f'{unmatched} moment-label rows matched no video')
+
+
+def _nexar_rows(nexar_dir: Path, limit: int | None) -> list[dict]:
+    """Nexar negatives that exist on disk, as ordinary rows (never positives:
+    BADAS was trained on Nexar)."""
+    clips = [c for c in nexar.read_labels(nexar_dir)
+             if c['label'] == 'negative' and Path(c['path']).exists()]
+    if limit is not None:
+        clips = clips[:limit]
+    return [{'clip_id': f'nexar-{c["id"]}', 'path': str(Path(c['path']).resolve()),
+             'source': 'nexar-negative', 'label': 'ordinary', 'event_seconds': '', 'dashcam': 'yes',
+             'notes': ''} for c in clips]
+
+
 def _write_manifest(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('w', newline='', encoding='utf-8') as handle:
@@ -149,6 +197,10 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     if videos is None and nexar_dir is None:
         raise SystemExit('draft needs --videos VDIR or --nexar NDIR')
     rows = _video_rows(Path(videos)) if videos is not None else []
+    if moment_labels is not None:
+        _prefill_from_moment_labels(rows, Path(moment_labels))
+    if nexar_dir is not None:
+        rows.extend(_nexar_rows(Path(nexar_dir), nexar_limit))
     _write_manifest(path, rows)
     print(f'{path}: {len(rows)} rows to fill in (label, event_seconds, dashcam)')
     return rows
