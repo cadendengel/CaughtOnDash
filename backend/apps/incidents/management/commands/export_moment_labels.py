@@ -20,10 +20,14 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         writer = csv.writer(self.stdout)
         writer.writerow(['video_id', 'analyzer_version', 't_seconds', 'listed_as', 'score', 'verdict',
-                         'audio_rise_db', 'audio_strength', 'jolt_z', 'jolt_strength', 'labelled_at'])
+                         'audio_rise_db', 'audio_strength', 'jolt_z', 'jolt_strength',
+                         'vision_risk_prob', 'vision_strength', 'labelled_at'])
         for label in MomentLabel.objects.order_by('labelled_at'):
             audio = (label.signals or {}).get('audio') or {}
             jolt = (label.signals or {}).get('jolt') or {}
+            vision = (label.signals or {}).get('vision') or {}
             writer.writerow([label.video_id, label.analyzer_version, label.t_seconds, label.listed_as, label.score,
                              label.verdict, audio.get('rise_db', ''), audio.get('strength', ''),
-                             jolt.get('z', ''), jolt.get('strength', ''), label.labelled_at.isoformat()])
+                             jolt.get('z', ''), jolt.get('strength', ''),
+                             vision.get('risk_prob', ''), vision.get('strength', ''),
+                             label.labelled_at.isoformat()])
