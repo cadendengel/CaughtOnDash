@@ -197,6 +197,32 @@ describe('IncidentReport', () => {
     expect(screen.getByText('Incident report unavailable')).toBeTruthy()
   })
 
+  const renderWithMoments = (moments) => renderReport({
+    'GET /incident/': async () => ({ ok: true, json: async () => ({ ...REPORT, evidence: { ...REPORT.evidence, moments } }) }),
+  })
+  const fallback = (text) => (_, el) => el?.tagName === 'P' && el.textContent === text
+
+  it('explains a silent audio track when no moment was found', async () => {
+    renderWithMoments({ available: true, signals: { audio: 'silent', jolt: 'measured' }, moments: [], possible: [] })
+    expect(await screen.findByText(fallback(
+      'No clear moment was found. The video’s audio track is silent, so only camera movement was measured.'))).toBeTruthy()
+    expect(screen.queryByText(/no usable audio/)).toBeNull()
+  })
+
+  it('keeps the older audio wording for records saved before the silent value', async () => {
+    renderWithMoments({ available: true, signals: { audio: 'unavailable', jolt: 'measured' }, moments: [], possible: [] })
+    expect(await screen.findByText(fallback(
+      'No clear moment was found. The video has no usable audio, so only camera movement was measured.'))).toBeTruthy()
+  })
+
+  it.each([
+    ['measured audio', { available: true, signals: { audio: 'measured', jolt: 'measured' }, moments: [], possible: [] }],
+    ['no signals key', { available: true, moments: [], possible: [] }],
+  ])('shows no audio sentence for %s', async (_, moments) => {
+    renderWithMoments(moments)
+    expect(await screen.findByText(fallback('No clear moment was found.'))).toBeTruthy()
+  })
+
   it('offers vehicle and carrier lookups only', async () => {
     renderReport()
     await screen.findByTestId('moment')
