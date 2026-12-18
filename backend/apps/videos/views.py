@@ -10,6 +10,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Prefetch
 from django.utils import timezone
 from django.conf import settings
+from django.core.cache import cache
 from django.db.models import TextField, Q
 from django.db.models.functions import Cast
 
@@ -66,6 +67,43 @@ def _is_owner(clerk_user_id: str, owner_clerk_user_id: str) -> bool:
 
 def _can_view_private(clerk_user_id: str, owner_clerk_user_id: str) -> bool:
     return _is_owner(clerk_user_id, owner_clerk_user_id) or AdminUser.is_admin_for(clerk_user_id)
+
+
+# A viewer adds at most one view per video in this window.
+VIEW_DEDUPE_SECONDS = 3600
+
+
+def _viewer_key(request, clerk_user_id: str) -> str:
+    """Identify the viewer for view dedupe: the Clerk id, else the client IP.
+
+    The IP is the rightmost non-empty X-Forwarded-For entry (the one the
+    nearest proxy added, which a client cannot spoof by prepending), else
+    REMOTE_ADDR. daphne runs without proxy headers, so REMOTE_ADDR alone would
+    be the proxy for every visitor.
+    """
+    if clerk_user_id:
+        return f'user:{clerk_user_id}'
+    forwarded = [
+        part.strip()
+        for part in (request.META.get('HTTP_X_FORWARDED_FOR') or '').split(',')
+        if part.strip()
+    ]
+    address = forwarded[-1] if forwarded else (request.META.get('REMOTE_ADDR') or 'unknown')
+    return f'ip:{address}'
+
+
+def _count_view(request, video_id, clerk_user_id: str) -> bool:
+    """Count one view unless this viewer was counted for this video in the window.
+
+    cache.add inserts only when the key is absent, so concurrent requests from
+    one viewer count once; the F() update avoids lost increments. Returns
+    whether a view was counted.
+    """
+    key = f'video-view:{video_id}:{_viewer_key(request, clerk_user_id)}'
+    if not cache.add(key, 1, VIEW_DEDUPE_SECONDS):
+        return False
+    Video.objects.filter(id=video_id).update(views=F('views') + 1)
+    return True
 
 
 def _profile_for_clerk_user_id(clerk_user_id: str) -> Profile | None:
@@ -416,10 +454,10 @@ def video_detail_view(request, video_id):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     if request.headers.get('X-Skip-View-Count') not in ('1', 'true', 'True'):
-        # Increment view count on user-initiated opens only.
-        Video.objects.filter(id=video_uuid).update(views=F('views') + 1)
+        # Count user-initiated opens only, at most once per viewer per window.
         # The update does not refresh the instance.
-        video.views = (video.views or 0) + 1
+        if _count_view(request, video_uuid, current_clerk_user_id):
+            video.views = (video.views or 0) + 1
 
     video_data = serialize_video(
         video,
@@ -565,14 +603,16 @@ def video_view_count_view(request, video_id):
     except Video.DoesNotExist:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
+    current_clerk_user_id = resolve_current_clerk_user_id(request)
     if video.visibility == 'private' and not _can_view_private(
-        resolve_current_clerk_user_id(request), video.owner_clerk_user_id
+        current_clerk_user_id, video.owner_clerk_user_id
     ):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
-    # Increment view count.
-    video.views += 1
-    video.save(update_fields=['views', 'updated_at'])
+    # Count at most one view per viewer per window, then answer the stored
+    # count whether or not this call counted.
+    _count_view(request, video_uuid, current_clerk_user_id)
+    views = Video.objects.filter(id=video_uuid).values_list('views', flat=True).first() or 0
 
     return JsonResponse(
         response_envelope(
@@ -580,7 +620,7 @@ def video_view_count_view(request, video_id):
             {
                 'video': {
                     'id': str(video.id),
-                    'views': video.views,
+                    'views': views,
                 }
             },
         ),

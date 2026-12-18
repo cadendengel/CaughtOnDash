@@ -7,6 +7,7 @@ unsupported method returning 500 instead of 405.
 
 import json
 
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 
 from apps.accounts.models import AdminUser
@@ -19,6 +20,8 @@ ADMIN = 'user_admin'
 
 class PrivateVideoVisibilityTests(TestCase):
     def setUp(self):
+        # View dedupe lives in the cache; keep earlier tests' entries out.
+        cache.clear()
         self.private = Video.objects.create(
             owner_clerk_user_id=OWNER, title='Private clip', status='ready', visibility='private')
         self.public = Video.objects.create(

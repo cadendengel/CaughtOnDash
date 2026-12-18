@@ -5,6 +5,7 @@ and all three show the same public author name for the same owner.
 """
 
 from django.db import connection
+from django.core.cache import cache
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 
@@ -91,6 +92,10 @@ class KeySetTests(EndpointMixin, TestCase):
 
 
 class DetailViewCountTests(EndpointMixin, TestCase):
+    def setUp(self):
+        # View dedupe lives in the cache; keep earlier tests' entries out.
+        cache.clear()
+
     def test_views_rise_by_one_without_the_skip_header(self):
         video = _video(views=4)
 
