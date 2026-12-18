@@ -432,15 +432,16 @@ torch 2.13.0+cu130, no Tesseract, no BADAS (so the risk score is skipped), on
 | Analyzer | `cuda` | `cpu` (`CUDA_VISIBLE_DEVICES=-1`) |
 |---|---|---|
 | detect-4.6 (main) | 16.5 s | 24.0 s |
-| detect-4.7, dev before one pass (4d2282e) | 29.4 s | 85.1 s |
-| detect-4.7, one decode pass (FAC-456) | 22.1 s | 83.2 s |
+| detect-4.7, dev with batched tracking (9bea821, FAC-477) | 19.4 s | 107.0 s |
+| detect-4.7, one decode pass (FAC-456, on 9bea821) | 16.9 s (87%) | 104.8 s (98%) |
 
+The two detect-4.7 rows were timed one right after the other in the same
+session, since dev's CUDA median varies by several seconds between sessions.
 detect-4.7 added tracking (FAC-437): the detector runs on every 5 fps frame,
-600 single-frame calls on this clip, which is most of the difference from
-detect-4.6 (on CUDA, about 9 s of the 22 s; detection's 120 batched samples
-take about 7 s and decoding about 2.5 s). Reading the video once took the
-rest of detect-4.7 from 29.4 s to 22.1 s on CUDA; on CPU, inference dominates
-and the pass saves little.
+600 frames on this clip, which is most of the difference from detect-4.6;
+FAC-477 batches those calls (on CPU too, where inference dominates and the
+batches cost time). Reading the video once saves the repeated decodes and
+the second model load: about 2.5 s on CUDA and little on CPU.
 
 To reproduce, from this folder, with a second checkout of the version to
 compare against:
@@ -449,6 +450,7 @@ compare against:
 python eval/speed.py --make-clip /tmp/speed.mp4
 python eval/speed.py /tmp/speed.mp4 --runs 3 --analyzer ../../../base/desktop_worker/analyzer
 python eval/speed.py /tmp/speed.mp4 --runs 3
+CUDA_VISIBLE_DEVICES=-1 python eval/speed.py /tmp/speed.mp4 --runs 3 --analyzer ../../../base/desktop_worker/analyzer
 CUDA_VISIBLE_DEVICES=-1 python eval/speed.py /tmp/speed.mp4 --runs 3
 ```
 
