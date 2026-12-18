@@ -223,6 +223,47 @@ describe('IncidentReport', () => {
     expect(await screen.findByText(fallback('No clear moment was found.'))).toBeTruthy()
   })
 
+  const TRACKING_NOTE = 'Vehicle tracking was skipped because the video is longer than 7.5 minutes.'
+  const withPossible = (possible, signals) => ({
+    available: true, ...(signals ? { signals } : {}), moments: [], possible,
+  })
+
+  it('shows a possible candidate\'s reasons inside the Worth a glance block', async () => {
+    const reason = 'car closing fast at 15.7s: time to collision about 0.9 s from how fast it grew'
+    renderWithMoments(withPossible([{ t_seconds: 15.7, score: 0.7, reasons: [reason] }]))
+    const verdict = await screen.findByTestId('verdict-15.7')
+    const block = screen.getByText('Worth a glance').parentElement
+    expect(within(block).getByText(reason)).toBeTruthy()
+    expect(block.contains(verdict)).toBe(true)
+  })
+
+  it('renders a possible candidate without reasons as before, with no empty list', async () => {
+    renderWithMoments(withPossible([{ t_seconds: 15.7, score: 0.577 }, { t_seconds: 20, score: 0.5, reasons: [] }]))
+    await screen.findByTestId('verdict-15.7')
+    const block = screen.getByText('Worth a glance').parentElement
+    expect(block.textContent).toContain('0:15.7 (0.58)')
+    expect(block.querySelector('ul')).toBeNull()
+    expect(screen.getByTestId('verdict-20')).toBeTruthy()
+    expect(screen.queryByText(TRACKING_NOTE)).toBeNull()
+  })
+
+  it('names closing vehicles in the section note', async () => {
+    renderReport()
+    await screen.findByTestId('moment')
+    expect(screen.getByText(/a sharp sound, a camera jolt and vehicles closing in fast/)).toBeTruthy()
+  })
+
+  it('explains skipped vehicle tracking and stays silent otherwise', async () => {
+    renderWithMoments(withPossible([], { audio: 'measured', jolt: 'measured', near_miss: 'skipped' }))
+    expect(await screen.findByText(TRACKING_NOTE)).toBeTruthy()
+  })
+
+  it.each(['measured', 'unavailable', undefined])('shows no tracking note when near_miss is %s', async (state) => {
+    renderWithMoments(withPossible([], { audio: 'measured', jolt: 'measured', near_miss: state }))
+    await screen.findByText('No clear moment was found.')
+    expect(screen.queryByText(TRACKING_NOTE)).toBeNull()
+  })
+
   it('offers vehicle and carrier lookups only', async () => {
     renderReport()
     await screen.findByTestId('moment')
