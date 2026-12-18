@@ -482,8 +482,9 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
         ) : (
           <p className="mt-3 text-[0.92rem] text-body">
             {moments.available ? 'No clear moment was found.' : 'This video has not been analyzed for moments yet.'}
-            {moments.signals?.audio === 'unavailable' ? ' The video has no usable audio, so only camera movement was measured.' : ''}
-            {moments.signals?.audio === 'silent' ? ' The video’s audio track is silent, so only camera movement was measured.' : ''}
+            {moments.signals?.audio === 'unavailable' ? ` The video has no usable audio, so only camera movement${moments.signals?.vision === 'measured' ? ' and the video model were' : ' was'} measured.` : ''}
+            {moments.signals?.audio === 'silent' ? ` The video’s audio track is silent, so only camera movement${moments.signals?.vision === 'measured' ? ' and the video model were' : ' was'} measured.` : ''}
+            {moments.signals?.vision === 'unavailable' && moments.signals?.vision_reason ? ` The video risk model did not run: ${moments.signals.vision_reason}.` : ''}
           </p>
         )}
         {(moments.possible || []).length ? (

@@ -455,7 +455,8 @@ def incident_moment_label_view(request, video_id):
             video=video, t_seconds=t_listed, analyzer_version=version,
             defaults={
                 'verdict': verdict, 'listed_as': listed_as, 'score': moment.get('score'),
-                'signals': {'audio': moment.get('audio'), 'jolt': moment.get('jolt')},
+                'signals': {'audio': moment.get('audio'), 'jolt': moment.get('jolt'),
+                            'vision': moment.get('vision')},
                 'labelled_by': caller,
             })
     IncidentAccessLog.objects.create(
