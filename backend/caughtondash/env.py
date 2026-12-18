@@ -117,6 +117,27 @@ def get_require_clerk_jwt(
     return True
 
 
+def check_worker_api_token(
+    debug: bool, running_tests: bool, environ: dict | None = None
+) -> None:
+    """Refuse to start without WORKER_API_TOKEN unless DEBUG or the test runner.
+
+    Without it every worker API request is answered 503, so a non-debug server
+    that lacks the token is misconfigured. worker_auth still reads the variable
+    from os.environ per request; this only validates at startup.
+    """
+    if debug or running_tests:
+        return
+
+    environ = os.environ if environ is None else environ
+    if not (environ.get('WORKER_API_TOKEN') or '').strip():
+        raise ImproperlyConfigured(
+            'WORKER_API_TOKEN must be set when DEBUG is off. It is the shared '
+            'bearer token of the desktop worker API; without it every worker '
+            'request is refused.'
+        )
+
+
 def get_allowed_hosts(debug: bool, environ: dict | None = None) -> list[str]:
     """Hosts Django will serve.
 
