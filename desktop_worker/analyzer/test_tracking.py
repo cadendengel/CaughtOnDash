@@ -12,6 +12,7 @@ from unittest import mock
 import cv2
 import numpy as np
 
+import detection
 import frames
 import moments
 import risk
@@ -135,18 +136,44 @@ class _Prediction:
 
 
 class _FakeModel:
-    """Stands in for YOLO: the same car and pedestrian in every frame."""
+    """Stands in for YOLO: the same car and pedestrian in every frame.
+
+    Takes a list of frames (or one ndarray, like test_detection._FrameModel)
+    and returns one prediction per frame; records batch sizes and kwargs.
+    """
 
     def __init__(self):
-        self.calls = 0
-        self.widths = []
-        self.kwargs = []
+        self.calls = 0          # predict calls
+        self.batches = []       # frames per call
+        self.widths = []        # width of every predicted frame
+        self.kwargs = []        # keyword arguments per call
 
-    def predict(self, frame, **kwargs):
+    def predict(self, frames, **kwargs):
+        if isinstance(frames, np.ndarray):
+            frames = [frames]
         self.calls += 1
-        self.widths.append(frame.shape[1])
+        self.batches.append(len(frames))
         self.kwargs.append(kwargs)
-        return [_Prediction([_Box(0, 0.8, (20, 30, 60, 60)), _Box(2, 0.6, (90, 20, 100, 50))])]
+        self.widths.extend(frame.shape[1] for frame in frames)
+        return [self.prediction(frame) for frame in frames]
+
+    def prediction(self, frame):
+        return _Prediction([_Box(0, 0.8, (20, 30, 60, 60)), _Box(2, 0.6, (90, 20, 100, 50))])
+
+
+class _ContentModel(_FakeModel):
+    """Boxes that depend on each frame's content: the car moves with the frame's blue."""
+
+    def prediction(self, frame):
+        x = 20 + int(frame[60, 80, 0]) // 8
+        return _Prediction([_Box(0, 0.5 + float(frame[60, 80, 2]) / 1000, (x, 30, x + 40, 60))])
+
+
+class _ShortModel(_FakeModel):
+    """Answers one prediction fewer than the frames it was given."""
+
+    def predict(self, frames, **kwargs):
+        return super().predict(frames, **kwargs)[:-1]
 
 
 class _CaptureSpy:
@@ -198,18 +225,18 @@ class TrackClipTests(unittest.TestCase):
                                          model, 'cpu')
         self.assertTrue(result['available'])
         self.assertEqual(result['fps'], 5.0)
-        self.assertAlmostEqual(model.calls, 20, delta=1)
-        self.assertEqual(result['frames'], model.calls)
+        self.assertAlmostEqual(sum(model.batches), 20, delta=1)
+        self.assertEqual(result['frames'], sum(model.batches))
         self.assertEqual(result['cuts'], 0)
         self.assertEqual((result['frame_width'], result['frame_height']), (160, 120))
         self.assertEqual(len(_CaptureSpy.instances), 1)
         seeks = [s for s in _CaptureSpy.instances[0].sets if s[0] == cv2.CAP_PROP_POS_FRAMES]
         self.assertEqual(seeks, [])
-        self.assertEqual(model.kwargs[0], {'conf': 0.35, 'device': 'cpu', 'verbose': False})
+        self.assertEqual(model.kwargs[0], {'conf': 0.35, 'device': 'cpu', 'half': False, 'verbose': False})
         # One car and one person (aliased from 'pedestrian'), each seen in every sample.
         tracks = result['tracks']
         self.assertEqual([(t['label'], t['confirmed']) for t in tracks], [('car', True), ('person', True)])
-        self.assertEqual(len(tracks[0]['observations']), model.calls)
+        self.assertEqual(len(tracks[0]['observations']), sum(model.batches))
         self.assertEqual(tracks[0]['observations'][1]['t_seconds'], 0.2)
         self.assertEqual(tracks[0]['observations'][0]['bbox'], [20.0, 30.0, 60.0, 60.0])
 
@@ -235,6 +262,7 @@ class TrackClipTests(unittest.TestCase):
         self.assertTrue(thinned['available'])
         self.assertEqual(thinned['fps'], 3.0)
         self.assertAlmostEqual(thinned['frames'], 12, delta=1)
+        self.assertEqual(sum(model.batches), thinned['frames'])
 
         model = _FakeModel()
         skipped = tracking.track_clip(self.path, {'fps': 10.0, 'frame_count': 4510, 'duration_seconds': 451.0},
@@ -253,6 +281,66 @@ class TrackClipTests(unittest.TestCase):
         self.assertEqual(len(cars), 2)
         self.assertLess(cars[0]['observations'][-1]['t_seconds'], 2.0)
         self.assertGreaterEqual(cars[1]['observations'][0]['t_seconds'], 2.0)
+
+    META = {'fps': 10.0, 'frame_count': 40, 'duration_seconds': 4.0}
+
+    def test_samples_are_predicted_in_batches_of_batch_size(self):
+        _write_clip(self.path, [(255, 0, 0)] * 40)
+        model = _FakeModel()
+        tracking.track_clip(self.path, self.META, model, 'cpu')
+        self.assertEqual(model.batches, [16, 4])
+        with mock.patch.object(detection, 'BATCH_SIZE', 8):
+            patched = _FakeModel()
+            tracking.track_clip(self.path, self.META, patched, 'cpu')
+        self.assertEqual(patched.batches, [8, 8, 4])
+        for kwargs in model.kwargs + patched.kwargs:
+            self.assertEqual(kwargs, {'conf': 0.35, 'device': 'cpu', 'half': False, 'verbose': False})
+
+    def test_half_precision_is_used_on_cuda_only(self):
+        _write_clip(self.path, [(255, 0, 0)] * 40)
+        for device, half in (('cuda', True), ('cpu', False), ('mps', False)):
+            with self.subTest(device=device):
+                model = _FakeModel()
+                tracking.track_clip(self.path, self.META, model, device)
+                self.assertTrue(model.kwargs)
+                for kwargs in model.kwargs:
+                    self.assertEqual(kwargs['device'], device)
+                    self.assertIs(kwargs['half'], half)
+
+    def test_batching_does_not_change_the_tracks(self):
+        _write_clip(self.path, [(255, 0, 0)] * 20 + [(0, 0, 255)] * 20)
+        batched_model = _ContentModel()
+        batched = tracking.track_clip(self.path, self.META, batched_model, 'cpu')
+        with mock.patch.object(detection, 'BATCH_SIZE', 1):
+            single_model = _ContentModel()
+            single = tracking.track_clip(self.path, self.META, single_model, 'cpu')
+        self.assertEqual(batched_model.batches, [16, 4])
+        self.assertEqual(single_model.batches, [1] * 20)
+        self.assertEqual(batched, single)
+        self.assertEqual(batched['cuts'], 1)
+        cars = [t for t in batched['tracks'] if t['label'] == 'car']
+        for car in cars:
+            times = [o['t_seconds'] for o in car['observations']]
+            self.assertFalse(min(times) < 2.0 <= max(times))
+        # The model really saw different content on each side of the cut.
+        self.assertGreater(len({tuple(o['bbox']) for car in cars for o in car['observations']}), 1)
+
+    def test_a_cut_inside_a_batch_resets_just_before_its_own_frame(self):
+        _write_clip(self.path, [(255, 0, 0)] * 20 + [(0, 0, 255)] * 20)
+        model = _FakeModel()
+        with mock.patch.object(detection, 'BATCH_SIZE', 20):   # one batch holds the cut
+            result = tracking.track_clip(self.path, self.META, model, 'cpu')
+        self.assertEqual(model.batches, [20])
+        cars = [t for t in result['tracks'] if t['label'] == 'car']
+        self.assertEqual([len(c['observations']) for c in cars], [10, 10])
+        self.assertEqual(cars[1]['observations'][0]['t_seconds'], 2.0)
+
+    def test_a_short_detector_reply_is_an_error(self):
+        _write_clip(self.path, [(255, 0, 0)] * 40)
+        with self.assertRaises(RuntimeError) as raised:
+            tracking.track_clip(self.path, self.META, _ShortModel(), 'cpu')
+        self.assertIn('15', str(raised.exception))
+        self.assertIn('16', str(raised.exception))
 
     def test_padded_video_is_tracked_in_content_pixels(self):
         _write_clip(self.path, [(255, 0, 0)] * 20)
@@ -313,6 +401,28 @@ class TrackSamplerTests(unittest.TestCase):
             sampler.take(2, frame)   # a second sample runs the cut test too
             self.assertTrue(np.array_equal(frame, before))
             self.assertEqual(sampler.result()['frames'], 2)
+
+    def test_the_last_partial_batch_is_predicted_by_result(self):
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        frame[:] = (255, 0, 0)
+        model = _FakeModel()
+        sampler = tracking.TrackSampler(10.0, 5.0, model, 'cpu')
+        for index in (0, 2, 4):
+            self.assertTrue(sampler.wants(index))
+            sampler.take(index, frame)
+        self.assertEqual(model.calls, 0)
+        result = sampler.result()
+        self.assertEqual(model.batches, [3])
+        self.assertEqual(result['frames'], 3)
+        self.assertEqual(len(result['tracks'][0]['observations']), 3)
+        sampler.finish()
+        self.assertEqual(sampler.result(), result)
+        self.assertEqual(model.batches, [3])
+
+    def test_finish_on_an_empty_queue_does_nothing(self):
+        model = _FakeModel()
+        tracking.TrackSampler(10.0, 5.0, model, 'cpu').finish()
+        self.assertEqual(model.calls, 0)
 
     def test_result_without_a_frame_raises(self):
         sampler = tracking.TrackSampler(10.0, 5.0, _FakeModel(), 'cpu')
@@ -533,6 +643,12 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': 'boom'})
         self.assertIs(self.find.call_args.kwargs['model'], self.model)
         self.assertIsNone(self.find.call_args.kwargs['tracks_result'])
+
+    def test_a_short_detector_reply_is_recorded_as_unavailable(self):
+        message = 'The detector returned 15 results for 16 frames.'
+        code, result = self._run(track_clip=RuntimeError(message))
+        self.assertEqual(code, 0)
+        self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': message})
 
     def test_a_model_that_will_not_load_does_not_fail_the_job(self):
         code, result = self._run(load_model=RuntimeError('no weights'))
