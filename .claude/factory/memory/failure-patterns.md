@@ -403,3 +403,111 @@ On the factory's Windows machine, 8 tests in backend/apps/incidents/tests_photos
 On this Windows machine `manage.py test apps` always shows 4 failures and 4 errors in apps.incidents.tests_photos, because Windows Application Control blocks the _pillow_heif DLL ('DLL load failed while importing _pillow_heif'). This is environmental: judge a card on the other suites and on CI.
 
 *2026-12-17, from FAC-238, approved in the Inbox.*
+
+## Symptom: a helper script saved as $TEMP/p1.py or p2.py suddenly holds another project's...
+
+Symptom: a helper script saved as $TEMP/p1.py or p2.py suddenly holds another project's code. Cause: factory runs going at the same time share one Windows TEMP folder, so generic file names collide. Fix: create a private folder with mktemp -d "$TEMP/fac<card>-XXXXXX", keep scratch files there, and delete it at the end.
+
+*2026-12-18, from FAC-260, approved in the Inbox.*
+
+## Symptom: npm run lint fails with react-refresh/only-export-components on a shared test...
+
+Symptom: npm run lint fails with react-refresh/only-export-components on a shared test helper in frontend/src/__tests__/helpers/. Cause: the rule applies to .jsx files that export hooks or functions beside components, test helpers included. Fix: name the helper .js and build elements with React's createElement.
+
+*2026-12-18, from FAC-289, approved in the Inbox.*
+
+## Symptom: a full Vitest run occasionally fails one test in frontend/src/__tests__/commen...
+
+Symptom: a full Vitest run occasionally fails one test in frontend/src/__tests__/comments.test.jsx ('replying from the Admin list') with no Admin button found. Cause unconfirmed, seen once in about 20 runs. Fix: on an unrelated card, rerun the tests rather than changing code.
+
+*2026-12-18, from FAC-287, approved in the Inbox.*
+
+## Symptom: full Vitest runs occasionally fail in comments.test.jsx 'replying from the Adm...
+
+Symptom: full Vitest runs occasionally fail in comments.test.jsx 'replying from the Admin list' (Admin button not found) or uploadFailure.test.jsx 'deletes the record and keeps the form when the file upload is refused' (error text not found). Cause: findBy waits time out when the machine is loaded; it reproduces on origin/dev with 8 parallel suite runs (seen 2026-12-17). Fix: rerun, and file a card to harden these two tests.
+
+*2026-12-18, from FAC-286, approved in the Inbox.*
+
+## Symptom: a full `npx vitest run` in frontend occasionally fails 1-2 of 237 tests, in co...
+
+Symptom: a full `npx vitest run` in frontend occasionally fails 1-2 of 237 tests, in comments.test.jsx (Admin button not found) or uploadFailure.test.jsx (upload error text not found). Likely cause, not proven: Testing Library's default 1-second findBy wait expiring on a busy machine. What to do: before blaming a change, rerun and compare against the base; one of these failures also reproduced on the base config under CPU load.
+
+*2026-12-18, from FAC-287, approved in the Inbox.*
+
+## Symptom: two backend CORS tests (apps.feed.tests_cors and apps.videos.tests_db_unavaila...
+
+Symptom: two backend CORS tests (apps.feed.tests_cors and apps.videos.tests_db_unavailable) fail with KeyError 'access-control-allow-origin'. Cause: CORS_ALLOWED_ORIGINS is exported in the shell for the local QA server. Fix: run manage.py test apps without that variable and set it only on the runserver command.
+
+*2026-12-18, from FAC-303, approved in the Inbox.*
+
+## Symptom: a page or card scrolls sideways or clips its content at 390 px although the wi...
+
+Symptom: a page or card scrolls sideways or clips its content at 390 px although the wide table inside it has overflow-x-auto. Cause: a Tailwind `grid` with no column template (such as PAGE_CONTENT in frontend/src/ui.js) has an auto column that grows to its widest content, including long unbroken file-name titles. Fix: add grid-cols-1 (minmax(0, 1fr)) to that grid and wrap-anywhere to user-supplied titles, then check scrollWidth in a real browser, because jsdom does no layout.
+
+*2026-12-18, from FAC-303, approved in the Inbox.*
+
+## Symptom: a message shown at the top of a page after an in-app page switch passes Vitest...
+
+Symptom: a message shown at the top of a page after an in-app page switch passes Vitest but is off screen for users. Cause: App switches pages through activePage state and nothing resets the scroll position, and jsdom has no layout. Check it in a real browser with several posts in the feed, after scrolling to the button that triggers the switch.
+
+*2026-12-18, from FAC-307, approved in the Inbox.*
+
+## Symptom: two backend CORS tests (apps.feed.tests_cors and apps.videos.tests_db_unavaila...
+
+Symptom: two backend CORS tests (apps.feed.tests_cors and apps.videos.tests_db_unavailable) error with KeyError 'access-control-allow-origin'. Cause: CORS_ALLOWED_ORIGINS was exported in the shell for the QA server, and the tests expect the default http://localhost:5173. Fix: set the QA server variables only on the runserver command and run manage.py test without them.
+
+*2026-12-18, from FAC-315, approved in the Inbox.*
+
+## Symptom: content at the top of a page is off screen right after an in-app page switch....
+
+Symptom: content at the top of a page is off screen right after an in-app page switch. Cause: App.jsx swaps pages in React state with no scroll handling, so the browser keeps the previous page's scroll position; jsdom has no layout and an empty feed is too short to show it. Fix: scroll to the top when the page opens (see FeedPage.jsx), and check in a real browser from a scrolled-down page with several posts.
+
+*2026-12-18, from FAC-307, approved in the Inbox.*
+
+## Symptom: a seed script piped into `manage.py shell < seed.py` silently skips its last f...
+
+Symptom: a seed script piped into `manage.py shell < seed.py` silently skips its last for loop, so the local feed stays empty. Cause: with piped input the shell runs as an interactive console, and an indented block at the end of the file needs a closing blank line. Fix: run `manage.py shell -c "$(cat seed.py)"` and check the row count through the API before testing.
+
+*2026-12-18, from FAC-307, approved in the Inbox.*
+
+## Symptom: after adding a key to the publish_analysis_state payload, apps.videos.tests_pr...
+
+Symptom: after adding a key to the publish_analysis_state payload, apps.videos.tests_private_media SocketTests fail as well as tests_live_status. Cause: both assert the exact payload key set. Fix: grep backend tests for 'duration_seconds', 'thumbnail_url' key sets and update every one. Also: on this CRLF checkout use the Edit tool, since even a no-op sed -i rewrites line endings.
+
+*2026-12-18, from FAC-367, approved in the Inbox.*
+
+## Symptom: Python analyzer tests error on import of numpy or cv2 in a factory worktree. C...
+
+Symptom: Python analyzer tests error on import of numpy or cv2 in a factory worktree. Cause: neither the default python nor BACKEND_PYTHON has the analyzer's requirements. Fix: create a venv at the worktree root (`python -m venv .venv`, which is gitignored), then run `.venv/Scripts/python -m pip install numpy opencv-python-headless pillow pillow-heif`; installing takes about a minute.
+
+*2026-12-18, from FAC-438, approved in the Inbox.*
+
+## Playwright MCP screenshots with a bare filename land in the checkout root, not .playwri...
+
+Playwright MCP screenshots with a bare filename land in the checkout root, not .playwright-mcp, and dirty git status; always pass filename '.playwright-mcp/<name>.png' and move it to the run folder.
+
+*2026-12-18, from FAC-438, approved in the Inbox.*
+
+## Symptom: `dotnet test CaughtOnDash.Worker.Core.Tests` aborts with 'You must install or...
+
+Symptom: `dotnet test CaughtOnDash.Worker.Core.Tests` aborts with 'You must install or update .NET' (only Microsoft.NETCore.App 10 is installed), and with DOTNET_ROLL_FORWARD=Major it reports 'No test is available' because Application Control blocks the freshly built test DLL (0x800711C7). Cause: the factory machine's runtime and policy, not the code. Fix: confirm the tests compile with `dotnet build CaughtOnDash.Worker.Core.Tests`, do not try to get around the policy, and rely on CI's 'Desktop worker (.NET)' job.
+
+*2026-12-18, from FAC-450, approved in the Inbox.*
+
+## Analyzer CI runs an older Python than the local analyzer venv: Path.read_text(newline=)...
+
+Analyzer CI runs an older Python than the local analyzer venv: Path.read_text(newline=) needs 3.13 (write_text newline needs 3.10). In analyzer tests that check exact newlines, use write_bytes/read_bytes.
+
+*2026-12-18, from FAC-446, approved in the Inbox.*
+
+## Symptom: an eval cache keyed on `analyze.py --version` mixes versions. Cause: since FAC...
+
+Symptom: an eval cache keyed on `analyze.py --version` mixes versions. Cause: since FAC-449 analyze.py's --version prints detect-X+badas-open but results made without BADAS-Open (--no-detect, no CUDA, no badas package) report the base version detect-X in metadata.analyzer_version. Fix: key caches on the version each result reports, never on --version alone.
+
+*2026-12-18, from FAC-445, approved in the Inbox.*
+
+## Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS risk m...
+
+Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS risk model. Cause: analyze.py --version prints detect-X+badas-open, but results made without the model (no CUDA or badas, or --no-detect) report the base version detect-X, so the folder written to and the folder looked up in differ. Fix: write and look up with the same key, the version the host will report, found from `analyze.py --risk-check` (base version when it prints unavailable) before any clip runs.
+
+*2026-12-18, from FAC-445, approved in the Inbox.*
