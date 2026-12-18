@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from collections import defaultdict
 from typing import Callable, Iterable
 
@@ -502,7 +503,57 @@ def load_model(model_name: str = DEFAULT_MODEL):
             f'Detection weights not found: {model_name}. These are custom '
             'weights and are not downloaded automatically -- see the "Model '
             'weights" section of analyzer/README.md.')
-    return YOLO(model_name), resolve_device()
+    device = resolve_device()
+    if device == 'cuda' and os.environ.get('ANALYZER_TENSORRT') == '1':
+        try:
+            return _tensorrt_model(YOLO, model_name), device
+        except Exception as error:
+            # Never fail a job because the optional engine is unavailable.
+            message = ' '.join(str(error).split())
+            print(f'TensorRT engine unavailable: {message}; using '
+                  f'{os.path.basename(model_name)}', file=sys.stderr)
+    return _tagged(YOLO(model_name), model_name), device
+
+
+def _tagged(model, path: str):
+    """Remember which file `model` was loaded from, for metadata.detection.model."""
+    try:
+        model._analyzer_weights = os.path.basename(path)
+    except Exception:
+        pass
+    return model
+
+
+def _tensorrt_model(YOLO, model_name: str):
+    """A fp16 TensorRT engine for this GPU, built beside the weights on first use.
+
+    Engines belong to one GPU and one TensorRT version, so the name carries
+    both and a change of either builds a new file instead of loading a stale one.
+    """
+    import re
+
+    import tensorrt
+    import torch
+
+    slug = re.sub(r'[^a-z0-9]+', '-', torch.cuda.get_device_name(0).lower())
+    stem = os.path.splitext(model_name)[0]
+    engine = f'{stem}.{slug}.trt{tensorrt.__version__}.engine'
+
+    if not os.path.exists(engine):
+        weights = YOLO(model_name)
+        # Build at the size the checkpoint was trained at: an engine at another
+        # size would change what the model sees.
+        args = getattr(weights, 'overrides', None) or getattr(weights.model, 'args', None) or {}
+        imgsz = args.get('imgsz') if hasattr(args, 'get') else None
+        if not imgsz:
+            raise RuntimeError('the checkpoint does not record its training imgsz')
+        built = weights.export(
+            format='engine', half=True, dynamic=True, batch=BATCH_SIZE, imgsz=imgsz)
+        if not isinstance(built, str):
+            built = f'{stem}.engine'
+        os.replace(built, engine)
+
+    return _tagged(YOLO(engine, task='detect'), engine)
 
 
 # Frames handed to model.predict at once. Per-frame calls left the GPU about 18%
@@ -625,6 +676,11 @@ def detect(
         device = device or loaded_device
     else:
         device = device or resolve_device()
+
+    # The file actually loaded: a TensorRT engine when one was used.
+    loaded = getattr(model, '_analyzer_weights', None)
+    if isinstance(loaded, str):
+        model_name = loaded
 
     indices = frame_indices(
         metadata.get('frame_count', 0), metadata.get('fps', 0.0), sample_fps, max_frames)
