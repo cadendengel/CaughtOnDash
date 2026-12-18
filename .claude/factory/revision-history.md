@@ -1,5 +1,15 @@
 # Revision history
 
+## 2026-12-18 · FAC-445 · round 2
+**Found:** on a host where the risk model cannot load (CPU, no CUDA, no badas), and with --no-detect, golden.py measure never got a cache hit and analyzed every clip again on every run (AC-2).
+**Root cause:** round 1 filed each record under the version the result reports (detect-4.7) but still looked the cache up only in the --version folder (detect-4.7+badas-open), so the two keys disagreed whenever the model did not run.
+**Fix:** measure asks `analyze.py --risk-check` once per run which version this host will report (--version when available, the base before "+" when unavailable or with --no-detect, --version for analyzers without the flag) and looks the cache up in that folder; tests cover a no-model re-run, a --no-detect re-run, a model failing at run time and an analyzer without --risk-check.
+
+## 2026-12-18 · FAC-445 · round 1
+**Found:** after the merge with dev, golden.py measure filed results made without the risk model (stamped detect-4.7) under the --version folder detect-4.7+badas-open and treated them as cache hits there, and a --no-detect run rewrote full-run records (AC-3, AC-7).
+**Root cause:** the cache folder and the cache hit were keyed on what `analyze.py --version` prints, assuming every result carries that version; since FAC-449 risk_stage stamps results with the base version whenever BADAS-Open did not run.
+**Fix:** each result is filed under the analyzer_version it reports, a cache hit needs a record of exactly the --version version, a result with no version fails, and a --no-detect result never replaces a full-run record; tests cover the split-version fake.
+
 ## 2026-12-17 · FAC-307 · round 1
 **Found:** AC-1 failed: after an upload from the bottom of the form, the Feed opened scrolled down and the success notice was above the screen (two posts at 390x844, one at 1280x720).
 **Root cause:** pages are swapped in React state with no scroll handling, so the browser keeps the previous page's scroll position; jsdom has no layout and an empty feed is too short to show it.
