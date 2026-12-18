@@ -413,6 +413,55 @@ class ClosestApproachTests(unittest.TestCase):
             capture.release()
 
 
+class ClosestApproachBatchTests(unittest.TestCase):
+    """closest_approach predicts its frames detection.BATCH_SIZE at a time (FAC-454)."""
+
+    setUp = ClosestApproachTests.setUp
+    tearDown = ClosestApproachTests.tearDown
+
+    def _approach(self, model, device='cpu'):
+        import cv2
+
+        capture = cv2.VideoCapture(self.path)
+        try:
+            return moments.closest_approach(
+                capture, model, device, {'t_seconds': 3.0}, self.metadata,
+                {'x': 20, 'y': 10, 'width': 140, 'height': 110})
+        finally:
+            capture.release()
+
+    def test_one_moment_is_predicted_as_16_and_5_frames(self):
+        model = _FakeModel()
+        result = self._approach(model)
+        self.assertEqual([size for size, _ in model.calls], [16, 5])   # 4 s at 5 fps, both ends
+        self.assertEqual(model.frames, 21)
+        for _, kwargs in model.calls:
+            self.assertIs(kwargs['half'], False)
+            self.assertEqual(kwargs['device'], 'cpu')
+            self.assertIs(kwargs['verbose'], False)
+        self.assertEqual(result['observation']['label'], 'truck')
+
+    def test_half_precision_on_cuda_only(self):
+        for device, half in (('cuda', True), ('cpu', False), ('mps', False)):
+            with self.subTest(device=device):
+                model = _FakeModel()
+                self._approach(model, device)
+                self.assertTrue(model.calls)
+                for _, kwargs in model.calls:
+                    self.assertIs(kwargs['half'], half)
+
+    def test_batching_does_not_change_the_observation(self):
+        import detection
+
+        batched = self._approach(_FakeModel())
+        with mock.patch.object(detection, 'BATCH_SIZE', 1):
+            model = _FakeModel()
+            single = self._approach(model)
+        self.assertEqual([size for size, _ in model.calls], [1] * 21)
+        self.assertEqual(batched['observation'], single['observation'])
+        self.assertTrue(np.array_equal(batched['crop'], single['crop']))
+
+
 class FindAudioSignalTests(unittest.TestCase):
     """find() on a small synthetic clip, with the audio patched in (no ffmpeg)."""
 
