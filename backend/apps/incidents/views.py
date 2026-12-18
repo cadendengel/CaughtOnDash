@@ -7,7 +7,7 @@ import uuid
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
-from django.http import HttpResponse, JsonResponse
+from django.http import FileResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
@@ -370,14 +370,14 @@ def incident_export_view(request, video_id):
     for artifact in payload['artifacts']:
         artifact['storage_path'] = paths.get(uuid.UUID(artifact['id']), '')
 
-    data, missing = export.build_zip(video, payload, download_private_bytes)
+    zip_file, missing = export.build_zip(video, payload, download_private_bytes)
     if missing:
         logger.warning('Export for %s left out %d file(s)', video.id, len(missing))
 
-    response = HttpResponse(data, content_type='application/zip')
+    # FileResponse closes (and so deletes) the temp file when the response is closed.
     stamp = timezone.now().strftime('%Y%m%d-%H%M%S')
-    response['Content-Disposition'] = f'attachment; filename="incident-{video.id}-{stamp}.zip"'
-    return response
+    return FileResponse(zip_file, as_attachment=True, filename=f'incident-{video.id}-{stamp}.zip',
+                        content_type='application/zip')
 
 
 # How close a label's time must be to a listed moment's: they come from the
