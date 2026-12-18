@@ -1,5 +1,7 @@
 """Worker API views for desktop worker communication."""
 
+import json
+
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
@@ -42,6 +44,25 @@ from apps.videos.worker_services import (
 )
 
 
+def _json_object(request, empty_as_object=False):
+    """Parse the request body as a JSON object.
+
+    Returns the dict, or a 400 JsonResponse: 'Invalid JSON' when the body does
+    not parse, 'JSON body must be an object' when it parses to a list, null, a
+    number, a string or a bool. With empty_as_object an empty body is {}.
+    Callers return the response when `isinstance(result, JsonResponse)`.
+    """
+    if empty_as_object and not request.body:
+        return {}
+    try:
+        data = json.loads(request.body)
+    except ValueError:  # JSONDecodeError and UnicodeDecodeError are subclasses
+        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'error': 'JSON body must be an object'}, status=400)
+    return data
+
+
 @require_http_methods(["GET"])
 @worker_required
 def worker_status(request):
@@ -61,11 +82,9 @@ def worker_status(request):
 @worker_required
 def worker_heartbeat(request):
     """POST /api/worker/heartbeat/ - Send worker heartbeat and status."""
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
     
     serializer = WorkerHeartbeatSerializer(data=data)
     if not serializer.is_valid():
@@ -251,11 +270,9 @@ def worker_decide_approval(request, job_id):
     is not a wider grant -- but it does mean the token approves as well as
     processes. The Clerk-authenticated endpoint for owners still exists.
     """
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
 
     approve = data.get('approve')
     if not isinstance(approve, bool):
@@ -273,11 +290,9 @@ def worker_decide_approval(request, job_id):
 @worker_required
 def reorder_queue_view(request):
     """POST /api/videos/worker/jobs/reorder/ - set the order the queue runs in."""
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
 
     result = reorder_queue(data.get('video_ids'))
     if not result['success']:
@@ -291,11 +306,9 @@ def reorder_queue_view(request):
 @worker_required
 def claim_job_view(request, job_id):
     """POST /api/worker/jobs/{job_id}/claim/ - Claim a job for processing."""
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
     
     serializer = JobClaimSerializer(data=data)
     if not serializer.is_valid():
@@ -318,11 +331,9 @@ def claim_job_view(request, job_id):
 @worker_required
 def update_job_progress_view(request, job_id):
     """POST /api/worker/jobs/{job_id}/progress/ - Update job progress."""
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
     
     serializer = JobProgressSerializer(data=data)
     if not serializer.is_valid():
@@ -346,11 +357,9 @@ def update_job_progress_view(request, job_id):
 @worker_required
 def complete_job_view(request, job_id):
     """POST /api/worker/jobs/{job_id}/complete/ - Mark job as complete with analysis results."""
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
     
     serializer = JobCompleteSerializer(data=data)
     if not serializer.is_valid():
@@ -379,11 +388,9 @@ def complete_job_view(request, job_id):
 @worker_required
 def fail_job_view(request, job_id):
     """POST /api/worker/jobs/{job_id}/fail/ - Mark job as failed."""
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
     
     serializer = JobFailSerializer(data=data)
     if not serializer.is_valid():
@@ -407,11 +414,9 @@ def fail_job_view(request, job_id):
 @worker_required
 def cancel_job_view(request, job_id):
     """POST /api/worker/jobs/{job_id}/cancel/ - Cancel/release a job."""
-    try:
-        import json
-        data = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
     
     serializer = JobCancelSerializer(data=data)
     if not serializer.is_valid():
@@ -439,11 +444,9 @@ def requeue_stale_version_view(request):
     Worker-authenticated: the desktop worker knows its own analyzer version and
     passes it, keeping analyze.py the single source of truth for the version.
     """
-    try:
-        import json
-        data = json.loads(request.body or b'{}')
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({'error': 'Invalid JSON'}, status=400)
+    data = _json_object(request, empty_as_object=True)
+    if isinstance(data, JsonResponse):
+        return data
 
     analyzer_version = str(data.get('analyzer_version') or '').strip()
     if not analyzer_version:
