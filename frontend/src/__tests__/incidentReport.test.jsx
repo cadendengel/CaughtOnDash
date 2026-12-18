@@ -215,6 +215,27 @@ describe('IncidentReport', () => {
       'No clear moment was found. The video has no usable audio, so only camera movement was measured.'))).toBeTruthy()
   })
 
+  it('names the video model when it ran and the audio track is silent', async () => {
+    renderWithMoments({ available: true, signals: { audio: 'silent', vision: 'measured' }, moments: [], possible: [] })
+    expect(await screen.findByText(fallback(
+      'No clear moment was found. The video’s audio track is silent, so only camera movement and the video model were measured.'))).toBeTruthy()
+  })
+
+  it('says why the video model did not run', async () => {
+    renderWithMoments({
+      available: true, signals: { audio: 'measured', vision: 'unavailable', vision_reason: 'CUDA not available' },
+      moments: [], possible: [],
+    })
+    expect(await screen.findByText(fallback(
+      'No clear moment was found. The video risk model did not run: CUDA not available.'))).toBeTruthy()
+  })
+
+  it('reads the same for an analysis saved without a vision signal', async () => {
+    renderWithMoments({ available: true, signals: { audio: 'unavailable' }, moments: [], possible: [] })
+    expect(await screen.findByText(fallback(
+      'No clear moment was found. The video has no usable audio, so only camera movement was measured.'))).toBeTruthy()
+  })
+
   it.each([
     ['measured audio', { available: true, signals: { audio: 'measured', jolt: 'measured' }, moments: [], possible: [] }],
     ['no signals key', { available: true, moments: [], possible: [] }],

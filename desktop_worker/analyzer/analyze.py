@@ -199,6 +199,40 @@ def main(argv: list[str]) -> int:
             log(f'Object detection failed: {exc}')
             return 5
 
+    # Tracks: the same object linked across frames, read in order at up to
+    # 5 fps. The model is loaded once here and reused by the moments step.
+    # Only counts are published; the tracks themselves stay in tracks_result.
+    # Never fails the job.
+    model, device = None, 'cpu'
+    tracks_result = None
+    if not args.no_detect:
+        progress('analyzing', 86)
+        try:
+            model, device = detection.load_model()
+        except Exception as exc:
+            log(f'Tracking and closest-vehicle measurement skipped: {exc}')
+            metadata['tracking'] = {'available': False, 'reason': str(exc)}
+        if model is not None:
+            try:
+                import tracking
+
+                tracks_result = tracking.track_clip(
+                    args.video_path, metadata, model, device,
+                    box=(metadata.get('detection') or {}).get('content_box'), log=log)
+                if tracks_result.get('available'):
+                    metadata['tracking'] = {
+                        'available': True,
+                        'fps': tracks_result['fps'],
+                        'frames': tracks_result['frames'],
+                        'tracks': sum(1 for track in tracks_result['tracks'] if track['confirmed']),
+                        'cuts': tracks_result['cuts'],
+                    }
+                else:
+                    metadata['tracking'] = {'available': False, 'reason': tracks_result.get('reason')}
+            except Exception as exc:
+                log(f'Tracking skipped: {exc}')
+                metadata['tracking'] = {'available': False, 'reason': str(exc)}
+
     # Private evidence. Never fails the job: see evidence.py.
     try:
         import evidence
@@ -214,12 +248,6 @@ def main(argv: list[str]) -> int:
     try:
         import moments
 
-        model, device = None, 'cpu'
-        if not args.no_detect:
-            try:
-                model, device = detection.load_model()
-            except Exception as exc:
-                log(f'Closest-vehicle measurement skipped: {exc}')
         progress('analyzing', 89)
         private['moments'], moment_artifacts = moments.find(
             args.video_path, metadata, args.out_dir, model=model, device=device, log=log,
