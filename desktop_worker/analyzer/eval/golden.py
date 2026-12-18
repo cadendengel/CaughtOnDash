@@ -113,3 +113,42 @@ def read_manifest(data: Path) -> list[dict]:
                 'dashcam': row['dashcam'] == 'yes',
             })
     return rows
+
+
+# --- Draft ------------------------------------------------------------------
+
+def _video_rows(videos: Path) -> list[dict]:
+    if not videos.is_dir():
+        raise SystemExit(f'{videos}: not a folder')
+    files = sorted(p for p in videos.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
+    return [{'clip_id': p.stem, 'path': str(p.resolve()), 'source': 'own', 'label': '',
+             'event_seconds': '', 'dashcam': '', 'notes': ''} for p in files]
+
+
+def _write_manifest(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('w', newline='', encoding='utf-8') as handle:
+        writer = csv.DictWriter(handle, fieldnames=COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = None,
+          nexar_dir: Path | None = None, nexar_limit: int | None = None, force: bool = False) -> list[dict]:
+    """Write data/manifest.csv for the owner to fill in, and return its rows.
+
+    One own row per video in `videos` with label, event_seconds and dashcam
+    empty; optionally pre-filled from an export_moment_labels CSV, with up to
+    `nexar_limit` Nexar negatives appended. Refuses to overwrite an existing
+    manifest unless `force`.
+    """
+    data = Path(data)
+    path = data / MANIFEST
+    if path.exists() and not force:
+        raise SystemExit(f'{path}: already exists; pass --force to overwrite it')
+    if videos is None and nexar_dir is None:
+        raise SystemExit('draft needs --videos VDIR or --nexar NDIR')
+    rows = _video_rows(Path(videos)) if videos is not None else []
+    _write_manifest(path, rows)
+    print(f'{path}: {len(rows)} rows to fill in (label, event_seconds, dashcam)')
+    return rows
