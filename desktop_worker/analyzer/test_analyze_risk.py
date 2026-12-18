@@ -39,8 +39,8 @@ class RiskStageTests(unittest.TestCase):
             return analyze.risk_stage('clip.mp4', enabled, self.logs.append)
 
     def test_versions(self):
-        self.assertEqual(analyze.BASE_VERSION, 'detect-4.7')
-        self.assertEqual(analyze.ANALYZER_VERSION, 'detect-4.7+badas-open')
+        self.assertEqual(analyze.BASE_VERSION, 'detect-4.8')
+        self.assertEqual(analyze.ANALYZER_VERSION, 'detect-4.8+badas-open')
 
     def test_model_present_passes_peaks_and_the_full_version(self):
         model = object()
@@ -49,7 +49,7 @@ class RiskStageTests(unittest.TestCase):
         find.assert_called_once_with('clip.mp4', model)
         self.assertEqual(peaks, [PEAK])
         self.assertIsNone(reason)
-        self.assertEqual(version, 'detect-4.7+badas-open')
+        self.assertEqual(version, 'detect-4.8+badas-open')
         self.assertEqual(private_risk, {'model': 'badas-open', 'window_seconds': 2.0,
                                         'stride_seconds': 1.0, 'curve': CURVE})
         self.assertIn('Video risk score: 1 peak(s) from 2 windows', self.logs)
@@ -58,7 +58,7 @@ class RiskStageTests(unittest.TestCase):
         peaks, _, private_risk, version = self._stage(
             mock.Mock(return_value=(object(), None)), mock.Mock(return_value=([], [])))
         self.assertEqual(peaks, [])
-        self.assertEqual(version, 'detect-4.7+badas-open')
+        self.assertEqual(version, 'detect-4.8+badas-open')
         self.assertEqual(private_risk['curve'], [])
 
     def test_model_absent_gives_the_base_version_and_the_reason(self):
@@ -66,7 +66,7 @@ class RiskStageTests(unittest.TestCase):
             mock.Mock(return_value=(None, 'CUDA not available')))
         self.assertIsNone(peaks)
         self.assertEqual(reason, 'CUDA not available')
-        self.assertEqual(version, 'detect-4.7')
+        self.assertEqual(version, 'detect-4.8')
         self.assertEqual(private_risk, {'available': False, 'reason': 'CUDA not available'})
         self.assertIn('Video risk score skipped: CUDA not available', self.logs)
 
@@ -76,7 +76,7 @@ class RiskStageTests(unittest.TestCase):
         load.assert_not_called()
         self.assertIsNone(peaks)
         self.assertEqual(reason, 'detection disabled')
-        self.assertEqual(version, 'detect-4.7')
+        self.assertEqual(version, 'detect-4.8')
         self.assertEqual(private_risk, {'available': False, 'reason': 'detection disabled'})
 
     def test_a_scoring_exception_becomes_unavailable(self):
@@ -84,14 +84,14 @@ class RiskStageTests(unittest.TestCase):
             mock.Mock(return_value=(object(), None)), mock.Mock(side_effect=RuntimeError('boom')))
         self.assertIsNone(peaks)
         self.assertEqual(reason, 'boom')
-        self.assertEqual(version, 'detect-4.7')
+        self.assertEqual(version, 'detect-4.8')
         self.assertEqual(private_risk, {'available': False, 'reason': 'boom'})
 
     def test_a_loading_exception_becomes_unavailable(self):
         _, reason, private_risk, version = self._stage(mock.Mock(side_effect=OSError('dll blocked')))
         self.assertEqual(reason, 'dll blocked')
         self.assertEqual(private_risk['available'], False)
-        self.assertEqual(version, 'detect-4.7')
+        self.assertEqual(version, 'detect-4.8')
 
 
 class AnalyzeMainTests(unittest.TestCase):
@@ -142,7 +142,7 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         result = self._result(lines)
         load.assert_not_called()
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.8')
         self.assertEqual(result['private']['risk'], {'available': False, 'reason': 'detection disabled'})
         # Only the evidence step reports 88: the risk score did not start.
         self.assertEqual(lines.count(self.PROGRESS_88), 1)
@@ -151,7 +151,7 @@ class AnalyzeMainTests(unittest.TestCase):
         code, lines = self._run()
         self.assertEqual(code, 0)
         result = self._result(lines)
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.8')
         self.assertEqual(result['private']['risk'], {'available': False, 'reason': 'CUDA not available'})
         signals = result['private']['moments']['signals']
         self.assertEqual(signals['vision'], 'unavailable')
@@ -163,7 +163,7 @@ class AnalyzeMainTests(unittest.TestCase):
         code, lines = self._run(load=mock.Mock(return_value=(object(), None)))
         self.assertEqual(code, 0)
         result = self._result(lines)
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7+badas-open')
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.8+badas-open')
         self.assertEqual(result['private']['risk']['curve'], CURVE)
         self.assertEqual(result['private']['moments']['signals']['vision'], 'measured')
         self.assertNotIn('risk', json.dumps(result['metadata']))
@@ -174,7 +174,7 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         result = self._result(lines)
         self.assertIn('boom', result['private']['risk']['reason'])
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.8')
 
 
 class RiskCheckTests(unittest.TestCase):

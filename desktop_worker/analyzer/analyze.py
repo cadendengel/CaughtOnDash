@@ -35,7 +35,7 @@ import risk
 
 # The version without the video risk score. Results made on a host that could
 # not run BADAS-Open carry this, so "requeue outdated" re-runs them elsewhere.
-BASE_VERSION = 'detect-4.7'
+BASE_VERSION = 'detect-4.8'
 ANALYZER_VERSION = f'{BASE_VERSION}+{risk.RISK_MODEL_NAME}'
 
 
@@ -201,6 +201,8 @@ def main(argv: list[str]) -> int:
 
     tags: list[str] = []
     events: list[dict] = []
+    model, device = None, 'cpu'
+    tracks_result = None
     summary = describe(metadata)
 
     if not args.no_detect:
@@ -226,6 +228,42 @@ def main(argv: list[str]) -> int:
                 **options,
             )
 
+            # Tracks: the same object linked across frames, read in order at up
+            # to 5 fps. Run here, before anything reads the result, because the
+            # tags come from confirmed tracks. The model is loaded once and
+            # reused by the moments step. Only counts are published; the tracks
+            # themselves stay in tracks_result. Never fails the job.
+            progress('analyzing', 86)
+            try:
+                model, device = detection.load_model()
+            except Exception as exc:
+                log(f'Tracking and closest-vehicle measurement skipped: {exc}')
+                metadata['tracking'] = {'available': False, 'reason': str(exc)}
+            if model is not None:
+                try:
+                    import tracking
+
+                    tracks_result = tracking.track_clip(
+                        args.video_path, metadata, model, device,
+                        box=result.get('content_box'), log=log)
+                    if tracks_result.get('available'):
+                        metadata['tracking'] = {
+                            'available': True,
+                            'fps': tracks_result['fps'],
+                            'frames': tracks_result['frames'],
+                            'tracks': sum(1 for track in tracks_result['tracks'] if track['confirmed']),
+                            'cuts': tracks_result['cuts'],
+                        }
+                    else:
+                        metadata['tracking'] = {'available': False, 'reason': tracks_result.get('reason')}
+                except Exception as exc:
+                    log(f'Tracking skipped: {exc}')
+                    metadata['tracking'] = {'available': False, 'reason': str(exc)}
+
+            # Tags are the labels with a confirmed track; the 5% frame share
+            # stands when tracking did not run. Everything below reads this.
+            result = detection.apply_track_tags(result, tracks_result)
+
             tags = result['tags']
             events = result.get('events') or []
             summary = detection.summarize(metadata, result)
@@ -250,40 +288,6 @@ def main(argv: list[str]) -> int:
         except Exception as exc:
             log(f'Object detection failed: {exc}')
             return 5
-
-    # Tracks: the same object linked across frames, read in order at up to
-    # 5 fps. The model is loaded once here and reused by the moments step.
-    # Only counts are published; the tracks themselves stay in tracks_result.
-    # Never fails the job.
-    model, device = None, 'cpu'
-    tracks_result = None
-    if not args.no_detect:
-        progress('analyzing', 86)
-        try:
-            model, device = detection.load_model()
-        except Exception as exc:
-            log(f'Tracking and closest-vehicle measurement skipped: {exc}')
-            metadata['tracking'] = {'available': False, 'reason': str(exc)}
-        if model is not None:
-            try:
-                import tracking
-
-                tracks_result = tracking.track_clip(
-                    args.video_path, metadata, model, device,
-                    box=(metadata.get('detection') or {}).get('content_box'), log=log)
-                if tracks_result.get('available'):
-                    metadata['tracking'] = {
-                        'available': True,
-                        'fps': tracks_result['fps'],
-                        'frames': tracks_result['frames'],
-                        'tracks': sum(1 for track in tracks_result['tracks'] if track['confirmed']),
-                        'cuts': tracks_result['cuts'],
-                    }
-                else:
-                    metadata['tracking'] = {'available': False, 'reason': tracks_result.get('reason')}
-            except Exception as exc:
-                log(f'Tracking skipped: {exc}')
-                metadata['tracking'] = {'available': False, 'reason': str(exc)}
 
     # Private evidence. Never fails the job: see evidence.py.
     try:

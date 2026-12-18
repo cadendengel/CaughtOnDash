@@ -340,7 +340,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         published = json.dumps(result['metadata'])
         self.assertNotIn('bbox', published)
         self.assertNotIn('observations', published)
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        self.assertEqual(result['metadata']['analyzer_version'], __import__('analyze').BASE_VERSION)
 
     def test_a_tracking_failure_does_not_fail_the_job(self):
         code, result = self._run(track_clip=RuntimeError('boom'))
