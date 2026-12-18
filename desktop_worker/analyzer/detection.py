@@ -662,6 +662,21 @@ def detect(
     sampler.finish()
     report(100)
 
+    return result_from(sampler, indices, content_area, model_name=model_name, device=device,
+                       confidence=confidence)
+
+
+def result_from(sampler: DetectionSampler | None, indices: list[int], content_area: dict | None, *,
+                model_name: str = DEFAULT_MODEL, device: str, confidence: float = DEFAULT_CONFIDENCE) -> dict:
+    """detect()'s result from a sampler that has been fed and finish()ed.
+
+    Shared with analyze.py, which feeds the sampler in its own pass alongside
+    the other steps. With no indices (sampler None) it is the empty result.
+    Raises when no sampled frame could be read.
+    """
+    if sampler is None or not indices:
+        return _empty_result(model_name, device, confidence, 0)
+
     sampled = sampler.sampled
     frames_with_class = sampler.frames_with_class
     best_confidence = sampler.best_confidence

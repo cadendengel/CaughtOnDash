@@ -17,6 +17,7 @@ import detection
 import evidence
 import overlay
 import risk
+from test_analyze import EmptyModel
 
 CURVE = [{'t_seconds': 1.0, 'risk_prob': 0.2}, {'t_seconds': 2.0, 'risk_prob': 0.95}]
 PEAK = {'t_seconds': 2.0, 'risk_prob': 0.95, 'strength': 1.0}
@@ -106,8 +107,6 @@ class AnalyzeMainTests(unittest.TestCase):
         shutil.rmtree(self.directory, ignore_errors=True)
 
     def _run(self, argv=(), load=None, find=None, detect=True):
-        detected = {'tags': ['car'], 'events': [], 'device': 'cpu', 'frames_sampled': 2,
-                    'frames_requested': 2, 'partial': False}
         patches = [
             (risk, 'load_risk_model', load or mock.Mock(return_value=(None, 'CUDA not available'))),
             (risk, 'find', find or mock.Mock(return_value=(CURVE, [PEAK]))),
@@ -116,8 +115,7 @@ class AnalyzeMainTests(unittest.TestCase):
         ]
         if detect:
             patches += [
-                (detection, 'detect', mock.Mock(return_value=detected)),
-                (detection, 'load_model', mock.Mock(return_value=(None, 'cpu'))),
+                (detection, 'load_model', mock.Mock(return_value=(EmptyModel(), 'cpu'))),
                 (detection, 'summarize', mock.Mock(return_value='A car.')),
                 (detection, 'classify_footage', mock.Mock(return_value={'looks_like_dashcam': True})),
             ]
