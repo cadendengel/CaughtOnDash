@@ -190,6 +190,10 @@ def publish_analysis_state(video) -> None:
         'analysis_status': video.analysis_status,
         'analysis_stage': video.analysis_stage,
         'analysis_progress': video.analysis_progress,
+        # The derived state the cards render, so a card that loaded as
+        # 'Not started' follows the update instead of keeping that label.
+        'state': video.state,
+        'state_label': video.state_label,
         'ai_summary': video.ai_summary,
         'ai_tags': video.ai_tags,
         'tags': video.tags,

@@ -119,6 +119,8 @@ function AppContent() {
             analysis_status: update.analysis_status ?? item.analysis_status,
             analysis_stage: update.analysis_stage ?? item.analysis_stage,
             analysis_progress: update.analysis_progress ?? item.analysis_progress,
+            state: update.state ?? item.state,
+            state_label: update.state_label ?? item.state_label,
             ai_summary: update.ai_summary ?? item.ai_summary,
             ai_tags: update.ai_tags ?? item.ai_tags,
             tags: update.tags ?? item.tags,

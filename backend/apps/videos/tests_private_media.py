@@ -401,7 +401,7 @@ class SocketTests(TestCase):
     KEYS = {
         'type', 'video_id', 'approval_status', 'analysis_status',
         'analysis_stage', 'analysis_progress', 'ai_summary', 'ai_tags',
-        'tags', 'duration_seconds', 'thumbnail_url',
+        'tags', 'duration_seconds', 'thumbnail_url', 'state', 'state_label',
     }
 
     def _publish(self, video):

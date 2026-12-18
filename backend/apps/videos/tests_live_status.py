@@ -84,10 +84,30 @@ class PublishAnalysisStateTests(TestCase):
         allowed = {
             'type', 'video_id', 'approval_status', 'analysis_status',
             'analysis_stage', 'analysis_progress', 'ai_summary', 'ai_tags',
-            'tags', 'duration_seconds', 'thumbnail_url',
+            'tags', 'duration_seconds', 'thumbnail_url', 'state', 'state_label',
         }
         self.assertEqual(set(payload), allowed)
         self.assertNotIn('owner_clerk_user_id', payload)
+
+    def test_the_payload_carries_the_derived_state_and_label(self):
+        cases = (
+            (dict(approval_status='approved', analysis_status='processing'),
+             'running', 'Running'),
+            (dict(approval_status='pending_review', analysis_status='not_started'),
+             'not_started', Video.STATE_LABELS['not_started']),
+        )
+        for fields, state, label in cases:
+            with self.subTest(state=state):
+                video = _video(**fields)
+
+                with mock.patch('apps.videos.consumers.get_channel_layer') as get_layer:
+                    layer = mock.MagicMock()
+                    get_layer.return_value = layer
+                    publish_analysis_state(video)
+
+                payload = layer.group_send.call_args[0][1]['payload']
+                self.assertEqual(payload['state'], state)
+                self.assertEqual(payload['state_label'], label)
 
 
 class OnlyPublicVideosAreBroadcastTests(TestCase):
