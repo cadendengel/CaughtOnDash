@@ -425,9 +425,12 @@ def measure(data: Path, adir: Path | None = None, python: str | None = None,
             no_detect: bool = False) -> dict:
     """Run the analyzer on every golden clip it has not measured yet.
 
-    Moments are cached in DATA/measured/VERSION/CLIP_ID.json, VERSION being what
-    the analyzer reports, so each version keeps its own results and a re-run
-    only does what is missing. Clips that fail go to failed.json beside them and
+    Moments are cached in DATA/measured/VERSION/CLIP_ID.json, VERSION being the
+    analyzer_version the result itself reports, so each version keeps its own
+    results. A clip is skipped only when the folder of the version --version
+    prints already holds a result of exactly that version; a run whose results
+    report another version (analyze.py without the risk model) files them under
+    that version and measures them again next time. Clips that fail go to failed.json beside them and
     are retried next time. Returns {'measured', 'cached', 'failed', 'version'};
     raises SystemExit if the set is not frozen or changed, or if every clip
     attempted failed.
@@ -447,24 +450,35 @@ def measure(data: Path, adir: Path | None = None, python: str | None = None,
     for row in rows:
         clip_id = row['clip_id']
         sha = lock['clips'][clip_id]
-        record_path = folder / f'{clip_id}.json'
-        old = _read_json(record_path)
-        if old.get('clip_sha256') == sha and old.get('no_detect') is no_detect:
+        old = _read_json(folder / f'{clip_id}.json')
+        if (old.get('clip_sha256') == sha and old.get('analyzer_version') == version
+                and old.get('no_detect') is no_detect):
             cached += 1
             continue
         result, reason = _run_analyzer(python, adir, row['path'], no_detect)
+        metadata = (result.get('metadata') if result is not None
+                    and isinstance(result.get('metadata'), dict) else {})
+        reported = metadata.get('analyzer_version')
+        if result is not None and not (isinstance(reported, str) and reported.strip()
+                                       and Path(reported).name == reported and reported != '..'):
+            result, reason = None, f'the result has no usable metadata.analyzer_version: {reported!r}'
         if result is None:
             failures[clip_id] = reason
             attempted_failed.append(clip_id)
             print(f'{clip_id}: failed: {reason}')
             continue
-        metadata = result.get('metadata') if isinstance(result.get('metadata'), dict) else {}
+        # A result is filed under the version it reports, which is not always the
+        # one --version prints: analyze.py stamps a result made without the risk
+        # model (--no-detect, no CUDA, no badas) with its base version.
+        record_path = data / MEASURED / reported / f'{clip_id}.json'
+        if reported != version:
+            print(f'{clip_id}: the result reports {reported}, not {version}: filed under {reported}')
         classification = metadata.get('classification')
         private = result.get('private') if isinstance(result.get('private'), dict) else {}
         found = private.get('moments')
         _write_json(record_path, {
             'clip_id': clip_id,
-            'analyzer_version': metadata.get('analyzer_version'),
+            'analyzer_version': reported,
             'duration_seconds': metadata.get('duration_seconds'),
             'looks_like_dashcam': (classification.get('looks_like_dashcam')
                                    if isinstance(classification, dict) else None),

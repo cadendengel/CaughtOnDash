@@ -28,6 +28,10 @@ VERSION = %(version)r
 FAIL = %(fail)r
 SKIP_MOMENTS = %(skip_moments)r
 SKIP_CLASSIFICATION = %(skip_classification)r
+# What a result reports, when not VERSION: like analyze.py, whose results made
+# without the risk model carry the base version while --version prints the full one.
+RESULT_VERSION = %(result_version)r
+NO_DETECT_VERSION = %(no_detect_version)r
 
 if sys.argv[1:] == ['--version']:
     print(VERSION)
@@ -43,7 +47,10 @@ print('Loading model... not json')
 if clip.stem in FAIL:
     sys.stderr.write('first line\nboom on ' + clip.stem + '\n')
     sys.exit(5)
-metadata = {'analyzer_version': VERSION, 'duration_seconds': 12.5}
+reported = VERSION if RESULT_VERSION is None else RESULT_VERSION
+if '--no-detect' in sys.argv and NO_DETECT_VERSION:
+    reported = NO_DETECT_VERSION
+metadata = {'analyzer_version': reported, 'duration_seconds': 12.5}
 if clip.stem not in SKIP_CLASSIFICATION:
     metadata['classification'] = {'looks_like_dashcam': True}
 private = {}
@@ -79,12 +86,14 @@ class MeasureTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _fake(self, version, fail=(), skip_moments=(), skip_classification=(), name=None):
+    def _fake(self, version, fail=(), skip_moments=(), skip_classification=(), name=None,
+              result_version=None, no_detect_version=None):
         folder = self.root / (name or f'fake-{version}')
         folder.mkdir(exist_ok=True)
         (folder / 'analyze.py').write_text(FAKE % {
             'version': version, 'fail': set(fail), 'skip_moments': set(skip_moments),
-            'skip_classification': set(skip_classification)}, encoding='utf-8')
+            'skip_classification': set(skip_classification), 'result_version': result_version,
+            'no_detect_version': no_detect_version}, encoding='utf-8')
         return folder
 
     def _freeze(self):
@@ -222,6 +231,46 @@ class MeasureTests(unittest.TestCase):
         record_path.write_text(json.dumps(record))
         _, out = self._measure(self.fake1)
         self.assertIn('1 measured, 2 cached, 0 failed', out)
+
+    def test_result_is_filed_under_the_version_it_reports(self):
+        # --version prints fake-1+model, but this host has no model, so each
+        # result reports fake-1: it must not be filed or trusted as fake-1+model.
+        self._freeze()
+        no_model = self._fake('fake-1+model', result_version='fake-1', name='nomodel')
+        _, out = self._measure(no_model)
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+        self.assertFalse((self.data / 'measured' / 'fake-1+model').exists())
+        for clip in self.clips:
+            self.assertEqual(self._record('fake-1', clip)['analyzer_version'], 'fake-1')
+        # A later run on a host with the model is not blocked by those results.
+        with_model = self._fake('fake-1+model', name='withmodel')
+        _, out = self._measure(with_model)
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+        self.assertEqual(len(self._calls(with_model)), 3)
+        for clip in self.clips:
+            self.assertEqual(self._record('fake-1+model', clip)['analyzer_version'], 'fake-1+model')
+        _, out = self._measure(with_model)
+        self.assertIn('0 measured, 3 cached, 0 failed', out)
+
+    def test_every_record_matches_its_folder(self):
+        self._freeze()
+        split = self._fake('fake-1+model', no_detect_version='fake-1', name='split')
+        self._measure(split)
+        self._measure(split, no_detect=True)
+        for folder in (self.data / 'measured').iterdir():
+            for path in folder.glob('*.json'):
+                if path.name != 'failed.json':
+                    record = json.loads(path.read_text(encoding='utf-8'))
+                    self.assertEqual(record['analyzer_version'], folder.name)
+
+    def test_result_without_a_version_fails(self):
+        self._freeze()
+        fake = self._fake('fake-1', result_version='', name='noversion')
+        with self.assertRaises(SystemExit):
+            self._measure(fake)
+        failed = json.loads((self.data / 'measured' / 'fake-1' / 'failed.json').read_text())
+        self.assertEqual(sorted(failed), self.clips)
+        self.assertIn('analyzer_version', failed['a'])
 
 
 if __name__ == '__main__':
