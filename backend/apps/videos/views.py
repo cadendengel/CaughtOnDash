@@ -272,7 +272,7 @@ def upload_file_view(request):
         return JsonResponse({'detail': 'video_id must be a valid UUID.'}, status=400)
 
     try:
-        video = Video.objects.get(id=video_uuid)
+        video = Video.objects.get(id=video_uuid, deleted_at__isnull=True)
     except Video.DoesNotExist:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
