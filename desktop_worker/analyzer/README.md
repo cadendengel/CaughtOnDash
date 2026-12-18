@@ -496,7 +496,28 @@ python eval/golden.py draft --videos VDIR                        # one row per v
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze
+python eval/golden.py measure                                    # runs analyze.py on each clip, caches the moments
 python eval/golden.py score [--window 1.0] [--results PATH]      # per-version scores of measured/VERSION/CLIP_ID.json
+```
+
+`measure` verifies the set first, then runs `analyze.py CLIP --out-dir TMP` (the
+call the worker makes) for each clip and keeps only the moments, in
+`DIR/measured/ANALYZER_VERSION/CLIP_ID.json`, ANALYZER_VERSION being the
+version the result itself reports. A full analysis takes minutes per clip on
+CPU, so it is resumable: before any clip runs it asks `analyze.py --risk-check`
+which version this host will report (`analyze.py --version` where the risk
+model runs, the base version before the `+` where it cannot, and always the
+base version with `--no-detect`), and skips clips already cached in that
+version's folder. A clip that fails is listed in the `--version` folder's
+`failed.json` and retried next time. A base-version record never stands in for
+the model version on a host that runs the model. `--no-detect` skips the object detector
+(quick, for a smoke test) and never replaces a full-run record. `--python EXE`
+picks the interpreter. To score an older version, check it out beside this one
+and point `--analyzer` at it; each version keeps its own folder:
+
+```bash
+git worktree add ../old COMMIT
+python eval/golden.py measure --analyzer ../old/desktop_worker/analyzer
 ```
 
 `score` (without `--labels`) runs `verify` first and scores every version folder
