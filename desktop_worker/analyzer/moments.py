@@ -423,7 +423,7 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
     fps = metadata.get('fps') or 30.0
     frame_count = metadata.get('frame_count') or 0
     t = moment['t_seconds']
-    seen = []
+    read = []
     steps = int(APPROACH_SPAN_SECONDS * 2 * APPROACH_FPS) + 1
     for step in range(steps):
         seconds = t - APPROACH_SPAN_SECONDS + step / APPROACH_FPS
@@ -432,17 +432,27 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
         frame, at = _read_at(capture, seconds, fps, frame_count)
         if frame is None:
             continue
-        frame = detection.crop_to_content(frame, box)
+        read.append((detection.crop_to_content(frame, box), at))
+
+    # Predicted detection.BATCH_SIZE frames at a time, fp16 on CUDA only.
+    predictions = []
+    for start in range(0, len(read), detection.BATCH_SIZE):
+        chunk = read[start:start + detection.BATCH_SIZE]
+        predictions.extend(zip(chunk, model.predict(
+            [frame for frame, _ in chunk], conf=detection.DEFAULT_CONFIDENCE, device=device,
+            half=(device == 'cuda'), verbose=False)))
+
+    seen = []
+    for (frame, at), prediction in predictions:
         height, width = frame.shape[:2]
-        for prediction in model.predict(frame, conf=detection.DEFAULT_CONFIDENCE, device=device, verbose=False):
-            for found in prediction.boxes:
-                label = detection.CLASS_ALIASES.get(prediction.names[int(found.cls)], prediction.names[int(found.cls)])
-                if label not in VEHICLE_CLASSES:
-                    continue
-                x1, y1, x2, y2 = (int(v) for v in found.xyxy[0].tolist())
-                share = (x2 - x1) * (y2 - y1) / float(width * height)
-                sharpness = float(cv2.Laplacian(cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) if x2 > x1 and y2 > y1 else 0.0
-                seen.append((share, sharpness, label, float(found.conf), at, (x1, y1, x2, y2), frame))
+        for found in prediction.boxes:
+            label = detection.CLASS_ALIASES.get(prediction.names[int(found.cls)], prediction.names[int(found.cls)])
+            if label not in VEHICLE_CLASSES:
+                continue
+            x1, y1, x2, y2 = (int(v) for v in found.xyxy[0].tolist())
+            share = (x2 - x1) * (y2 - y1) / float(width * height)
+            sharpness = float(cv2.Laplacian(cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) if x2 > x1 and y2 > y1 else 0.0
+            seen.append((share, sharpness, label, float(found.conf), at, (x1, y1, x2, y2), frame))
 
     if not seen:
         return None

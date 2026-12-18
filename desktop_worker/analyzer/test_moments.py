@@ -324,18 +324,24 @@ class _Prediction:
 
 class _FakeModel:
     """Stands in for YOLO: a truck that grows as the clip goes on, plus a
-    person bigger than anything, who must be ignored."""
+    person bigger than anything, who must be ignored. Takes a list of frames,
+    as closest_approach sends them, and records each call's size and options."""
 
     def __init__(self):
-        self.calls = 0
+        self.frames = 0
+        self.calls = []   # (number of frames, keyword arguments) per call
 
-    def predict(self, frame, **kwargs):
-        self.calls += 1
-        grow = min(self.calls, 15)
-        return [_Prediction([
-            _Box(1, 0.8, (10, 10, 10 + 4 * grow, 10 + 2 * grow)),
-            _Box(2, 0.9, (0, 0, frame.shape[1], frame.shape[0])),
-        ])]
+    def predict(self, frames, **kwargs):
+        self.calls.append((len(frames), kwargs))
+        predictions = []
+        for frame in frames:
+            self.frames += 1
+            grow = min(self.frames, 15)
+            predictions.append(_Prediction([
+                _Box(1, 0.8, (10, 10, 10 + 4 * grow, 10 + 2 * grow)),
+                _Box(2, 0.9, (0, 0, frame.shape[1], frame.shape[0])),
+            ]))
+        return predictions
 
 
 class ClosestApproachTests(unittest.TestCase):
