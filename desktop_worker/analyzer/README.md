@@ -399,3 +399,24 @@ sounds (crashes, horns, potholes, doors, sirens, driving). Clone that repository
 to `~/datasets/nina`, then `fetch` (audio from YouTube via yt-dlp, which needs
 Node or another JavaScript runtime), `measure`, `score`. The audio is YouTube
 content: keep it local. Results for both are in `eval/RESULTS.md`.
+
+**Golden set.** `eval/golden.py` keeps a held-out, hand-labelled set of the
+project's own clips (plus BADAS 3 DCA clips typed in by hand and Nexar
+ordinary-driving negatives) in `manifest.csv`, with columns `clip_id, path,
+source, label, event_seconds, dashcam, notes`. The set stays outside the repo
+(default `~/datasets/golden`, or `--data DIR`): own uploads and their incident
+times are private evidence, so never commit a clip, the manifest, the lock or a
+clip id. Never tune thresholds on this set; it only measures a change once made.
+
+```bash
+python eval/golden.py draft --videos VDIR                        # one row per video, to fill in
+python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
+python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
+python eval/golden.py verify                                     # fails if anything changed since freeze
+```
+
+`--moment-labels` takes the output of `manage.py export_moment_labels` and
+matches its `video_id` to a clip named `<video_id>.mp4`: a single `incident`
+verdict pre-fills a collision at that time. Nexar may only supply `ordinary`
+negatives, because BADAS was trained on Nexar. `freeze` refuses an unfilled
+manifest; anything that measures or scores the set should call `verify` first.
