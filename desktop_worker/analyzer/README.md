@@ -244,6 +244,18 @@ reported and skipped.
   into the moments (`private.moments.signals.vision`). See
   [Video risk score (BADAS-Open)](#video-risk-score-badas-open).
 
+  Near-misses read from the object tracks join as another signal: a road
+  user ahead growing fast (time to collision 1.5 s or less on two
+  consecutive estimates, box height smoothed over 0.6 s), one cutting into
+  the middle third of the frame within a second, or a close one (10% of the
+  frame or more) vanishing mid-frame at least a second before the clip ends.
+  Each is capped like the other signals, so a near-miss alone is only
+  `possible`, and with a sound or jolt within a second it is a moment; the
+  candidate carries `near_miss` and a reason line. `signals.near_miss` is
+  `measured`, `skipped` (clip too long to track) or `unavailable`. The
+  thresholds are the common ones for time to collision, not tuned on this
+  footage.
+
   Calibrated on one labelled clip, the 2026-09-26 collision: it reports one
   moment at 26.1 s (score 1.0) -- the audio peak the manual investigation
   found, -12.7 dBFS over a -19.3 median -- and lists a close car-carrier pass
@@ -485,6 +497,7 @@ python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/d
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze
 python eval/golden.py measure                                    # runs analyze.py on each clip, caches the moments
+python eval/golden.py score [--window 1.0] [--results PATH]      # per-version scores of measured/VERSION/CLIP_ID.json
 ```
 
 `measure` verifies the set first, then runs `analyze.py CLIP --out-dir TMP` (the
@@ -505,6 +518,15 @@ and point `--analyzer` at it; each version keeps its own folder:
 git worktree add ../old COMMIT
 python eval/golden.py measure --analyzer ../old/desktop_worker/analyzer
 ```
+
+`score` (without `--labels`) runs `verify` first and scores every version folder
+under `DIR/measured/`: recall of full moments within +/-1 s (on collisions, on
+all events, and as moment or possible), precision, false moments per hour of
+ordinary dashcam driving (dashcam=no clips in their own column), clip AUC and
+median offset. It writes the full numbers to `DIR/score.json` and rewrites only
+the text between the `golden:start` and `golden:end` markers in
+`eval/RESULTS.md`: aggregate counts and rates, never a clip id, path or event
+time.
 
 `--moment-labels` takes the output of `manage.py export_moment_labels` and
 matches its `video_id` to a clip named `<video_id>.mp4`: a single `incident`

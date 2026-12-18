@@ -228,3 +228,176 @@ def track_clip(path: str, metadata: dict, model, device: str, box: dict | None =
         'frame_height': frame_height,
         'tracks': tracks,
     }
+
+
+# --- Near-miss events from tracks ---------------------------------------------
+#
+# Three shapes a near-miss leaves in the tracks, with or without an impact or
+# sound: a road user ahead growing fast (a low time to collision), one cutting
+# into the middle of the frame, and a close one vanishing mid-frame (a box
+# that was big and central and then is not there, as when a car swerves into
+# the camera's blind spot or the camera swerves away). The thresholds are the
+# common ones from the near-miss literature, not tuned on this footage, which
+# is why moments.py caps this signal below the bar like the others.
+NEAR_MISS_CLASSES = frozenset({'car', 'truck', 'bus', 'motorcycle', 'bicycle', 'person', 'rider'})
+
+# Closing: box height smoothed with a centred moving average over this span
+# (box jitter makes a frame-to-frame TTC useless), compared with the smoothed
+# height about TTC_BASELINE_SECONDS earlier. Only boxes at least this share of
+# the frame height count: a distant car's growth is noise.
+TTC_SMOOTH_SECONDS = 0.6
+TTC_BASELINE_SECONDS = 0.6
+TTC_BASELINE_TOLERANCE = 0.2
+TTC_MAX_SECONDS = 1.5
+TTC_MIN_HEIGHT_SHARE = 0.10
+# TTC at or above this scores 0; TTC_FULL_SECONDS scores 1.
+TTC_ZERO_SECONDS = 2.0
+TTC_FULL_SECONDS = 0.5
+
+# Cut-in: from outside the middle third of the frame width into it within this
+# long, with a box at least this wide (a car in the next lane, not a distant one).
+CUT_IN_SECONDS = 1.0
+CUT_IN_MIN_WIDTH_SHARE = 0.15
+CUT_IN_FULL_WIDTH_SHARE = 0.35
+
+# Vanished close: a box within this share of the left, right or bottom edge is
+# leaving the frame -- a vehicle passing -- not vanishing.
+VANISH_EDGE_SHARE = 0.02
+VANISH_MIN_LEAD_SECONDS = 1.0
+VANISH_FULL_SHARE = 0.30
+
+_KIND_ORDER = ('closing', 'cut_in', 'vanished_close')
+_EPSILON = 1e-6
+
+
+def near_miss_events(tracks_result) -> list[dict]:
+    """Closing, cut-in and vanished-close events from track_clip's result.
+
+    Only confirmed tracks of road users (NEAR_MISS_CLASSES) are read. Each
+    track gives at most one event, its strongest, at its strongest point:
+    {'t_seconds', 'kind', 'label', 'track_id', 'ttc_seconds' (closing only),
+    'frame_share', 'strength'}. Returns [] when tracking was not available.
+    """
+    import moments
+
+    if not isinstance(tracks_result, dict) or tracks_result.get('available') is not True:
+        return []
+    width = float(tracks_result.get('frame_width') or 0)
+    height = float(tracks_result.get('frame_height') or 0)
+    if width <= 0 or height <= 0:
+        return []
+    tracks = tracks_result.get('tracks') or []
+
+    fps = float(tracks_result.get('fps') or 0)
+    frames = tracks_result.get('frames')
+    if fps > 0 and frames:
+        clip_end = (int(frames) - 1) / fps
+    else:
+        clip_end = max((float(o['t_seconds']) for track in tracks for o in track.get('observations') or []),
+                       default=0.0)
+
+    events = []
+    for track in tracks:
+        if track.get('confirmed') is not True or track.get('label') not in NEAR_MISS_CLASSES:
+            continue
+        observations = sorted(track.get('observations') or [], key=lambda o: float(o['t_seconds']))
+        if not observations:
+            continue
+        found = [event for event in (_closing(observations, width, height, moments._ramp),
+                                     _cut_in(observations, width, height, moments._ramp),
+                                     _vanished(observations, width, height, clip_end, moments._ramp))
+                 if event and event['strength'] > 0]
+        if not found:
+            continue
+        # The strongest; on a tie, closing, then cut-in, then vanished.
+        best = max(found, key=lambda e: (e['strength'], -_KIND_ORDER.index(e['kind'])))
+        events.append({'t_seconds': round(best['t'], 2), 'kind': best['kind'], 'label': track['label'],
+                       'track_id': track.get('id'),
+                       **({'ttc_seconds': round(best['ttc'], 2)} if best['kind'] == 'closing' else {}),
+                       'frame_share': round(_area_share(best['bbox'], width, height), 3),
+                       'strength': round(best['strength'], 3)})
+    return sorted(events, key=lambda e: (e['t_seconds'], str(e['track_id'])))
+
+
+def _area_share(bbox, width: float, height: float) -> float:
+    x1, y1, x2, y2 = (float(v) for v in bbox)
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1) / (width * height)
+
+
+def _closing(observations, width: float, height: float, ramp) -> dict | None:
+    times = [float(o['t_seconds']) for o in observations]
+    heights = [max(0.0, float(o['bbox'][3]) - float(o['bbox'][1])) for o in observations]
+    half = TTC_SMOOTH_SECONDS / 2 + _EPSILON
+    smoothed = []
+    for t in times:
+        window = [h for other, h in zip(times, heights) if abs(other - t) <= half]
+        smoothed.append(sum(window) / len(window))
+
+    # TTC = h / (dh/dt) with h the earlier height: dt * s_j / (s_i - s_j), the
+    # scale-ratio form, exact for a constant closing speed.
+    estimates = []
+    for i, t in enumerate(times):
+        earlier = [j for j in range(i) if abs((t - times[j]) - TTC_BASELINE_SECONDS) <= TTC_BASELINE_TOLERANCE + _EPSILON]
+        ttc = None
+        if earlier:
+            j = min(earlier, key=lambda k: (abs((t - times[k]) - TTC_BASELINE_SECONDS), -k))
+            grown = smoothed[i] - smoothed[j]
+            if grown > 0 and smoothed[i] >= TTC_MIN_HEIGHT_SHARE * height:
+                ttc = (t - times[j]) * smoothed[j] / grown
+        estimates.append(ttc)
+
+    best = None
+    for i in range(1, len(estimates)):
+        now, before = estimates[i], estimates[i - 1]
+        if now is None or before is None or now > TTC_MAX_SECONDS or before > TTC_MAX_SECONDS:
+            continue
+        if best is None or now < best[0]:
+            best = (now, i)
+    if best is None:
+        return None
+    ttc, i = best
+    return {'kind': 'closing', 't': times[i], 'ttc': ttc, 'bbox': observations[i]['bbox'],
+            'strength': ramp(TTC_ZERO_SECONDS - ttc, 0.0, TTC_ZERO_SECONDS - TTC_FULL_SECONDS)}
+
+
+def _cut_in(observations, width: float, height: float, ramp) -> dict | None:
+    def share(o):
+        return (float(o['bbox'][2]) - float(o['bbox'][0])) / width
+
+    def inside(o):
+        centre = (float(o['bbox'][0]) + float(o['bbox'][2])) / 2
+        return width / 3 <= centre <= 2 * width / 3
+
+    best = None
+    for i, o in enumerate(observations):
+        if not inside(o) or share(o) < CUT_IN_MIN_WIDTH_SHARE:
+            continue
+        t = float(o['t_seconds'])
+        came_from_outside = any(
+            t - float(p['t_seconds']) <= CUT_IN_SECONDS + _EPSILON and not inside(p)
+            and share(p) >= CUT_IN_MIN_WIDTH_SHARE
+            for p in observations[:i])
+        if not came_from_outside:
+            continue
+        strength = ramp(share(o), CUT_IN_MIN_WIDTH_SHARE, CUT_IN_FULL_WIDTH_SHARE)
+        if best is None or strength > best['strength']:
+            best = {'kind': 'cut_in', 't': t, 'bbox': o['bbox'], 'strength': strength}
+    return best
+
+
+def _vanished(observations, width: float, height: float, clip_end: float, ramp) -> dict | None:
+    import moments
+
+    last = observations[-1]
+    x1, _y1, x2, y2 = (float(v) for v in last['bbox'])
+    share = _area_share(last['bbox'], width, height)
+    if share < moments.MIN_CLOSEST_SHARE:
+        return None
+    if x1 <= VANISH_EDGE_SHARE * width or x2 >= (1 - VANISH_EDGE_SHARE) * width \
+            or y2 >= (1 - VANISH_EDGE_SHARE) * height:
+        return None   # leaving the frame: a vehicle passing
+    t = float(last['t_seconds'])
+    if t > clip_end - VANISH_MIN_LEAD_SECONDS + _EPSILON:
+        return None
+    return {'kind': 'vanished_close', 't': t, 'bbox': last['bbox'],
+            'strength': ramp(share, moments.MIN_CLOSEST_SHARE, VANISH_FULL_SHARE)}

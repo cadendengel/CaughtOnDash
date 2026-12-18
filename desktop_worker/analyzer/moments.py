@@ -49,6 +49,15 @@ standalone detector on this footage, and it fails differently from sound and
 jolt -- which is what makes its agreement worth something. Without it,
 results are exactly those of the two physical signals.
 
+A fourth can be passed in: near-misses read from the object tracks
+(`tracking.near_miss_events`) -- a road user ahead growing fast (a low time
+to collision), one cutting into the lane ahead, or a close one vanishing
+mid-frame. These catch what sound and jolt miss: a near-miss with no impact,
+or a muted clip. They join the same capped noisy-OR with a 1 s agreement
+window, so a near-miss with the sound or the jolt makes a moment, and alone it
+is only `possible`. Their thresholds are the usual ones for time to collision,
+not tuned on this footage. Without them, results are unchanged.
+
 When the detection model is available, the closest vehicle around each
 candidate is measured and cropped. That is reported as an observation and does
 not change the score -- it has not been validated against labelled footage.
@@ -252,30 +261,38 @@ def _strongest_near(events: list[dict], t: float, window: float = AGREE_SECONDS)
 
 def find_moments(audio: list[dict], jolt: list[dict], max_moments: int = MAX_MOMENTS,
                  min_score: float = MIN_SCORE, exclude: list[dict] = (), *,
-                 vision: list[dict] = ()) -> list[dict]:
+                 vision: list[dict] = (), near_miss: list[dict] = ()) -> list[dict]:
     """Fuse the signals into ranked, well-separated candidates.
 
     `exclude` holds moments already reported, so the weaker `possible` list
     does not repeat them. `vision` holds video-model risk peaks
     ({'t_seconds', 'risk_prob', 'strength'}); empty, the result is as with
-    sound and jolt alone.
+    sound and jolt alone. `near_miss` holds tracking.near_miss_events; when
+    given, each candidate carries 'near_miss' (the strongest within
+    AGREE_SECONDS, or None), and empty, the result is unchanged.
     """
     candidates = []
-    for event in [*audio, *jolt, *vision]:
+    for event in [*audio, *jolt, *vision, *near_miss]:
         a = _strongest_near(audio, event['t_seconds'])
         j = _strongest_near(jolt, event['t_seconds'])
         v = _strongest_near(vision, event['t_seconds'], VISION_AGREE_SECONDS)
+        n = _strongest_near(near_miss, event['t_seconds'])
         # Each capped below the bar: a moment needs two to agree.
         a_strength = min(a['strength'], SINGLE_SIGNAL_MAX) if a else 0.0
         j_strength = min(j['strength'], SINGLE_SIGNAL_MAX) if j else 0.0
         v_strength = min(v['strength'], SINGLE_SIGNAL_MAX) if v else 0.0
-        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength)
+        n_strength = min(n['strength'], SINGLE_SIGNAL_MAX) if n else 0.0
+        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength) * (1 - n_strength)
         if score < min_score:
             continue
         # The audio peak locates an impact more precisely than a 10 fps jolt,
-        # and the jolt more precisely than a model scoring 2 s windows.
-        t = a['t_seconds'] if a else j['t_seconds'] if j else v['t_seconds']
-        candidates.append({'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v})
+        # the jolt more precisely than 5 fps tracks, and the tracks more
+        # precisely than a model scoring 2 s windows.
+        t = a['t_seconds'] if a else j['t_seconds'] if j else n['t_seconds'] if n else v['t_seconds']
+        candidate = {'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v}
+        if near_miss:
+            candidate['near_miss'] = n
+        candidates.append(candidate)
 
     moments = []
     for candidate in sorted(candidates, key=lambda c: (-c['score'], c['t_seconds'])):
@@ -299,11 +316,16 @@ def describe(moment: dict) -> list[str]:
         j = moment['jolt']
         reasons.append(f"camera jolt at {j['t_seconds']:.1f}s: image shift changed by "
                        f"{j['jerk_px']} px, {j['z']}x the clip's usual variation")
+    if moment.get('near_miss'):
+        reasons.append(describe_near_miss(moment['near_miss']))
     if moment.get('vision'):
         v = moment['vision']
         reasons.append(f"video model risk {v['risk_prob']:.2f} at {v['t_seconds']:.1f}s")
-    if moment.get('audio') and moment.get('jolt'):
+    agreeing = sum(1 for key in ('audio', 'jolt', 'near_miss') if moment.get(key))
+    if agreeing == 2:
         reasons.append('both signals agree within a second')
+    elif agreeing == 3:
+        reasons.append('all three signals agree within a second')
     if moment.get('vision'):
         if moment.get('audio') and moment.get('jolt'):
             reasons.append('the video model agrees with the sound and camera jolt')
@@ -312,6 +334,19 @@ def describe(moment: dict) -> list[str]:
         elif moment.get('jolt'):
             reasons.append('the video model agrees with the camera jolt')
     return reasons
+
+
+def describe_near_miss(event: dict) -> str:
+    """One plain line for a tracking.near_miss_events event."""
+    label, t = event.get('label') or 'road user', event['t_seconds']
+    if event.get('kind') == 'closing':
+        ttc = event.get('ttc_seconds')
+        if ttc is None:
+            return f"{label} closing fast at {t:.1f}s"
+        return f"{label} closing fast at {t:.1f}s: time to collision about {ttc:.1f} s from how fast it grew"
+    if event.get('kind') == 'cut_in':
+        return f"{label} cut into the lane ahead at {t:.1f}s"
+    return f"{label} close ahead vanished abruptly at {t:.1f}s"
 
 
 # --- Measurement ------------------------------------------------------------
@@ -333,52 +368,71 @@ def read_audio(path: str):
     return np.frombuffer(completed.stdout, dtype=np.float32)
 
 
-def measure_shifts(capture, fps: float, box: dict | None) -> tuple[list[tuple[float, float, float, float]], list[float]]:
-    """Whole-image shift between 10 fps samples, and the times of scene cuts.
+class ShiftMeter:
+    """A frames.scan consumer: whole-image shift between 10 fps samples, and cuts.
 
     A sample identical to the last is a repeated frame and is skipped; the
     shift to the next real frame is divided by the steps it spans. A sample
     whose colours share little with the last is a cut: no shift is recorded
-    across it, and its time is returned.
+    across it, and its time is kept.
+    """
+
+    last_index = None   # reads to the end of the file
+
+    def __init__(self, fps: float, box: dict | None):
+        self.fps = fps or 30.0
+        self.step = max(1, round(self.fps / JOLT_FPS))
+        self.box = box
+        self.shifts: list[tuple[float, float, float, float]] = []
+        self.cuts: list[float] = []
+        self._previous = self._previous_hist = None
+        self._previous_index = 0
+
+    def wants(self, index: int) -> bool:
+        return index % self.step == 0
+
+    def take(self, index: int, frame) -> None:
+        import cv2
+        import numpy as np
+
+        import detection
+
+        frame = detection.crop_to_content(frame, self.box)
+        height, width = frame.shape[:2]
+        small = cv2.resize(frame, (JOLT_WIDTH, max(1, round(height * JOLT_WIDTH / width))))
+        grey = np.float32(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+        hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_BGR2HSV)], [0, 1], None, [16, 16], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        previous = self._previous
+        if previous is not None and previous.shape == grey.shape:
+            if float(np.mean(np.abs(grey - previous))) <= DUPLICATE_MAX_DIFF:
+                return   # a repeated frame: wait for the next real one
+            if cv2.compareHist(self._previous_hist, hist, cv2.HISTCMP_CORREL) < CUT_MAX_CORRELATION:
+                self.cuts.append(round(index / self.fps, 2))
+            else:
+                steps = max(1.0, (index - self._previous_index) / self.step)
+                (dx, dy), response = cv2.phaseCorrelate(previous, grey)
+                self.shifts.append((index / self.fps, float(dx) / steps, float(dy) / steps, float(response)))
+        self._previous, self._previous_hist, self._previous_index = grey, hist, index
+
+    def result(self) -> tuple[list[tuple[float, float, float, float]], list[float]]:
+        return self.shifts, self.cuts
+
+
+def measure_shifts(capture, fps: float, box: dict | None) -> tuple[list[tuple[float, float, float, float]], list[float]]:
+    """Whole-image shift between 10 fps samples, and the times of scene cuts.
+
+    Reads `capture` from frame 0 through a ShiftMeter; see it for the rules.
+    For callers that already hold an open capture (eval/nexar.py, eval/dota.py).
     """
     import cv2
-    import numpy as np
 
-    import detection
+    import frames
 
-    fps = fps or 30.0
-    step = max(1, round(fps / JOLT_FPS))
+    meter = ShiftMeter(fps, box)
     capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
-    shifts, cuts = [], []
-    previous = previous_hist = None
-    previous_index = 0
-    index = 0
-    while True:
-        # grab() skips the decode-to-image for frames that are not sampled.
-        if not capture.grab():
-            break
-        if index % step == 0:
-            ok, frame = capture.retrieve()
-            if ok:
-                frame = detection.crop_to_content(frame, box)
-                height, width = frame.shape[:2]
-                small = cv2.resize(frame, (JOLT_WIDTH, max(1, round(height * JOLT_WIDTH / width))))
-                grey = np.float32(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
-                hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_BGR2HSV)], [0, 1], None, [16, 16], [0, 180, 0, 256])
-                cv2.normalize(hist, hist)
-                if previous is not None and previous.shape == grey.shape:
-                    if float(np.mean(np.abs(grey - previous))) <= DUPLICATE_MAX_DIFF:
-                        index += 1
-                        continue   # a repeated frame: wait for the next real one
-                    if cv2.compareHist(previous_hist, hist, cv2.HISTCMP_CORREL) < CUT_MAX_CORRELATION:
-                        cuts.append(round(index / fps, 2))
-                    else:
-                        steps = max(1.0, (index - previous_index) / step)
-                        (dx, dy), response = cv2.phaseCorrelate(previous, grey)
-                        shifts.append((index / fps, float(dx) / steps, float(dy) / steps, float(response)))
-                previous, previous_hist, previous_index = grey, hist, index
-        index += 1
-    return shifts, cuts
+    frames.feed(capture, [meter])
+    return meter.result()
 
 
 def _read_at(capture, seconds: float, fps: float, frame_count: int):
@@ -451,7 +505,7 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
 
 def rank_candidates(audio: list[dict], jolt: list[dict],
                     looks_like_dashcam: bool = True, *,
-                    vision: list[dict] = ()) -> tuple[list[dict], list[dict]]:
+                    vision: list[dict] = (), near_miss: list[dict] = ()) -> tuple[list[dict], list[dict]]:
     """Split the candidates into (moments, possible).
 
     On dashcam footage the strong ones are moments and the weaker ones, below
@@ -461,17 +515,19 @@ def rank_candidates(audio: list[dict], jolt: list[dict],
     sees the times without the images.
     """
     if not looks_like_dashcam:
-        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision)
-    moments = find_moments(audio, jolt, vision=vision)
+        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision,
+                                near_miss=near_miss)
+    moments = find_moments(audio, jolt, vision=vision, near_miss=near_miss)
     possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments,
-                                        vision=vision)
+                                        vision=vision, near_miss=near_miss)
                 if m['score'] < MIN_SCORE]
     return moments, possible
 
 
 def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str = 'cpu',
          log=lambda message: None, looks_like_dashcam: bool = True, *,
-         vision: list[dict] | None = None, vision_reason: str | None = None) -> tuple[dict, list[dict]]:
+         vision: list[dict] | None = None, vision_reason: str | None = None,
+         tracks_result: dict | None = None) -> tuple[dict, list[dict]]:
     """Measure, score, and write images for each candidate moment.
 
     Returns (summary, artifacts). The summary goes in `private`; it says which
@@ -482,6 +538,10 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     `vision` holds the video model's risk peaks: None when the model was not
     run (signals.vision 'unavailable', with `vision_reason` if given), a list
     -- possibly empty -- when it was ('measured').
+
+    `tracks_result` is tracking.track_clip's result, read for near-miss
+    events: signals.near_miss is 'measured' when tracking was available,
+    'skipped' when the clip was too long to track, else 'unavailable'.
     """
     import os
 
@@ -489,6 +549,8 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
 
     import detection
     import evidence
+    import tracking
+    import frames as frame_reader   # 'frames' is the burst's tile list below
 
     audio_samples = read_audio(path)
     audio = audio_rises(audio_samples) if audio_samples is not None and len(audio_samples) else []
@@ -507,12 +569,17 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
         box = detection.content_box(
             capture, detection.frame_indices(frame_count, fps, 1.0, 60))
         duration = metadata.get('duration_seconds') or (frame_count / fps if fps else 0)
-        shifts, cuts = measure_shifts(capture, fps, box)
+        meter = ShiftMeter(fps, box)
+        frame_reader.scan(path, [meter])
+        shifts, cuts = meter.result()
         audio = usable_events(audio, duration, cuts)
         jolt = usable_events(jolt_scores(shifts), duration, cuts)
         vision_events = usable_events(vision, duration, cuts) if vision is not None else []
-        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam, vision=vision_events)
-        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt, vision=vision_events))
+        near_miss = usable_events(tracking.near_miss_events(tracks_result), duration, cuts)
+        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam, vision=vision_events,
+                                            near_miss=near_miss)
+        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt, vision=vision_events,
+                                                                      near_miss=near_miss))
 
         for number, moment in enumerate(moments, start=1):
             t = moment['t_seconds']
@@ -571,6 +638,7 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
             # and a reader should know the moments were found around its cuts.
             'scene_cuts': len(cuts),
             'vision': 'measured' if vision is not None else 'unavailable',
+            'near_miss': _near_miss_signal(tracks_result),
         },
         'moments': moments,
         'possible': possible,
@@ -580,3 +648,11 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
     if not looks_like_dashcam:
         summary['demoted'] = {'reason': 'not dashcam footage', 'count': demoted_count}
     return summary, artifacts
+
+
+def _near_miss_signal(tracks_result) -> str:
+    if not isinstance(tracks_result, dict):
+        return 'unavailable'
+    if tracks_result.get('available') is True:
+        return 'measured'
+    return 'skipped' if tracks_result.get('skipped') is True else 'unavailable'
