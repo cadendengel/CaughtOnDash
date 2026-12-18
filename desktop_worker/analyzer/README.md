@@ -129,8 +129,9 @@ reporting one:
 
 **Container metadata** — width, height, fps, frame count, duration, file size.
 
-**Object tags** — YOLOv8 trained on BDD100K over sampled frames. A driving
-vocabulary: `car`, `truck`, `bus`, `motorcycle`, `bicycle`, `person`, `rider`,
+**Object tags** — yolo26s trained on BDD100K (Hugging Face
+`shravanda/yolo26-bdd100k`, saved as `detect-2.0.pt`) over sampled frames. A
+driving vocabulary: `car`, `truck`, `bus`, `motorcycle`, `bicycle`, `person`, `rider`,
 `traffic light`, `traffic sign`, `train`.
 
 Sampling defaults to one frame per second, capped at 300 frames. The cap is
@@ -280,10 +281,12 @@ implying nothing was there.
 
 ### Model weights
 
-`detect-2.0.pt` (~20 MB) is a YOLOv8 trained on BDD100K, a real driving
-dataset. It is **not** downloaded automatically. The COCO `yolov8n.pt` it
-replaced was a well-known checkpoint that ultralytics fetched on demand; these
-are custom weights, so each host fetches them once:
+`detect-2.0.pt` (~20 MB) is yolo26s trained on BDD100K, a real driving
+dataset, from the Hugging Face repo `shravanda/yolo26-bdd100k` (downloaded as
+`yolo26-bdd100k.pt` and saved as `detect-2.0.pt`). It is **not** downloaded
+automatically. The COCO `yolov8n.pt` it replaced was a well-known checkpoint
+that ultralytics fetched on demand; these are custom weights, so each host
+fetches them once:
 
 ```bash
 ./fetch-weights.sh          # macOS / Linux
