@@ -234,6 +234,10 @@ reported and skipped.
   measured: `signals.audio` is `measured`, `silent` (the track never rises
   above -60 dBFS, so it can back no moment) or `unavailable` (no audio
   track), so no moments on a muted clip is not read as "nothing happened".
+  When `metadata.classification.looks_like_dashcam` is false, every candidate
+  is listed as `possible` (strongest first, at most three, no images or
+  vehicle crops) and `private.moments.demoted` says so, with the count that
+  would have been moments.
 
   Calibrated on one labelled clip, the 2026-09-26 collision: it reports one
   moment at 26.1 s (score 1.0) -- the audio peak the manual investigation

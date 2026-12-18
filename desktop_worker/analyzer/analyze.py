@@ -222,8 +222,12 @@ def main(argv: list[str]) -> int:
                 log(f'Closest-vehicle measurement skipped: {exc}')
         progress('analyzing', 89)
         private['moments'], moment_artifacts = moments.find(
-            args.video_path, metadata, args.out_dir, model=model, device=device, log=log)
+            args.video_path, metadata, args.out_dir, model=model, device=device, log=log,
+            looks_like_dashcam=(metadata.get('classification') or {}).get('looks_like_dashcam', True) is not False)
         artifacts.extend(moment_artifacts)
+        demoted = private['moments'].get('demoted')
+        if demoted:
+            log(f"Clip does not look like dashcam footage: {demoted['count']} candidate moment(s) listed as possible")
         found = private['moments'].get('moments') or []
         log(f'Found {len(found)} candidate moment(s)'
             + (': ' + ', '.join(f"{m['t_seconds']}s ({m['score']})" for m in found) if found else ''))
