@@ -12,6 +12,7 @@ from unittest import mock
 import cv2
 import numpy as np
 
+import risk
 import tracking
 
 
@@ -314,6 +315,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
                     (tracking, 'track_clip', self.track_clip),
                     (evidence, 'collect', mock.Mock(return_value=({}, []))),
                     (moments, 'find', self.find),
+                    (risk, 'load_risk_model', mock.Mock(return_value=(None, 'CUDA not available'))),
                     (overlay, 'read', mock.Mock(return_value={'available': False}))):
                 stack.enter_context(mock.patch.object(target, name, value))
             stack.enter_context(contextlib.redirect_stdout(stdout))
@@ -338,7 +340,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         published = json.dumps(result['metadata'])
         self.assertNotIn('bbox', published)
         self.assertNotIn('observations', published)
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.6')
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
 
     def test_a_tracking_failure_does_not_fail_the_job(self):
         code, result = self._run(track_clip=RuntimeError('boom'))
