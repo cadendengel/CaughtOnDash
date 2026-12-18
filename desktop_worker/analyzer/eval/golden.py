@@ -8,6 +8,10 @@ ordinary-driving negatives), each labelled once by a person, then frozen.
     python eval/golden.py draft  --videos VDIR [--moment-labels CSV] [--nexar NDIR --nexar-limit N]
     python eval/golden.py freeze [--force]   # SHA-256 of manifest.csv and every clip
     python eval/golden.py verify             # refuses a set that changed since freeze
+    python eval/golden.py score  [--window 1.0] [--results PATH]
+                                             # per-version recall, precision, false moments/hour
+                                             # from DIR/measured/VERSION/CLIP_ID.json: writes
+                                             # DIR/score.json and the golden section of eval/RESULTS.md
 
 The clips, manifest.csv and manifest.lock.json live outside the repo (default
 ~/datasets/golden, or --data DIR). Own uploads and their incident times are
@@ -779,6 +783,35 @@ def _replace_section(path: Path, lines: list[str]) -> None:
     path.write_bytes(text.encode('utf-8'))
 
 
+def score_set(data: Path, window: float = 1.0, results: Path = DEFAULT_RESULTS) -> dict:
+    """Score every measured version of the frozen set.
+
+    verify() runs first: an unfrozen or changed set stops here, writing
+    nothing. Then data/score.json gets the full numbers (it stays in the
+    private data folder) and `results` gets the aggregate-only section.
+    """
+    if window < 0:
+        raise SystemExit(f'--window must not be negative, not {window}')
+    data = Path(data)
+    lock = verify(data)
+    rows = read_manifest(data)
+    summaries = {version: summarise_version(rows, loaded, window)
+                 for version, loaded in _load_measured(data, lock, rows).items()}
+    result = {
+        'window_seconds': window,
+        'manifest_sha256': lock.get('manifest_sha256'),
+        'frozen_at': lock.get('frozen_at'),
+        'clips': len(rows),
+        'versions': summaries,
+    }
+    (data / SCORE).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    lines = render_section(lock, rows, window, summaries)
+    _replace_section(results, lines)
+    print('\n'.join(lines))
+    print(f'\nFull numbers written to {data / SCORE}; section written to {results}')
+    return result
+
+
 # --- Command line -----------------------------------------------------------
 
 def main(argv=None) -> None:
@@ -794,16 +827,21 @@ def main(argv=None) -> None:
     parser.add_argument('--labels', type=Path, help='measure/score: labels CSV (file,kind,event_seconds,source)')
     parser.add_argument('--cache', type=Path, default=DEFAULT_CACHE, help='measure/score: results cache')
     parser.add_argument('--window', type=float, default=1.0, help='score: seconds either side of the event')
+    parser.add_argument('--results', type=Path, default=DEFAULT_RESULTS,
+                        help='score without --labels: file whose golden section is rewritten '
+                             f'(default {DEFAULT_RESULTS})')
     args = parser.parse_args(argv)
-    if args.command in ('measure', 'score') and args.labels is None:
-        parser.error(f'{args.command} needs --labels')
+    if args.command == 'measure' and args.labels is None:
+        parser.error('measure needs --labels')
     if args.command == 'measure' and args.videos is None:
         parser.error('measure needs --videos')
 
     if args.command == 'measure':
         measure(args.labels, args.videos, args.cache)
-    elif args.command == 'score':
+    elif args.command == 'score' and args.labels is not None:
         score(args.labels, args.cache, args.window)
+    elif args.command == 'score':
+        score_set(args.data, args.window, args.results)
     elif args.command == 'draft':
         draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force)
     elif args.command == 'freeze':
