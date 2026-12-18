@@ -116,7 +116,10 @@ One JSON object per line on stdout:
 
 ```
 {"type":"progress","stage":"analyzing","progress":45}
-{"type":"result","summary":"...","tags":[],"events":[],"metadata":{...},
+{"type":"result","summary":"...","tags":["car"],
+ "events":[{"timestamp_seconds":14.0,"label":"car","description":"car first seen",
+            "confidence":0.912,"frames_seen":212,"last_seen_seconds":298.0}],
+ "metadata":{...},
  "private":{"provenance":{...}},"artifacts":[{"path":"...","kind":"contact_sheet",...}]}
 ```
 
@@ -199,9 +202,14 @@ It is a heuristic and reports itself as one. The signals behind the verdict are
 returned alongside it so a person can disagree. It is not turned into a tag,
 because it is a judgement about the upload rather than an observation of it.
 
-`events` stays empty. Locating an incident in time is a different problem from
-recognising objects, and inventing timestamps would be exactly the placeholder
-behaviour this replaced.
+**Events** — one entry per detected tag, at the moment that tag was first seen
+in the sampled frames. Each has `timestamp_seconds` (the first sighting),
+`label`, `description` (`"<label> first seen"`), `confidence` (the best score,
+to 3 decimals), `frames_seen` (how many sampled frames it appeared in) and
+`last_seen_seconds`. Entries are sorted by time, then label. It is an
+observation of what was visible and when, enough to jump to that part of the
+clip, not incident detection: it claims nothing about whether anything
+happened.
 
 **Private evidence** — reported under `private` and `artifacts`, never in
 `metadata`. Never fails a job: a missing ffprobe or unwritable directory is
