@@ -7,7 +7,7 @@ from django.views.decorators.http import require_http_methods
 from apps.accounts.auth import admin_required
 from apps.incidents.services import photos_for_worker
 from apps.videos.media import media_urls_for_many
-from apps.videos.models import AnalysisRun, Video
+from apps.videos.models import AnalysisRun, Video, Worker
 from apps.videos.worker_auth import worker_required
 from apps.videos.worker_serializers import (
     WorkerStatusSerializer,
@@ -45,14 +45,24 @@ from apps.videos.worker_services import (
 @require_http_methods(["GET"])
 @worker_required
 def worker_status(request):
-    """GET /api/worker/status/ - Return authenticated worker status."""
-    # Extract worker_id from the request if available
-    # For now, we'll just return a generic response
+    """GET /api/videos/worker/status/?worker_id=... - Return a worker's stored status.
+
+    The bearer token is shared by every worker, so the caller names the worker
+    it asks about. Read-only: an unknown worker is a 404, never a new row.
+    """
+    worker_id = (request.GET.get('worker_id') or '').strip()
+    if not worker_id:
+        return JsonResponse({'error': 'worker_id is required'}, status=400)
+
+    worker = Worker.objects.filter(id=worker_id).first()
+    if worker is None:
+        return JsonResponse({'error': 'Worker not found'}, status=404)
+
     return JsonResponse({
-        'worker_id': 'caden-desktop-1',
-        'status': 'idle',
-        'last_seen_at': None,
-        'current_job_id': None
+        'worker_id': worker.id,
+        'status': worker.status,
+        'last_seen_at': worker.last_seen_at.isoformat() if worker.last_seen_at else None,
+        'current_job_id': str(worker.current_job) if worker.current_job else None,
     })
 
 
