@@ -240,7 +240,7 @@ def write_sheet(frames: list, target: str, max_columns: int = 6,
             'tiles': len(tiles), 'grid': (columns, rows)}
 
 
-class _SheetTiles:
+class SheetTiles:
     """A frames.scan consumer collecting the contact sheet's (tile, label) pairs."""
 
     def __init__(self, indices: list[int], box: dict | None, metadata: dict):
@@ -282,14 +282,17 @@ def contact_sheet(path: str, metadata: dict, out_dir: str) -> dict | None:
     finally:
         capture.release()
 
-    collector = _SheetTiles(indices, box, metadata)
+    collector = SheetTiles(indices, box, metadata)
     if indices:
         try:
             frame_reader.scan(path, [collector])
         except RuntimeError:
             return None
-    frames = collector.frames
+    return sheet_from_frames(collector.frames, out_dir)
 
+
+def sheet_from_frames(frames: list, out_dir: str) -> dict | None:
+    """The contact sheet artifact from a SheetTiles consumer's frames, or None."""
     sheet = write_sheet(frames, os.path.join(out_dir, 'contact_sheet.jpg'))
     if sheet is None:
         return None
@@ -298,14 +301,22 @@ def contact_sheet(path: str, metadata: dict, out_dir: str) -> dict | None:
     return {**sheet, 'kind': 'contact_sheet', 'label': f'{tiles} frames, {columns}x{rows}'}
 
 
-def collect(path: str, metadata: dict, out_dir: str | None, log=lambda message: None) -> tuple[dict, list[dict]]:
-    """Everything private about one video: (private, artifacts)."""
+def collect(path: str, metadata: dict, out_dir: str | None, log=lambda message: None, *,
+            tiles: list | None = None) -> tuple[dict, list[dict]]:
+    """Everything private about one video: (private, artifacts).
+
+    `tiles` is a SheetTiles consumer's frames, already read by the caller's own
+    pass (analyze.py); given, the sheet is built from them with no decode.
+    """
     private = {'provenance': provenance(path)}
     artifacts = []
 
     if out_dir:
         try:
-            sheet = contact_sheet(path, metadata, out_dir)
+            if tiles is not None:
+                sheet = sheet_from_frames(tiles, out_dir)
+            else:
+                sheet = contact_sheet(path, metadata, out_dir)
             if sheet:
                 artifacts.append(sheet)
         except Exception as exc:

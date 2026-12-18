@@ -446,8 +446,18 @@ class OverlaySampler:
         return [(self.times[position], self._crops[position]) for position in sorted(self._crops)]
 
 
-def read(path: str, metadata: dict, log=lambda message: None) -> dict:
-    """OCR the overlay across the clip. Never raises for a missing tool."""
+def sample_times(duration: float) -> list[float]:
+    """The times read: one a SAMPLE_SECONDS, at most MAX_SAMPLES, centred in their slots."""
+    count = min(MAX_SAMPLES, max(1, int(duration / SAMPLE_SECONDS)))
+    return [duration * (i + 0.5) / count for i in range(count)]
+
+
+def read(path: str, metadata: dict, log=lambda message: None, sampler: OverlaySampler | None = None) -> dict:
+    """OCR the overlay across the clip. Never raises for a missing tool.
+
+    `sampler` is an OverlaySampler(sample_times(duration), metadata) already
+    fed by the caller's own pass (analyze.py); given, read does no decode.
+    """
     tesseract = find_tesseract()
     if tesseract is None:
         return {'available': False, 'reason': 'Tesseract is not installed on this worker'}
@@ -456,15 +466,13 @@ def read(path: str, metadata: dict, log=lambda message: None) -> dict:
     if duration <= 0:
         return {'available': False, 'reason': 'video has no usable duration'}
 
-    count = min(MAX_SAMPLES, max(1, int(duration / SAMPLE_SECONDS)))
-    times = [duration * (i + 0.5) / count for i in range(count)]
-
-    # One forward pass collects the band crops of every sample time.
-    sampler = OverlaySampler(times, metadata)
-    try:
-        frames.scan(path, [sampler])
-    except RuntimeError:
-        return {'available': False, 'reason': 'video could not be reopened'}
+    if sampler is None:
+        # One forward pass collects the band crops of every sample time.
+        sampler = OverlaySampler(sample_times(duration), metadata)
+        try:
+            frames.scan(path, [sampler])
+        except RuntimeError:
+            return {'available': False, 'reason': 'video could not be reopened'}
     stored = sampler.stored
 
     # Which band holds the text: decided on a few samples, then only that
