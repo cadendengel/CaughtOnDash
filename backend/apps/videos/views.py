@@ -454,10 +454,10 @@ def video_detail_view(request, video_id):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
     if request.headers.get('X-Skip-View-Count') not in ('1', 'true', 'True'):
-        # Increment view count on user-initiated opens only.
-        Video.objects.filter(id=video_uuid).update(views=F('views') + 1)
+        # Count user-initiated opens only, at most once per viewer per window.
         # The update does not refresh the instance.
-        video.views = (video.views or 0) + 1
+        if _count_view(request, video_uuid, current_clerk_user_id):
+            video.views = (video.views or 0) + 1
 
     video_data = serialize_video(
         video,
