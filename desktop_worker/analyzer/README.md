@@ -496,7 +496,17 @@ python eval/golden.py draft --videos VDIR                        # one row per v
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze
+python eval/golden.py score [--window 1.0] [--results PATH]      # per-version scores of measured/VERSION/CLIP_ID.json
 ```
+
+`score` (without `--labels`) runs `verify` first and scores every version folder
+under `DIR/measured/`: recall of full moments within +/-1 s (on collisions, on
+all events, and as moment or possible), precision, false moments per hour of
+ordinary dashcam driving (dashcam=no clips in their own column), clip AUC and
+median offset. It writes the full numbers to `DIR/score.json` and rewrites only
+the text between the `golden:start` and `golden:end` markers in
+`eval/RESULTS.md`: aggregate counts and rates, never a clip id, path or event
+time.
 
 `--moment-labels` takes the output of `manage.py export_moment_labels` and
 matches its `video_id` to a clip named `<video_id>.mp4`: a single `incident`
