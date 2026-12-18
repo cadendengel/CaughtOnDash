@@ -298,7 +298,14 @@ def main(argv: list[str]) -> int:
     # The content box, found once from detection's samples (a few seeks) and
     # used by every step, so they all look at the image and not its padding.
     indices = detection.frame_indices(frame_count, fps, sample_fps, max_frames)
-    box = _content_box(args.video_path, indices)
+    try:
+        box = _content_box(args.video_path, indices)
+    except Exception as exc:
+        if detecting:
+            log(f'Object detection failed: {exc}')
+            return 5
+        log(f'Content box skipped: {exc}')
+        box = None
 
     # One forward pass feeds every step. Detection is not guarded: its failure
     # fails the job. Every other step is, so its failure costs only itself.

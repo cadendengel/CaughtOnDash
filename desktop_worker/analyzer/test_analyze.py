@@ -181,6 +181,13 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertEqual(run.code, 5)
         self.assertIn('Object detection failed: no weights', run.stderr)
 
+    def test_a_content_box_failure_is_detections_failure(self):
+        failing = mock.Mock(side_effect=RuntimeError('box boom'))
+        self.assertEqual(self.run_main(patches=((analyze, '_content_box', failing),)).code, 5)
+        run = self.run_main('--no-detect', patches=((analyze, '_content_box', failing),))
+        self.assertEqual(run.code, 0, run.stderr)
+        self.assertTrue(run.result['private']['moments']['available'])
+
     def test_a_missing_dependency_exits_3(self):
         self.load_model.side_effect = ImportError("No module named 'ultralytics'")
         run = self.run_main()
