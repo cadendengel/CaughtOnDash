@@ -6,12 +6,14 @@ import json
 import os
 import re
 import tracemalloc
+import warnings
 import zipfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.http import FileResponse
-from django.test import SimpleTestCase, TestCase, override_settings
+from asgiref.sync import async_to_sync
+from django.http import StreamingHttpResponse
+from django.test import AsyncClient, SimpleTestCase, TestCase, override_settings
 
 from apps.accounts.models import AdminUser
 from apps.incidents import export
@@ -25,9 +27,17 @@ PHOTO = b'\x00\x00\x00\x18ftypheic photo bytes'
 STORE = {'v/sheet.jpg': SHEET, 'v/photo.heic': PHOTO}
 
 
+async def _collect(chunks) -> bytes:
+    return b''.join([chunk async for chunk in chunks])
+
+
+def _body(response) -> bytes:
+    """The streamed package, read whole (the content is an async iterator)."""
+    return async_to_sync(_collect)(response.streaming_content)
+
+
 def _zip(response) -> zipfile.ZipFile:
-    """The streamed package, read whole."""
-    return zipfile.ZipFile(io.BytesIO(b''.join(response.streaming_content)))
+    return zipfile.ZipFile(io.BytesIO(_body(response)))
 
 
 @override_settings(INCIDENT_ENCRYPTION_KEYS=[generate_key()])
@@ -126,16 +136,40 @@ class ExportTests(TestCase):
                    .values_list('clerk_user_id', 'as_admin'))
         self.assertEqual(log, [(ADMIN, True), (OWNER, False)])
 
+    def _assert_attachment_headers(self, response, body):
+        self.assertEqual(response['Content-Type'], 'application/zip')
+        self.assertRegex(response['Content-Disposition'],
+                         r'^attachment; filename="incident-' + re.escape(str(self.video.id)) + r'-\d{8}-\d{6}\.zip"$')
+        self.assertEqual(int(response['Content-Length']), len(body))
+
     def test_the_package_is_a_streamed_attachment(self, _sign):
         response = self._export()
         try:
-            self.assertIsInstance(response, FileResponse)
+            self.assertIsInstance(response, StreamingHttpResponse)
             self.assertTrue(response.streaming)
-            self.assertEqual(response['Content-Type'], 'application/zip')
-            self.assertRegex(response['Content-Disposition'],
-                             r'^attachment; filename="incident-' + re.escape(str(self.video.id)) + r'-\d{8}-\d{6}\.zip"$')
+            self.assertTrue(response.is_async)
+            self._assert_attachment_headers(response, _body(response))
         finally:
             response.close()
+
+    async def test_export_streams_under_asgi(self, _sign):
+        # Headers go on the request: AsyncClient(headers=...) stores them as WSGI
+        # names, which Django 5.2's ASGI request handler does not read back.
+        client = AsyncClient()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            with patch('apps.incidents.views.download_private_bytes', side_effect=lambda path: STORE[path]):
+                response = await client.get(f'/api/videos/{self.video.id}/incident/export/',
+                                            headers={'X-Clerk-User-Id': OWNER})
+            # Read it as Django's ASGI handler does (async for over the response),
+            # inside the block: the 'must consume' warnings fire while reading.
+            body = await _collect(response)
+        self.assertEqual([str(w.message) for w in caught if 'must consume' in str(w.message)], [])
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.is_async)
+        self._assert_attachment_headers(response, body)
+        names = set(zipfile.ZipFile(io.BytesIO(body)).namelist())
+        self.assertTrue({'report.md', 'evidence.json', 'SHA256SUMS.txt'} <= names)
 
     def test_a_file_that_cannot_be_fetched_is_left_out_and_said_so(self, _sign):
         response = self._export(store={'v/sheet.jpg': SHEET})   # the photo raises KeyError
