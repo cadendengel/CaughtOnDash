@@ -460,13 +460,18 @@ def rank_candidates(audio: list[dict], jolt: list[dict],
 
 
 def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str = 'cpu',
-         log=lambda message: None, looks_like_dashcam: bool = True) -> tuple[dict, list[dict]]:
+         log=lambda message: None, looks_like_dashcam: bool = True, *,
+         vision: list[dict] | None = None, vision_reason: str | None = None) -> tuple[dict, list[dict]]:
     """Measure, score, and write images for each candidate moment.
 
     Returns (summary, artifacts). The summary goes in `private`; it says which
     signals were available, so "no moments" from a silent clip is not read as
     "nothing happened". With looks_like_dashcam False no moment gets images:
     the candidates are listed as possible and the summary says it demoted them.
+
+    `vision` holds the video model's risk peaks: None when the model was not
+    run (signals.vision 'unavailable', with `vision_reason` if given), a list
+    -- possibly empty -- when it was ('measured').
     """
     import os
 
@@ -495,8 +500,9 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
         shifts, cuts = measure_shifts(capture, fps, box)
         audio = usable_events(audio, duration, cuts)
         jolt = usable_events(jolt_scores(shifts), duration, cuts)
-        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam)
-        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt))
+        vision_events = usable_events(vision, duration, cuts) if vision is not None else []
+        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam, vision=vision_events)
+        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt, vision=vision_events))
 
         for number, moment in enumerate(moments, start=1):
             t = moment['t_seconds']
@@ -554,10 +560,13 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
             # An edited clip -- cuts between shots -- is not continuous footage,
             # and a reader should know the moments were found around its cuts.
             'scene_cuts': len(cuts),
+            'vision': 'measured' if vision is not None else 'unavailable',
         },
         'moments': moments,
         'possible': possible,
     }
+    if vision is None and vision_reason:
+        summary['signals']['vision_reason'] = vision_reason
     if not looks_like_dashcam:
         summary['demoted'] = {'reason': 'not dashcam footage', 'count': demoted_count}
     return summary, artifacts
