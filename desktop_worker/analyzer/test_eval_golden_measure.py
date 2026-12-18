@@ -1,0 +1,228 @@
+"""Tests for `golden.py measure` (eval/golden.py), against a fake analyzer.
+
+The fake is a folder holding an analyze.py that answers --version, prints a
+non-JSON log line and a result line (or exits 5 for a named clip), so no torch,
+weights or real video is needed. Everything runs in temporary folders.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+ANALYZER = Path(__file__).parent
+_spec = importlib.util.spec_from_file_location('golden', ANALYZER / 'eval' / 'golden.py')
+golden = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(golden)
+
+HEADER = 'clip_id,path,source,label,event_seconds,dashcam,notes\n'
+
+FAKE = r'''
+import json, sys
+from pathlib import Path
+
+VERSION = %(version)r
+FAIL = %(fail)r
+SKIP_MOMENTS = %(skip_moments)r
+SKIP_CLASSIFICATION = %(skip_classification)r
+
+if sys.argv[1:] == ['--version']:
+    print(VERSION)
+    sys.exit(0)
+
+clip = Path(sys.argv[1])
+out_dir = Path(sys.argv[sys.argv.index('--out-dir') + 1])
+(out_dir / 'image.jpg').write_bytes(b'x')
+with open(Path(__file__).parent / 'calls.log', 'a') as log:
+    log.write(json.dumps({'clip': clip.name, 'args': sys.argv[2:], 'cwd': str(Path.cwd()),
+                          'out_dir': str(out_dir)}) + '\n')
+print('Loading model... not json')
+if clip.stem in FAIL:
+    sys.stderr.write('first line\nboom on ' + clip.stem + '\n')
+    sys.exit(5)
+metadata = {'analyzer_version': VERSION, 'duration_seconds': 12.5}
+if clip.stem not in SKIP_CLASSIFICATION:
+    metadata['classification'] = {'looks_like_dashcam': True}
+private = {}
+if clip.stem not in SKIP_MOMENTS:
+    private['moments'] = {'available': True, 'moments': [{'t_seconds': 3.0, 'score': VERSION}]}
+print(json.dumps({'type': 'progress', 'stage': 'analyzing', 'progress': 50}))
+print(json.dumps({'type': 'result', 'metadata': metadata, 'private': private}))
+print('trailing log line')
+'''
+
+
+def _quiet(fn, *args, **kwargs):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        result = fn(*args, **kwargs)
+    return result, out.getvalue()
+
+
+class MeasureTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.data = self.root / 'set'
+        self.data.mkdir()
+        self.clips = ['a', 'b', 'c']
+        rows = ''
+        for clip in self.clips:
+            (self.data / f'{clip}.mp4').write_bytes(f'video {clip}'.encode())
+            rows += f'{clip},{clip}.mp4,own,ordinary,,yes,\n'
+        (self.data / 'manifest.csv').write_text(HEADER + rows, encoding='utf-8')
+        self.fake1 = self._fake('fake-1')
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _fake(self, version, fail=(), skip_moments=(), skip_classification=(), name=None):
+        folder = self.root / (name or f'fake-{version}')
+        folder.mkdir(exist_ok=True)
+        (folder / 'analyze.py').write_text(FAKE % {
+            'version': version, 'fail': set(fail), 'skip_moments': set(skip_moments),
+            'skip_classification': set(skip_classification)}, encoding='utf-8')
+        return folder
+
+    def _freeze(self):
+        _quiet(golden.freeze, self.data)
+
+    def _measure(self, analyzer, **kwargs):
+        return _quiet(golden.measure, self.data, analyzer, **kwargs)
+
+    def _calls(self, analyzer):
+        log = analyzer / 'calls.log'
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def _record(self, version, clip):
+        return json.loads((self.data / 'measured' / version / f'{clip}.json').read_text(encoding='utf-8'))
+
+    def test_fresh_run_caches_every_clip(self):
+        self._freeze()
+        lock = json.loads((self.data / 'manifest.lock.json').read_text())
+        result, out = self._measure(self.fake1)
+        self.assertEqual(result['measured'], 3)
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+        for clip in self.clips:
+            record = self._record('fake-1', clip)
+            self.assertEqual(set(record), {'clip_id', 'analyzer_version', 'duration_seconds',
+                                           'looks_like_dashcam', 'no_detect', 'moments', 'clip_sha256'})
+            self.assertEqual(record['clip_id'], clip)
+            self.assertEqual(record['analyzer_version'], 'fake-1')
+            self.assertEqual(record['duration_seconds'], 12.5)
+            self.assertIs(record['looks_like_dashcam'], True)
+            self.assertIs(record['no_detect'], False)
+            self.assertTrue(record['moments']['available'])
+            self.assertEqual(record['clip_sha256'], lock['clips'][clip])
+        calls = self._calls(self.fake1)
+        self.assertEqual([c['clip'] for c in calls], ['a.mp4', 'b.mp4', 'c.mp4'])
+        self.assertEqual(Path(calls[0]['cwd']).resolve(), self.fake1.resolve())
+        self.assertFalse(Path(calls[0]['out_dir']).exists())  # temp dir deleted
+        self.assertEqual(calls[0]['args'][0], '--out-dir')
+        self.assertNotIn('--no-detect', calls[0]['args'])
+
+    def test_rerun_measures_nothing(self):
+        self._freeze()
+        self._measure(self.fake1)
+        before = len(self._calls(self.fake1))
+        result, out = self._measure(self.fake1)
+        self.assertIn('0 measured, 3 cached, 0 failed', out)
+        self.assertEqual(result['measured'], 0)
+        self.assertEqual(len(self._calls(self.fake1)), before)
+
+    def test_no_detect_is_passed_and_recorded(self):
+        self._freeze()
+        self._measure(self.fake1, no_detect=True)
+        self.assertIn('--no-detect', self._calls(self.fake1)[0]['args'])
+        self.assertIs(self._record('fake-1', 'a')['no_detect'], True)
+
+    def test_second_version_is_kept_beside_the_first(self):
+        self._freeze()
+        self._measure(self.fake1)
+        folder = self.data / 'measured' / 'fake-1'
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        fake2 = self._fake('fake-2')
+        result, out = self._measure(fake2)
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+        for clip in self.clips:
+            self.assertEqual(self._record('fake-2', clip)['analyzer_version'], 'fake-2')
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+
+    def test_failing_clip_is_recorded_and_retried(self):
+        self._freeze()
+        broken = self._fake('fake-1', fail=['b'], name='broken')
+        result, out = self._measure(broken)
+        self.assertIn('2 measured, 0 cached, 1 failed', out)
+        failed = json.loads((self.data / 'measured' / 'fake-1' / 'failed.json').read_text())
+        self.assertEqual(list(failed), ['b'])
+        self.assertIn('5', failed['b'])
+        self.assertIn('boom on b', failed['b'])
+        self.assertFalse((self.data / 'measured' / 'fake-1' / 'b.json').exists())
+        self.assertTrue((self.data / 'measured' / 'fake-1' / 'a.json').exists())
+        self.assertTrue((self.data / 'measured' / 'fake-1' / 'c.json').exists())
+        # Next run tries b again, and only b; once it succeeds it leaves failed.json.
+        with self.assertRaises(SystemExit):  # the only clip attempted failed again
+            self._measure(broken)
+        self.assertEqual([c['clip'] for c in self._calls(broken)].count('b.mp4'), 2)
+        result, out = self._measure(self.fake1)
+        self.assertIn('1 measured, 2 cached, 0 failed', out)
+        self.assertTrue((self.data / 'measured' / 'fake-1' / 'b.json').exists())
+        failed = json.loads((self.data / 'measured' / 'fake-1' / 'failed.json').read_text())
+        self.assertNotIn('b', failed)
+
+    def test_exits_non_zero_only_when_every_attempt_failed(self):
+        self._freeze()
+        broken = self._fake('fake-9', fail=self.clips, name='allbad')
+        with self.assertRaises(SystemExit) as cm:
+            self._measure(broken)
+        self.assertIn('every clip', str(cm.exception))
+        self.assertEqual(len(self._calls(broken)), 3)  # the run continued past each failure
+        failed = json.loads((self.data / 'measured' / 'fake-9' / 'failed.json').read_text())
+        self.assertEqual(sorted(failed), self.clips)
+
+    def test_main_runs_measure(self):
+        self._freeze()
+        _, out = _quiet(golden.main, ['measure', '--data', str(self.data), '--analyzer', str(self.fake1)])
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+
+    def test_missing_result_sections_are_stored(self):
+        self._freeze()
+        fake = self._fake('fake-1', skip_moments=['a'], skip_classification=['b'], name='sparse')
+        self._measure(fake)
+        self.assertEqual(self._record('fake-1', 'a')['moments'], {'available': False})
+        self.assertIsNone(self._record('fake-1', 'b')['looks_like_dashcam'])
+        self.assertIs(self._record('fake-1', 'c')['looks_like_dashcam'], True)
+
+    def test_unfrozen_set_runs_nothing(self):
+        with self.assertRaises(SystemExit) as cm:
+            self._measure(self.fake1)
+        self.assertIn('not frozen', str(cm.exception))
+        self.assertEqual(self._calls(self.fake1), [])
+        self.assertFalse((self.data / 'measured').exists())
+
+    def test_changed_set_runs_nothing(self):
+        self._freeze()
+        (self.data / 'b.mp4').write_bytes(b'tampered')
+        with self.assertRaises(SystemExit) as cm:
+            self._measure(self.fake1)
+        self.assertIn('clip b changed', str(cm.exception))
+        self.assertEqual(self._calls(self.fake1), [])
+
+    def test_a_changed_cached_clip_is_not_trusted(self):
+        self._freeze()
+        self._measure(self.fake1)
+        record_path = self.data / 'measured' / 'fake-1' / 'a.json'
+        record = json.loads(record_path.read_text())
+        record['clip_sha256'] = 'old'
+        record_path.write_text(json.dumps(record))
+        _, out = self._measure(self.fake1)
+        self.assertIn('1 measured, 2 cached, 0 failed', out)
+
+
+if __name__ == '__main__':
+    unittest.main()

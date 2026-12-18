@@ -413,6 +413,22 @@ python eval/golden.py draft --videos VDIR                        # one row per v
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze
+python eval/golden.py measure                                    # runs analyze.py on each clip, caches the moments
+```
+
+`measure` verifies the set first, then runs `analyze.py CLIP --out-dir TMP` (the
+call the worker makes) for each clip and keeps only the moments, in
+`DIR/measured/ANALYZER_VERSION/CLIP_ID.json`. A full analysis takes minutes per
+clip on CPU, so it is resumable: clips already cached under the analyzer's
+version are skipped, and a clip that fails is listed in that folder's
+`failed.json` and retried next time. `--no-detect` skips the object detector
+(quick, for a smoke test); `--python EXE` picks the interpreter. To score an
+older version, check it out beside this one and point `--analyzer` at it; each
+version keeps its own folder, so nothing is overwritten:
+
+```bash
+git worktree add ../old COMMIT
+python eval/golden.py measure --analyzer ../old/desktop_worker/analyzer
 ```
 
 `--moment-labels` takes the output of `manage.py export_moment_labels` and

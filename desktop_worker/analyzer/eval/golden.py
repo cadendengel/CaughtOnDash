@@ -8,6 +8,8 @@ ordinary-driving negatives), each labelled once by a person, then frozen.
     python eval/golden.py draft  --videos VDIR [--moment-labels CSV] [--nexar NDIR --nexar-limit N]
     python eval/golden.py freeze [--force]   # SHA-256 of manifest.csv and every clip
     python eval/golden.py verify             # refuses a set that changed since freeze
+    python eval/golden.py measure [--analyzer ADIR] [--python EXE] [--no-detect]
+                                             # run analyze.py on each clip, cache moments per version
 
 The clips, manifest.csv and manifest.lock.json live outside the repo (default
 ~/datasets/golden, or --data DIR). Own uploads and their incident times are
@@ -31,7 +33,10 @@ import argparse
 import csv
 import hashlib
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -275,11 +280,143 @@ def verify(data: Path) -> dict:
     return lock
 
 
+# --- Measure ----------------------------------------------------------------
+
+MEASURED = 'measured'
+FAILED = 'failed.json'
+
+
+def _analyzer_version(python: str, adir: Path) -> str:
+    """What `analyze.py --version` prints: the folder the results are cached in."""
+    try:
+        done = subprocess.run([python, str(adir / 'analyze.py'), '--version'], cwd=adir,
+                              capture_output=True, text=True, encoding='utf-8', errors='replace')
+    except OSError as error:
+        raise SystemExit(f'cannot run {python} {adir / "analyze.py"}: {error}') from None
+    version = done.stdout.strip().splitlines()[-1].strip() if done.stdout.strip() else ''
+    if done.returncode != 0 or not version:
+        last = (done.stderr.strip().splitlines() or ['no output'])[-1]
+        raise SystemExit(f'{adir / "analyze.py"} --version failed (exit code {done.returncode}): {last}')
+    return version
+
+
+def _result_line(stdout: str) -> dict | None:
+    """The last stdout line that is a JSON object of type 'result'."""
+    for line in reversed(stdout.splitlines()):
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and payload.get('type') == 'result':
+            return payload
+    return None
+
+
+def _run_analyzer(python: str, adir: Path, clip: Path, no_detect: bool) -> tuple[dict | None, str]:
+    """(result, '') on success, else (None, the reason with exit code and last stderr line)."""
+    out_dir = tempfile.mkdtemp(prefix='golden-measure-')
+    try:
+        command = [python, str(adir / 'analyze.py'), str(clip), '--out-dir', out_dir]
+        if no_detect:
+            command.append('--no-detect')
+        try:
+            done = subprocess.run(command, cwd=adir, capture_output=True, text=True,
+                                  encoding='utf-8', errors='replace')
+        except OSError as error:
+            return None, f'could not start the analyzer: {error}'
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+    last = (done.stderr.strip().splitlines() or [''])[-1]
+    if done.returncode != 0:
+        return None, f'exit code {done.returncode}: {last}'.rstrip(': ')
+    result = _result_line(done.stdout)
+    if result is None:
+        return None, f'exit code 0 but no result line: {last}'.rstrip(': ')
+    return result, ''
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _write_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def measure(data: Path, adir: Path | None = None, python: str | None = None,
+            no_detect: bool = False) -> dict:
+    """Run the analyzer on every golden clip it has not measured yet.
+
+    Moments are cached in DATA/measured/VERSION/CLIP_ID.json, VERSION being what
+    the analyzer reports, so each version keeps its own results and a re-run
+    only does what is missing. Clips that fail go to failed.json beside them and
+    are retried next time. Returns {'measured', 'cached', 'failed', 'version'};
+    raises SystemExit if the set is not frozen or changed, or if every clip
+    attempted failed.
+    """
+    data = Path(data)
+    lock = verify(data)
+    rows = read_manifest(data)
+    adir = Path(adir or ANALYZER).resolve()
+    python = python or sys.executable
+    version = _analyzer_version(python, adir)
+    folder = data / MEASURED / version
+    failed_path = folder / FAILED
+    failures = _read_json(failed_path)
+
+    measured = cached = 0
+    attempted_failed = []
+    for row in rows:
+        clip_id = row['clip_id']
+        sha = lock['clips'][clip_id]
+        record_path = folder / f'{clip_id}.json'
+        old = _read_json(record_path)
+        if old.get('clip_sha256') == sha and old.get('no_detect') is no_detect:
+            cached += 1
+            continue
+        result, reason = _run_analyzer(python, adir, row['path'], no_detect)
+        if result is None:
+            failures[clip_id] = reason
+            attempted_failed.append(clip_id)
+            print(f'{clip_id}: failed: {reason}')
+            continue
+        metadata = result.get('metadata') if isinstance(result.get('metadata'), dict) else {}
+        classification = metadata.get('classification')
+        private = result.get('private') if isinstance(result.get('private'), dict) else {}
+        found = private.get('moments')
+        _write_json(record_path, {
+            'clip_id': clip_id,
+            'analyzer_version': metadata.get('analyzer_version'),
+            'duration_seconds': metadata.get('duration_seconds'),
+            'looks_like_dashcam': (classification.get('looks_like_dashcam')
+                                   if isinstance(classification, dict) else None),
+            'no_detect': no_detect,
+            'moments': found if found is not None else {'available': False},
+            'clip_sha256': sha,
+        })
+        failures.pop(clip_id, None)
+        measured += 1
+        print(f'{clip_id}: measured')
+
+    if failures or failed_path.exists():
+        _write_json(failed_path, failures)
+    summary = f'{measured} measured, {cached} cached, {len(attempted_failed)} failed'
+    print(summary)
+    if attempted_failed and not measured:
+        raise SystemExit(f'every clip attempted failed (analyzer {version}); see {failed_path}')
+    return {'measured': measured, 'cached': cached, 'failed': len(attempted_failed), 'version': version}
+
+
 # --- Command line -----------------------------------------------------------
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('draft', 'freeze', 'verify'))
+    parser.add_argument('command', choices=('draft', 'freeze', 'verify', 'measure'))
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA,
                         help=f'golden set folder, outside the repo (default {DEFAULT_DATA})')
     parser.add_argument('--videos', type=Path, help='draft: folder of own clips, one row per video')
@@ -287,12 +424,19 @@ def main(argv=None) -> None:
     parser.add_argument('--nexar', type=Path, help='draft: Nexar data folder (as eval/nexar.py fetch writes it)')
     parser.add_argument('--nexar-limit', type=int, help='draft: at most this many Nexar negatives')
     parser.add_argument('--force', action='store_true', help='draft/freeze: overwrite the manifest or lock')
+    parser.add_argument('--analyzer', type=Path,
+                        help='measure: analyzer folder holding analyze.py (default: this checkout; '
+                             'point it at an older checkout to score an earlier version)')
+    parser.add_argument('--python', help='measure: Python that runs analyze.py (default: this one)')
+    parser.add_argument('--no-detect', action='store_true', help='measure: pass --no-detect to analyze.py')
     args = parser.parse_args(argv)
 
     if args.command == 'draft':
         draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force)
     elif args.command == 'freeze':
         freeze(args.data, args.force)
+    elif args.command == 'measure':
+        measure(args.data, args.analyzer, args.python, args.no_detect)
     else:
         lock = verify(args.data)
         print(f'OK: {len(lock["clips"])} clips match the lock frozen at {lock["frozen_at"]}')
