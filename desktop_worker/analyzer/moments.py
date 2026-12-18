@@ -18,8 +18,8 @@ Scores combine as a noisy-OR: two signals agreeing within a second make a
 strong candidate, and one alone has to be strong on its own. These are
 *candidates*, never "collisions": a person looks at the burst and decides.
 
-A moment needs both signals. Either one alone is capped below the bar, so it
-can only ever be `possible` (listed, without images). That rule comes from
+A moment needs two agreeing signals. Any one alone is capped below the bar, so
+it can only ever be `possible` (listed, without images). That rule comes from
 reviewing every moment the production corpus produced (detect-4.5, 19 videos):
 of 17 flagged moments only the 2026-09-26 collision was an incident, and it was
 the only one where sound and jolt agreed. The other 16, checked frame by frame
@@ -38,6 +38,16 @@ The collision still scores 0.91 (sound 6.6 dB, jolt 15x, agreeing). A car
 carrier passing close in the same drive stays `possible`, as does the jolt
 alone when the audio is stripped. These judgements are one reviewer's reading
 of the frames, not labels from the people who filmed them.
+
+A third signal can be passed in: risk peaks from a learned video model
+(`vision`). It joins the same capped noisy-OR, so vision agreeing with the
+sound or the jolt makes a moment, and vision alone, capped at
+SINGLE_SIGNAL_MAX like the others, is only `possible`. Its agreement window is
+2 s rather than 1 s, because the model scores a 2 s window and anticipates the
+event. It is not trusted alone because it has not been validated as a
+standalone detector on this footage, and it fails differently from sound and
+jolt -- which is what makes its agreement worth something. Without it,
+results are exactly those of the two physical signals.
 
 When the detection model is available, the closest vehicle around each
 candidate is measured and cropped. That is reported as an observation and does
@@ -69,8 +79,11 @@ JOLT_MIN_Z = 4.0
 JOLT_FULL_Z = 12.0
 
 AGREE_SECONDS = 1.0
-# The most either signal can contribute alone -- below MIN_SCORE, so a moment
-# needs both. Two signals at this strength combine to 0.91.
+# The video model scores a 2 s window and anticipates the event, so its peak
+# can lead the sound or jolt by more than a second.
+VISION_AGREE_SECONDS = 2.0
+# The most any signal can contribute alone -- below MIN_SCORE, so a moment
+# needs two. Two signals at this strength combine to 0.91.
 SINGLE_SIGNAL_MAX = 0.7
 MIN_SCORE = 0.75
 MIN_POSSIBLE_SCORE = 0.5
@@ -232,31 +245,37 @@ def burst_window(t: float, duration: float, span: float = BURST_SPAN_SECONDS) ->
     return start, start + width
 
 
-def _strongest_near(events: list[dict], t: float) -> dict | None:
-    near = [event for event in events if abs(event['t_seconds'] - t) <= AGREE_SECONDS]
+def _strongest_near(events: list[dict], t: float, window: float = AGREE_SECONDS) -> dict | None:
+    near = [event for event in events if abs(event['t_seconds'] - t) <= window]
     return max(near, key=lambda event: event['strength'], default=None)
 
 
 def find_moments(audio: list[dict], jolt: list[dict], max_moments: int = MAX_MOMENTS,
-                 min_score: float = MIN_SCORE, exclude: list[dict] = ()) -> list[dict]:
-    """Fuse the two signals into ranked, well-separated candidates.
+                 min_score: float = MIN_SCORE, exclude: list[dict] = (), *,
+                 vision: list[dict] = ()) -> list[dict]:
+    """Fuse the signals into ranked, well-separated candidates.
 
     `exclude` holds moments already reported, so the weaker `possible` list
-    does not repeat them.
+    does not repeat them. `vision` holds video-model risk peaks
+    ({'t_seconds', 'risk_prob', 'strength'}); empty, the result is as with
+    sound and jolt alone.
     """
     candidates = []
-    for event in [*audio, *jolt]:
+    for event in [*audio, *jolt, *vision]:
         a = _strongest_near(audio, event['t_seconds'])
         j = _strongest_near(jolt, event['t_seconds'])
-        # Each capped below the bar: a moment needs the two to agree.
+        v = _strongest_near(vision, event['t_seconds'], VISION_AGREE_SECONDS)
+        # Each capped below the bar: a moment needs two to agree.
         a_strength = min(a['strength'], SINGLE_SIGNAL_MAX) if a else 0.0
         j_strength = min(j['strength'], SINGLE_SIGNAL_MAX) if j else 0.0
-        score = 1 - (1 - a_strength) * (1 - j_strength)
+        v_strength = min(v['strength'], SINGLE_SIGNAL_MAX) if v else 0.0
+        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength)
         if score < min_score:
             continue
-        # The audio peak locates an impact more precisely than a 10 fps jolt.
-        t = a['t_seconds'] if a else j['t_seconds']
-        candidates.append({'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j})
+        # The audio peak locates an impact more precisely than a 10 fps jolt,
+        # and the jolt more precisely than a model scoring 2 s windows.
+        t = a['t_seconds'] if a else j['t_seconds'] if j else v['t_seconds']
+        candidates.append({'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v})
 
     moments = []
     for candidate in sorted(candidates, key=lambda c: (-c['score'], c['t_seconds'])):
@@ -280,8 +299,18 @@ def describe(moment: dict) -> list[str]:
         j = moment['jolt']
         reasons.append(f"camera jolt at {j['t_seconds']:.1f}s: image shift changed by "
                        f"{j['jerk_px']} px, {j['z']}x the clip's usual variation")
+    if moment.get('vision'):
+        v = moment['vision']
+        reasons.append(f"video model risk {v['risk_prob']:.2f} at {v['t_seconds']:.1f}s")
     if moment.get('audio') and moment.get('jolt'):
         reasons.append('both signals agree within a second')
+    if moment.get('vision'):
+        if moment.get('audio') and moment.get('jolt'):
+            reasons.append('the video model agrees with the sound and camera jolt')
+        elif moment.get('audio'):
+            reasons.append('the video model agrees with the sound')
+        elif moment.get('jolt'):
+            reasons.append('the video model agrees with the camera jolt')
     return reasons
 
 
@@ -421,7 +450,8 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
 # --- Orchestration ----------------------------------------------------------
 
 def rank_candidates(audio: list[dict], jolt: list[dict],
-                    looks_like_dashcam: bool = True) -> tuple[list[dict], list[dict]]:
+                    looks_like_dashcam: bool = True, *,
+                    vision: list[dict] = ()) -> tuple[list[dict], list[dict]]:
     """Split the candidates into (moments, possible).
 
     On dashcam footage the strong ones are moments and the weaker ones, below
@@ -431,21 +461,27 @@ def rank_candidates(audio: list[dict], jolt: list[dict],
     sees the times without the images.
     """
     if not looks_like_dashcam:
-        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE)
-    moments = find_moments(audio, jolt)
-    possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments)
+        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision)
+    moments = find_moments(audio, jolt, vision=vision)
+    possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments,
+                                        vision=vision)
                 if m['score'] < MIN_SCORE]
     return moments, possible
 
 
 def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str = 'cpu',
-         log=lambda message: None, looks_like_dashcam: bool = True) -> tuple[dict, list[dict]]:
+         log=lambda message: None, looks_like_dashcam: bool = True, *,
+         vision: list[dict] | None = None, vision_reason: str | None = None) -> tuple[dict, list[dict]]:
     """Measure, score, and write images for each candidate moment.
 
     Returns (summary, artifacts). The summary goes in `private`; it says which
     signals were available, so "no moments" from a silent clip is not read as
     "nothing happened". With looks_like_dashcam False no moment gets images:
     the candidates are listed as possible and the summary says it demoted them.
+
+    `vision` holds the video model's risk peaks: None when the model was not
+    run (signals.vision 'unavailable', with `vision_reason` if given), a list
+    -- possibly empty -- when it was ('measured').
     """
     import os
 
@@ -474,8 +510,9 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
         shifts, cuts = measure_shifts(capture, fps, box)
         audio = usable_events(audio, duration, cuts)
         jolt = usable_events(jolt_scores(shifts), duration, cuts)
-        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam)
-        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt))
+        vision_events = usable_events(vision, duration, cuts) if vision is not None else []
+        moments, possible = rank_candidates(audio, jolt, looks_like_dashcam, vision=vision_events)
+        demoted_count = 0 if looks_like_dashcam else len(find_moments(audio, jolt, vision=vision_events))
 
         for number, moment in enumerate(moments, start=1):
             t = moment['t_seconds']
@@ -533,10 +570,13 @@ def find(path: str, metadata: dict, out_dir: str | None, model=None, device: str
             # An edited clip -- cuts between shots -- is not continuous footage,
             # and a reader should know the moments were found around its cuts.
             'scene_cuts': len(cuts),
+            'vision': 'measured' if vision is not None else 'unavailable',
         },
         'moments': moments,
         'possible': possible,
     }
+    if vision is None and vision_reason:
+        summary['signals']['vision_reason'] = vision_reason
     if not looks_like_dashcam:
         summary['demoted'] = {'reason': 'not dashcam footage', 'count': demoted_count}
     return summary, artifacts
