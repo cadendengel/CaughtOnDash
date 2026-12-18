@@ -169,6 +169,12 @@ def _normalize_video_payload_tags(payload: dict, default_source: str = 'user') -
 # The largest value Video.duration_seconds, an IntegerField, holds on PostgreSQL.
 _MAX_DURATION_SECONDS = 2147483647
 
+# Longest comment and video description a request may store. Enforced here, not
+# in the models: rows saved before the limits stay as they are.
+COMMENT_MAX_LENGTH = 2000
+DESCRIPTION_MAX_LENGTH = 5000
+_DESCRIPTION_TOO_LONG = f'description must be at most {DESCRIPTION_MAX_LENGTH} characters.'
+
 
 def _parse_duration_seconds(value) -> int | None:
     """Whole seconds from a client's duration_seconds, or None if it is invalid.
@@ -217,6 +223,10 @@ def upload_url_view(request):
     if duration_seconds is None:
         return JsonResponse({'detail': 'duration_seconds must be a finite number of seconds.'}, status=400)
 
+    description = str(payload.get('description') or '').strip()
+    if len(description) > DESCRIPTION_MAX_LENGTH:
+        return JsonResponse({'detail': _DESCRIPTION_TOO_LONG}, status=400)
+
     # Ensure profile exists. get_or_create, NOT update_or_create: identity's
     # username/display_name are id-derived placeholders when the caller omits
     # them, and overwriting an existing good profile with those downgraded every
@@ -242,7 +252,7 @@ def upload_url_view(request):
     video = Video.objects.create(
         owner_clerk_user_id=identity['clerk_user_id'],
         title=_fit_video_field('title', str(payload.get('title') or 'Untitled dashcam clip').strip()),
-        description=str(payload.get('description') or '').strip(),
+        description=description,
         visibility=visibility,
         status='pending',
         original_filename=_fit_video_field(
@@ -755,6 +765,10 @@ def video_comments_view(request, video_id):
         if not text:
             return JsonResponse({'detail': 'text is required.'}, status=400)
 
+        if len(text) > COMMENT_MAX_LENGTH:
+            return JsonResponse(
+                {'detail': f'text must be at most {COMMENT_MAX_LENGTH} characters.'}, status=400)
+
         parent_comment = None
         parent_comment_id_raw = payload.get('parent_comment_id')
         if parent_comment_id_raw:
@@ -1034,7 +1048,14 @@ def video_update_delete_view(request, video_id):
             return JsonResponse({'detail': str(exc)}, status=400)
         updated_fields = []
 
-        # First, so that a rejected value saves nothing else from the request.
+        # First, so that a rejected value saves nothing else from the request
+        # and the visibility block below moves no files for it.
+        description = None
+        if payload.get('description') is not None:
+            description = str(payload['description']).strip()
+            if len(description) > DESCRIPTION_MAX_LENGTH:
+                return JsonResponse({'detail': _DESCRIPTION_TOO_LONG}, status=400)
+
         if 'visibility' in payload:
             visibility = str(payload['visibility']).strip()
             if visibility not in dict(Video.VISIBILITY_CHOICES):
@@ -1055,8 +1076,8 @@ def video_update_delete_view(request, video_id):
             title = str(payload['title']).strip()
             video.title = _fit_video_field('title', title) or video.title
             updated_fields.append('title')
-        if payload.get('description') is not None:
-            video.description = str(payload['description']).strip()
+        if description is not None:
+            video.description = description
             updated_fields.append('description')
         if 'tags' in payload and isinstance(payload.get('tags'), list):
             tags = _normalize_video_payload_tags(payload, default_source='user')
