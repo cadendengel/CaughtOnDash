@@ -27,6 +27,14 @@ namespace CaughtOnDash.Worker.Services
         /// re-run everything not on this version.
         /// </summary>
         Task<string> GetVersionAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Whether this host can run the video risk model. The worker asks once
+        /// at start and, unless RequireRiskModel is off, takes no jobs when the
+        /// answer is no. Never throws for an unavailable model: the reason is
+        /// returned instead.
+        /// </summary>
+        Task<RiskCheck> CheckRiskModelAsync(CancellationToken cancellationToken = default);
     }
 
     public class PlaceholderAnalyzer : IAnalyzer
@@ -42,6 +50,10 @@ namespace CaughtOnDash.Worker.Services
         // sentinel. Requeuing against it is meaningless, which the UI notes.
         public Task<string> GetVersionAsync(CancellationToken cancellationToken = default)
             => Task.FromResult("placeholder");
+
+        // The placeholder runs no model, so it never holds a worker back.
+        public Task<RiskCheck> CheckRiskModelAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new RiskCheck(true, "placeholder analyzer"));
 
         public async Task<AnalysisResult> AnalyzeAsync(
             string videoPath, string outputDirectory,
