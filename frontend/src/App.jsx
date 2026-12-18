@@ -398,6 +398,53 @@ function AppContent() {
     }
   }
 
+  // Appends the next page of the searched query (not the box text). It does
+  // not bump searchRequestSeqRef: a new search, Refresh results or Clear bumps
+  // it, and the late page is then dropped. A failure only shows an inline
+  // message; a click retries the same page.
+  const loadMoreSearchResults = async () => {
+    if (!searchHasMore || searchLoadMoreInFlightRef.current) {
+      return
+    }
+    searchLoadMoreInFlightRef.current = true
+    const requestSeq = searchRequestSeqRef.current
+    const isSuperseded = () => requestSeq !== searchRequestSeqRef.current
+    const query = searchedQuery
+    const nextPage = searchPage + 1
+    const previousCount = searchTotalCount
+    setSearchLoadingMore(true)
+    setSearchLoadMoreError('')
+    try {
+      const res = await authFetch(
+        `${API_BASE}/api/videos/search/?q=${encodeURIComponent(query)}&limit=${SEARCH_PAGE_SIZE}&page=${nextPage}`,
+      )
+      if (!res.ok) {
+        throw new Error('Could not load more results.')
+      }
+      const data = await res.json()
+      if (isSuperseded()) return
+      const payload = data.payload || {}
+      const items = payload.items || data.items || []
+      setSearchResults((current) => {
+        const seen = new Set(current.map((post) => post.id))
+        return [...current, ...items.filter((post) => !seen.has(post.id))]
+      })
+      const count = readSearchCount(data) ?? previousCount
+      setSearchTotalCount(count)
+      setSearchPage(nextPage)
+      setSearchHasMore(items.length > 0 && count !== null && nextPage * SEARCH_PAGE_SIZE < count)
+    } catch {
+      if (!isSuperseded()) setSearchLoadMoreError('Couldn’t load more results.')
+    } finally {
+      // A superseded call must not clear the state of a newer one; the reset
+      // in loadSearchResults and Clear already cleared it.
+      if (!isSuperseded()) {
+        searchLoadMoreInFlightRef.current = false
+        setSearchLoadingMore(false)
+      }
+    }
+  }
+
   // Losing admin status also moves the user off the Admin page.
   const revokeAdmin = () => {
     setIsAdmin(false)
@@ -939,6 +986,11 @@ function AppContent() {
               loading={searchLoading}
               error={searchError}
               hasSearched={searchHasSearched}
+              totalCount={searchTotalCount}
+              hasMore={searchHasMore}
+              loadingMore={searchLoadingMore}
+              loadMoreError={searchLoadMoreError}
+              onLoadMore={() => loadMoreSearchResults()}
               onQueryChange={(value) => setSearchQuery(value)}
               onSearch={() => loadSearchResults(searchQuery)}
               onClear={() => {
