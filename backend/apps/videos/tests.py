@@ -2,6 +2,7 @@ import json
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 
 from apps.accounts.models import AdminUser, Profile
@@ -9,6 +10,10 @@ from apps.videos.models import Video, VideoLike
 
 
 class VideoUploadFlowTests(TestCase):
+    def setUp(self):
+        # View dedupe lives in the cache; keep earlier tests' entries out.
+        cache.clear()
+
     def _create_admin(self, clerk_user_id='admin-user', email='admin@example.com'):
         return AdminUser.objects.create(clerk_user_id=clerk_user_id, email=email)
 
