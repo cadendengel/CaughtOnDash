@@ -606,15 +606,25 @@ def detect(
     sample_fps: float = DEFAULT_SAMPLE_FPS,
     max_frames: int = DEFAULT_MAX_FRAMES,
     on_progress: Callable[[int], None] | None = None,
+    model=None,
+    device: str | None = None,
 ) -> dict:
     """Run detection over sampled frames.
 
     Returns a dict with `tags`, `counts`, and diagnostic fields. Raises on a
-    genuine failure; the caller turns that into an exit code.
+    genuine failure; the caller turns that into an exit code. An already loaded
+    `model` is used as given (with `device`, or the best available one);
+    otherwise the weights at `model_name` are loaded.
     """
     import cv2
 
-    model, device = load_model(model_name)
+    import frames
+
+    if model is None:
+        model, loaded_device = load_model(model_name)
+        device = device or loaded_device
+    else:
+        device = device or resolve_device()
 
     indices = frame_indices(
         metadata.get('frame_count', 0), metadata.get('fps', 0.0), sample_fps, max_frames)
@@ -628,65 +638,33 @@ def detect(
     # Padding is found once and applied to every frame: it does not move, and
     # probing it per frame would cost a decode for no information. Everything
     # downstream -- detection, egomotion, orientation -- then sees the image
-    # rather than the bars around it.
-    # Named for what it is, and not `box`: the detection loop below already
-    # binds `box` to each predicted bounding box, which would silently replace
-    # this after the first frame.
-    content_area = content_box(capture, indices)
-
-    # Highest confidence seen per class, and how many sampled frames it appeared in.
-    frames_with_class: dict[str, int] = defaultdict(int)
-    best_confidence: dict[str, float] = defaultdict(float)
-    # When each label was actually on screen, in seconds. Recorded per sampled
-    # frame so events can carry real timestamps rather than invented ones.
-    appearances: dict[str, list[float]] = defaultdict(list)
-    # One entry per sampled frame that had a readable neighbour.
-    egomotion_pairs: list[tuple[float, float] | None] = []
-    # Brightness/contrast/saturation per sampled frame, for the conditions.
-    appearances_seen: list[tuple[float, float, float]] = []
-    sampled = 0
-
+    # rather than the bars around it. These few seeks are the only ones:
+    # the samples themselves are read in one forward pass below.
     try:
-        for position, index in enumerate(indices):
-            capture.set(cv2.CAP_PROP_POS_FRAMES, index)
-            ok, frame = capture.read()
-            if not ok:
-                # Seeking past a damaged region is normal; skip rather than abort.
-                continue
-
-            # The frame immediately after this one, for egomotion. It costs a
-            # sequential read rather than another seek, and it has to be the
-            # adjacent frame: the samples themselves are a second apart, which
-            # is far enough at road speed that nothing tracks between them.
-            ok_next, next_frame = capture.read()
-
-            frame = crop_to_content(frame, content_area)
-            appearances_seen.append(frame_appearance(frame))
-            if ok_next:
-                egomotion_pairs.append(
-                    frame_pair_radiality(frame, crop_to_content(next_frame, content_area)))
-
-            sampled += 1
-            predictions = model.predict(
-                frame, conf=confidence, device=device, verbose=False)
-
-            seen_in_frame: set[str] = set()
-            for prediction in predictions:
-                for box in prediction.boxes:
-                    raw = prediction.names[int(box.cls)]
-                    label = CLASS_ALIASES.get(raw, raw)
-                    score = float(box.conf)
-                    seen_in_frame.add(label)
-                    best_confidence[label] = max(best_confidence[label], score)
-
-            for label in seen_in_frame:
-                frames_with_class[label] += 1
-                appearances[label].append(_frame_seconds(index, metadata))
-
-            if on_progress is not None:
-                on_progress(int((position + 1) / len(indices) * 100))
+        content_area = content_box(capture, indices)
     finally:
         capture.release()
+
+    sampler = DetectionSampler(
+        indices, model, confidence=confidence, device=device, box=content_area,
+        metadata=metadata)
+
+    # The last batch is predicted after the pass ends, and a truncated file
+    # ends the pass early, so the pass reports at most 99 and 100 comes last.
+    reported = [-1]
+
+    def report(percent: int) -> None:
+        if on_progress is not None and percent > reported[0]:
+            reported[0] = percent
+            on_progress(percent)
+
+    frames.scan(video_path, [sampler], on_progress=lambda pct: report(min(pct, 99)))
+    sampler.finish()
+    report(100)
+
+    sampled = sampler.sampled
+    frames_with_class = sampler.frames_with_class
+    best_confidence = sampler.best_confidence
 
     if sampled == 0:
         raise RuntimeError('Could not read any frames from the video for detection.')
@@ -700,12 +678,12 @@ def detect(
 
     return {
         'tags': tags,
-        'events': build_events(kept, appearances, best_confidence, tags),
+        'events': build_events(kept, sampler.appearances, best_confidence, tags),
         'counts': {label: kept[label] for label in tags},
         'confidence': {label: round(best_confidence[label], 3) for label in tags},
         'discarded': sorted(set(frames_with_class) - set(kept)),
-        'egomotion': summarize_egomotion(egomotion_pairs),
-        'appearance': summarize_conditions(appearances_seen),
+        'egomotion': summarize_egomotion(sampler.egomotion_pairs),
+        'appearance': summarize_conditions(sampler.appearances_seen),
         # Present only when the video was padded, so a reader can tell the
         # analyzer looked at a smaller image than the file's dimensions.
         'content_box': content_area,
@@ -715,6 +693,8 @@ def detect(
         'model': os.path.basename(model_name),
         'device': device,
         'confidence_threshold': confidence,
+        'batch_size': BATCH_SIZE,
+        'half': device == 'cuda',
     }
 
 
