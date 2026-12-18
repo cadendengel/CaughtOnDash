@@ -1,5 +1,8 @@
 """Tests for tracking.py, on synthetic boxes and clips only (no torch or YOLO)."""
 
+import contextlib
+import io
+import json
 import os
 import shutil
 import tempfile
@@ -264,6 +267,106 @@ class TrackClipTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             tracking.track_clip(self.path, {'fps': 10.0, 'frame_count': 40, 'duration_seconds': 4.0},
                                 _FakeModel(), 'cpu')
+
+
+class AnalyzeTrackingTests(unittest.TestCase):
+    """analyze.main with detection, the model and tracking mocked."""
+
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.path = os.path.join(self.directory, 'clip.avi')
+        _write_clip(self.path, [(255, 0, 0)] * 20)
+        self.model = object()
+        self.tracks = {
+            'available': True, 'fps': 5.0, 'frames': 10, 'cuts': 1, 'frame_width': 140, 'frame_height': 120,
+            'tracks': [
+                {'id': 1, 'label': 'car', 'confirmed': True,
+                 'observations': [{'t_seconds': 0.0, 'bbox': [1.0, 2.0, 3.0, 4.0], 'confidence': 0.9}] * 3},
+                {'id': 2, 'label': 'car', 'confirmed': False,
+                 'observations': [{'t_seconds': 0.2, 'bbox': [5.0, 6.0, 7.0, 8.0], 'confidence': 0.5}]},
+            ],
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+    def _run(self, argv=(), load_model=None, track_clip=None):
+        import analyze
+        import detection
+        import evidence
+        import moments
+        import overlay
+
+        detected = {'tags': ['car'], 'events': [], 'device': 'cpu', 'frames_sampled': 2,
+                    'frames_requested': 2, 'partial': False,
+                    'content_box': {'x': 10, 'y': 0, 'width': 140, 'height': 120,
+                                    'padded_width': 160, 'padded_height': 120}}
+        self.load_model = mock.Mock(side_effect=load_model, return_value=(self.model, 'cpu'))
+        self.track_clip = mock.Mock(side_effect=track_clip, return_value=self.tracks)
+        self.find = mock.Mock(return_value=({'available': True}, []))
+        stdout = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for target, name, value in (
+                    (detection, 'detect', mock.Mock(return_value=detected)),
+                    (detection, 'load_model', self.load_model),
+                    (detection, 'summarize', mock.Mock(return_value='A car.')),
+                    (detection, 'classify_footage', mock.Mock(return_value={'looks_like_dashcam': True})),
+                    (tracking, 'track_clip', self.track_clip),
+                    (evidence, 'collect', mock.Mock(return_value=({}, []))),
+                    (moments, 'find', self.find),
+                    (overlay, 'read', mock.Mock(return_value={'available': False}))):
+                stack.enter_context(mock.patch.object(target, name, value))
+            stack.enter_context(contextlib.redirect_stdout(stdout))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            code = analyze.main([self.path, *argv])
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual(lines[-1]['type'], 'result')
+        return code, lines[-1]
+
+    def test_the_tracking_summary_is_recorded_and_the_model_loaded_once(self):
+        code, result = self._run()
+        self.assertEqual(code, 0)
+        self.assertEqual(result['metadata']['tracking'],
+                         {'available': True, 'fps': 5.0, 'frames': 10, 'tracks': 1, 'cuts': 1})
+        self.load_model.assert_called_once_with()
+        args, kwargs = self.track_clip.call_args
+        self.assertEqual(args[0], self.path)
+        self.assertIs(args[2], self.model)
+        self.assertEqual(kwargs['box']['width'], 140)
+        self.assertIs(self.find.call_args.kwargs['model'], self.model)
+        # Published metadata carries counts only, never a track or a box.
+        published = json.dumps(result['metadata'])
+        self.assertNotIn('bbox', published)
+        self.assertNotIn('observations', published)
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.6')
+
+    def test_a_tracking_failure_does_not_fail_the_job(self):
+        code, result = self._run(track_clip=RuntimeError('boom'))
+        self.assertEqual(code, 0)
+        self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': 'boom'})
+        self.assertIs(self.find.call_args.kwargs['model'], self.model)
+
+    def test_a_model_that_will_not_load_does_not_fail_the_job(self):
+        code, result = self._run(load_model=RuntimeError('no weights'))
+        self.assertEqual(code, 0)
+        self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': 'no weights'})
+        self.track_clip.assert_not_called()
+        self.assertIsNone(self.find.call_args.kwargs['model'])
+
+    def test_a_skipped_clip_is_summarised_with_its_reason(self):
+        self.tracks = {'available': False, 'skipped': True, 'reason': 'clip longer than 450 s'}
+        code, result = self._run()
+        self.assertEqual(code, 0)
+        self.assertEqual(result['metadata']['tracking'],
+                         {'available': False, 'reason': 'clip longer than 450 s'})
+
+    def test_no_detect_leaves_out_tracking(self):
+        code, result = self._run(argv=['--no-detect'])
+        self.assertEqual(code, 0)
+        self.assertNotIn('tracking', result['metadata'])
+        self.load_model.assert_not_called()
+        self.track_clip.assert_not_called()
+        self.assertIsNone(self.find.call_args.kwargs['model'])
 
 
 if __name__ == '__main__':
