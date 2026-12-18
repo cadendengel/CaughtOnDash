@@ -566,17 +566,6 @@ function AppContent() {
       setCurrentVideo((current) =>
         applyLikeState(current),
       )
-      setSearchResults((current) =>
-        current.map((post) =>
-          post.id === videoId
-            ? {
-                ...post,
-                likes_count: result.likes_count ?? post.likes_count,
-                liked: result.liked ?? post.liked,
-              }
-            : post,
-        ),
-      )
     } catch {
       // ignore for now
     } finally {
