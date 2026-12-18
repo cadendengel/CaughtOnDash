@@ -26,6 +26,17 @@ namespace CaughtOnDash.Worker.Models
 
         public int AnalyzerTimeoutSeconds { get; set; } = 900;
 
+        /// <summary>
+        /// Take no jobs when the Python analyzer reports that it cannot run the
+        /// video risk model on this host (for example no CUDA).
+        /// </summary>
+        /// <remarks>
+        /// On by default so a result does not depend on which host ran it. Set
+        /// it to false to keep a Mac or CPU host analyzing without the risk
+        /// score. Configs saved before this key existed load as true.
+        /// </remarks>
+        public bool RequireRiskModel { get; set; } = true;
+
         public bool IsConfigured => !string.IsNullOrWhiteSpace(BackendUrl) && !string.IsNullOrWhiteSpace(ApiToken);
     }
 
