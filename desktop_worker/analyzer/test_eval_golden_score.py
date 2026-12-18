@@ -345,10 +345,10 @@ class ResultsFileTests(ScoreTestCase):
     def test_a_lone_or_misordered_marker_is_refused_and_the_file_kept(self):
         self._scored_once()
         for text in (f'a\n{golden.START}\nb\n', f'{golden.END}\nx\n{golden.START}\n'):
-            self.results.write_text(text, encoding='utf-8', newline='')
+            self.results.write_bytes(text.encode('utf-8'))
             with self.assertRaises(SystemExit):
                 self.score()
-            self.assertEqual(self.results.read_text(encoding='utf-8', newline=''), text)
+            self.assertEqual(self.results.read_bytes().decode('utf-8'), text)
 
     def test_the_section_holds_no_clip_id_path_or_event_time(self):
         self.make([('clipalpha', 'own', 'collision', '22.37', 'yes'),
