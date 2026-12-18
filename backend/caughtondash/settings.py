@@ -17,6 +17,7 @@ import dj_database_url
 from corsheaders.defaults import default_headers
 
 from caughtondash.env import (
+    check_worker_api_token,
     get_allowed_hosts,
     get_bool,
     get_int,
@@ -265,6 +266,11 @@ CLERK_ISSUER = os.getenv('CLERK_ISSUER', '').strip().rstrip('/')
 # development and QA. `manage.py test` is exempt, as for get_secret_key. See
 # caughtondash/env.py.
 REQUIRE_CLERK_JWT = get_require_clerk_jwt(DEBUG, RUNNING_TESTS, CLERK_ISSUER)
+
+# With DEBUG off (and outside `manage.py test`) a missing or blank
+# WORKER_API_TOKEN refuses to start. worker_auth reads the variable from
+# os.environ per request; this only checks it at startup.
+check_worker_api_token(DEBUG, RUNNING_TESTS)
 
 # Fernet keys for incident details (other-party names, licence numbers, notes),
 # comma-separated, newest first. Unset leaves the rest of the site working and

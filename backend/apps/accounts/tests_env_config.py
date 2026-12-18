@@ -11,6 +11,7 @@ from django.test import TestCase
 
 from caughtondash.env import (
     INSECURE_SECRET_KEY,
+    check_worker_api_token,
     get_allowed_hosts,
     get_bool,
     get_require_clerk_jwt,
@@ -121,3 +122,27 @@ class GetRequireClerkJwtTests(TestCase):
     def test_test_runner_with_debug_off_and_nothing_set_is_off(self):
         self.assertFalse(get_require_clerk_jwt(
             debug=False, running_tests=True, issuer='', environ={}))
+
+
+class CheckWorkerApiTokenTests(TestCase):
+    def test_debug_off_and_unset_raises(self):
+        with self.assertRaisesMessage(ImproperlyConfigured, 'WORKER_API_TOKEN'):
+            check_worker_api_token(debug=False, running_tests=False, environ={})
+
+    def test_debug_off_and_blank_raises(self):
+        for value in ('', '   '):
+            with self.subTest(value=value):
+                with self.assertRaisesMessage(ImproperlyConfigured, 'WORKER_API_TOKEN'):
+                    check_worker_api_token(
+                        debug=False, running_tests=False,
+                        environ={'WORKER_API_TOKEN': value})
+
+    def test_debug_off_and_set_passes(self):
+        check_worker_api_token(
+            debug=False, running_tests=False, environ={'WORKER_API_TOKEN': 'abc'})
+
+    def test_debug_on_and_unset_passes(self):
+        check_worker_api_token(debug=True, running_tests=False, environ={})
+
+    def test_running_tests_and_unset_passes(self):
+        check_worker_api_token(debug=False, running_tests=True, environ={})
