@@ -354,13 +354,18 @@ dashcam timestamps, which produce no detection.
 
 ### Speed
 
-Roughly, for a five-minute clip at one frame per second:
+Model inference only, roughly, for a five-minute clip at one frame per second:
 
 | Host | Device | Time |
 |---|---|---|
 | Desktop, RTX 3070 Ti | `cuda` | seconds |
 | Mac, Apple M3 | `mps` | 10-20s |
 | Laptop, Intel i7-10610U | `cpu` | 1-2 min |
+
+The whole job takes longer. In the 2026-12-18 desktop-worker evaluation, a
+five-minute 1080p clip took about 1 minute end to end on a CUDA host (decode,
+egomotion, overlay reading, evidence and upload included). The `mps` and `cpu`
+hosts have not been measured end to end.
 
 All workable. Lower `--sample-fps` if the slowest host becomes a problem.
 
