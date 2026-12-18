@@ -46,6 +46,8 @@ Backend:
   write them in plaintext. Rotate by prepending a new key; **never remove a
   key while rows encrypted with it remain** — they become unreadable.
 - `WORKER_API_TOKEN` — shared bearer token for the desktop worker API.
+  **Required whenever `DEBUG` is off**: a non-debug server refuses to start
+  without it. With it unset (DEBUG on), worker requests answer 503.
 - `CLERK_ISSUER` — e.g. `https://<slug>.clerk.accounts.dev`. Required for
   session-token verification; without it no token can be verified. **Required
   whenever `DEBUG` is off**: a non-debug server refuses to start without it.
