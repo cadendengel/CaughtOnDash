@@ -241,25 +241,31 @@ def _strongest_near(events: list[dict], t: float, window: float = AGREE_SECONDS)
 
 
 def find_moments(audio: list[dict], jolt: list[dict], max_moments: int = MAX_MOMENTS,
-                 min_score: float = MIN_SCORE, exclude: list[dict] = ()) -> list[dict]:
-    """Fuse the two signals into ranked, well-separated candidates.
+                 min_score: float = MIN_SCORE, exclude: list[dict] = (), *,
+                 vision: list[dict] = ()) -> list[dict]:
+    """Fuse the signals into ranked, well-separated candidates.
 
     `exclude` holds moments already reported, so the weaker `possible` list
-    does not repeat them.
+    does not repeat them. `vision` holds video-model risk peaks
+    ({'t_seconds', 'risk_prob', 'strength'}); empty, the result is as with
+    sound and jolt alone.
     """
     candidates = []
-    for event in [*audio, *jolt]:
+    for event in [*audio, *jolt, *vision]:
         a = _strongest_near(audio, event['t_seconds'])
         j = _strongest_near(jolt, event['t_seconds'])
-        # Each capped below the bar: a moment needs the two to agree.
+        v = _strongest_near(vision, event['t_seconds'], VISION_AGREE_SECONDS)
+        # Each capped below the bar: a moment needs two to agree.
         a_strength = min(a['strength'], SINGLE_SIGNAL_MAX) if a else 0.0
         j_strength = min(j['strength'], SINGLE_SIGNAL_MAX) if j else 0.0
-        score = 1 - (1 - a_strength) * (1 - j_strength)
+        v_strength = min(v['strength'], SINGLE_SIGNAL_MAX) if v else 0.0
+        score = 1 - (1 - a_strength) * (1 - j_strength) * (1 - v_strength)
         if score < min_score:
             continue
-        # The audio peak locates an impact more precisely than a 10 fps jolt.
-        t = a['t_seconds'] if a else j['t_seconds']
-        candidates.append({'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j})
+        # The audio peak locates an impact more precisely than a 10 fps jolt,
+        # and the jolt more precisely than a model scoring 2 s windows.
+        t = a['t_seconds'] if a else j['t_seconds'] if j else v['t_seconds']
+        candidates.append({'t_seconds': t, 'score': round(score, 3), 'audio': a, 'jolt': j, 'vision': v})
 
     moments = []
     for candidate in sorted(candidates, key=lambda c: (-c['score'], c['t_seconds'])):
@@ -283,8 +289,18 @@ def describe(moment: dict) -> list[str]:
         j = moment['jolt']
         reasons.append(f"camera jolt at {j['t_seconds']:.1f}s: image shift changed by "
                        f"{j['jerk_px']} px, {j['z']}x the clip's usual variation")
+    if moment.get('vision'):
+        v = moment['vision']
+        reasons.append(f"video model risk {v['risk_prob']:.2f} at {v['t_seconds']:.1f}s")
     if moment.get('audio') and moment.get('jolt'):
         reasons.append('both signals agree within a second')
+    if moment.get('vision'):
+        if moment.get('audio') and moment.get('jolt'):
+            reasons.append('the video model agrees with the sound and camera jolt')
+        elif moment.get('audio'):
+            reasons.append('the video model agrees with the sound')
+        elif moment.get('jolt'):
+            reasons.append('the video model agrees with the camera jolt')
     return reasons
 
 
@@ -424,7 +440,8 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
 # --- Orchestration ----------------------------------------------------------
 
 def rank_candidates(audio: list[dict], jolt: list[dict],
-                    looks_like_dashcam: bool = True) -> tuple[list[dict], list[dict]]:
+                    looks_like_dashcam: bool = True, *,
+                    vision: list[dict] = ()) -> tuple[list[dict], list[dict]]:
     """Split the candidates into (moments, possible).
 
     On dashcam footage the strong ones are moments and the weaker ones, below
@@ -434,9 +451,10 @@ def rank_candidates(audio: list[dict], jolt: list[dict],
     sees the times without the images.
     """
     if not looks_like_dashcam:
-        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE)
-    moments = find_moments(audio, jolt)
-    possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments)
+        return [], find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, vision=vision)
+    moments = find_moments(audio, jolt, vision=vision)
+    possible = [m for m in find_moments(audio, jolt, MAX_POSSIBLE, MIN_POSSIBLE_SCORE, exclude=moments,
+                                        vision=vision)
                 if m['score'] < MIN_SCORE]
     return moments, possible
 
