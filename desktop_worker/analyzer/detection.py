@@ -4,7 +4,8 @@ Kept separate from analyze.py so the metadata path stays usable on a machine
 without the ML dependencies installed, and so this module can be imported and
 exercised on its own.
 
-Model: YOLOv8 trained on BDD100K, a real driving dataset. It replaced the
+Model: yolo26s trained on BDD100K, a real driving dataset (Hugging Face
+shravanda/yolo26-bdd100k, saved as detect-2.0.pt). It replaced the
 COCO-trained yolov8n, which had two measured failures on our own footage:
 it invented non-driving classes (airplane, boat at conf 0.35) and it missed
 vehicles in snow badly enough to flip the dashcam verdict -- two winter clips

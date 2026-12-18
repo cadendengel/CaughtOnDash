@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fetch the detection weights.
 #
-# detect-2.0.pt is a YOLOv8 trained on BDD100K (driving footage). Unlike the
+# detect-2.0.pt is yolo26s trained on BDD100K (driving footage), from Hugging Face
+# shravanda/yolo26-bdd100k. Unlike the
 # COCO yolov8n.pt it replaced, ultralytics will NOT download this on demand --
 # it is not one of the well-known checkpoints -- so every host that runs the
 # analyzer needs this script run once. detection.py raises a clear error rather
