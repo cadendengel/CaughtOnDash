@@ -13,10 +13,16 @@ for a person, and says so.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
+import tempfile
+import time
 import zipfile
 from datetime import datetime, timezone
+
+# Packages up to this size stay in memory; larger ones roll over to disk.
+SPOOL_MAX_BYTES = 8 * 1024 * 1024
+# Artifacts are compressed in slices of this size (see _write_entry).
+WRITE_CHUNK_BYTES = 1 << 20
 
 DISCLAIMER = (
     'Automated readings -- moments, overlay values, text and plate candidates -- '
@@ -156,16 +162,63 @@ def _strip_urls(payload: dict) -> dict:
     return clean
 
 
-def build_zip(video, payload: dict, fetch, now: datetime | None = None) -> tuple[bytes, list[str]]:
-    """The package as bytes, and any files that could not be included.
+def _write_entry(archive: zipfile.ZipFile, name: str, data: bytes) -> None:
+    """Write one file into the zip in slices, so the compressed copy is never
+    held whole beside the original (writestr would). Same date and mode as
+    writestr sets."""
+    info = zipfile.ZipInfo(name, date_time=time.localtime(time.time())[:6])
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o600 << 16
+    with archive.open(info, 'w') as entry, memoryview(data) as view:
+        for start in range(0, len(view), WRITE_CHUNK_BYTES):
+            entry.write(view[start:start + WRITE_CHUNK_BYTES])
+
+
+def build_zip(video, payload: dict, fetch, now: datetime | None = None
+              ) -> tuple[tempfile.SpooledTemporaryFile, list[str]]:
+    """The package as a file rewound to its start, and any files that could
+    not be included. The caller closes the file.
 
     `fetch(storage_path) -> bytes` reads from the private bucket; it is a
-    parameter so the package can be built and tested without storage.
+    parameter so the package can be built and tested without storage. Each
+    file goes into the zip as soon as it is fetched and checked, so about one
+    file is in memory at a time; a package past SPOOL_MAX_BYTES is on disk.
     """
     now = now or datetime.now(timezone.utc)
-    entries: list[tuple[str, bytes]] = []
-    missing: list[str] = []
+    out = tempfile.SpooledTemporaryFile(max_size=SPOOL_MAX_BYTES)
+    try:
+        missing = _write_package(out, video, payload, fetch, now)
+        out.seek(0)
+    except BaseException:
+        out.close()
+        raise
+    return out, missing
 
+
+def _write_package(out, video, payload: dict, fetch, now: datetime) -> list[str]:
+    digests: list[tuple[str, str]] = []
+    missing: list[str] = []
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+        _write_artifacts(archive, payload, fetch, digests, missing)
+
+        evidence = json.dumps(_strip_urls(payload), indent=2, sort_keys=True).encode()
+        archive.writestr('evidence.json', evidence)
+        digests.append(('evidence.json', hashlib.sha256(evidence).hexdigest()))
+
+        report = build_markdown(video, payload, digests, now)
+        if missing:
+            report += '\n## Not included\n\n' + '\n'.join(
+                f'- `{name}` -- could not be fetched or no longer matched its recorded SHA-256' for name in missing) + '\n'
+        report_bytes = report.encode()
+        archive.writestr('report.md', report_bytes)
+
+        listed = [('report.md', hashlib.sha256(report_bytes).hexdigest()), *digests]
+        archive.writestr('SHA256SUMS.txt', ''.join(f'{digest}  {name}\n' for name, digest in listed))
+    return missing
+
+
+def _write_artifacts(archive: zipfile.ZipFile, payload: dict, fetch,
+                     digests: list[tuple[str, str]], missing: list[str]) -> None:
     for artifact in payload.get('artifacts') or []:
         path = artifact.get('storage_path')
         if not path:
@@ -186,25 +239,13 @@ def build_zip(video, payload: dict, fetch, now: datetime | None = None) -> tuple
         except Exception:
             missing.append(name)
             continue
-        if artifact.get('sha256') and hashlib.sha256(data).hexdigest() != artifact['sha256']:
+        digest = hashlib.sha256(data).hexdigest()
+        if artifact.get('sha256') and digest != artifact['sha256']:
             # Not the file that was recorded: leave it out rather than ship it
             # under a fingerprint it does not match.
+            del data
             missing.append(name)
             continue
-        entries.append((name, data))
-
-    entries.append(('evidence.json', json.dumps(_strip_urls(payload), indent=2, sort_keys=True).encode()))
-    digests = [(name, hashlib.sha256(data).hexdigest()) for name, data in entries]
-    report = build_markdown(video, payload, digests, now)
-    if missing:
-        report += '\n## Not included\n\n' + '\n'.join(
-            f'- `{name}` -- could not be fetched or no longer matched its recorded SHA-256' for name in missing) + '\n'
-    entries.insert(0, ('report.md', report.encode()))
-
-    sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in entries)
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
-        for name, data in entries:
-            archive.writestr(name, data)
-        archive.writestr('SHA256SUMS.txt', sums)
-    return buffer.getvalue(), missing
+        _write_entry(archive, name, data)
+        del data   # before the next fetch: one file in memory at a time
+        digests.append((name, digest))
