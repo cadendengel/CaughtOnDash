@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 import overlay
+from capture_recording import recording
 
 CLEAN = '09/26/2026 12:16:44 PM  N30 13\' 42.00"W097" 37\' 12.00" 80MPH'
 
@@ -157,41 +158,21 @@ def _clip(path, seconds, fps=10.0, size=(160, 120)):
     writer.release()
 
 
-class _SetCounter:
-    """A real cv2.VideoCapture that counts set() calls."""
-
-    made = []
-    real = cv2.VideoCapture
-
-    def __init__(self, *args):
-        self._capture = self.real(*args)
-        self.set_calls = 0
-        self.made.append(self)
-
-    def set(self, *args):
-        self.set_calls += 1
-        return self._capture.set(*args)
-
-    def __getattr__(self, name):
-        return getattr(self._capture, name)
-
-
 class ReadTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
         self.inputs = []
-        _SetCounter.made = []
 
         def fake_ocr(tesseract, image):
             self.inputs.append((tesseract, image))
             return LINE
 
         for patcher in (mock.patch.object(overlay, 'find_tesseract', return_value=FAKE_TESSERACT),
-                        mock.patch.object(overlay, '_ocr', fake_ocr),
-                        mock.patch('cv2.VideoCapture', _SetCounter)):
+                        mock.patch.object(overlay, '_ocr', fake_ocr)):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.made = self.enterContext(recording())
 
     def clip(self, seconds):
         path = os.path.join(self.directory, 'clip.avi')
@@ -208,8 +189,8 @@ class ReadTests(unittest.TestCase):
         self.assertEqual([p['t_seconds'] for p in result['track']],
                          [round(30 * (i + 0.5) / 30, 2) for i in range(30)])
         self.assertEqual(result['example_text'], [LINE] * 3)
-        self.assertEqual(len(_SetCounter.made), 1)
-        self.assertEqual(_SetCounter.made[0].set_calls, 0)
+        self.assertEqual(len(self.made), 1)
+        self.assertEqual(self.made[0].set_calls, 0)
         # 4 probe samples x 2 bands x 1 image, then 30 samples x 3 images.
         self.assertEqual(len(self.inputs), 4 * 2 + 30 * 3)
         self.assertTrue(all(tesseract == FAKE_TESSERACT for tesseract, _ in self.inputs))
@@ -218,12 +199,12 @@ class ReadTests(unittest.TestCase):
         with mock.patch.object(overlay, 'find_tesseract', return_value=None):
             result = overlay.read('missing.avi', {'fps': 10.0, 'duration_seconds': 30.0})
         self.assertEqual(result, {'available': False, 'reason': 'Tesseract is not installed on this worker'})
-        self.assertEqual(_SetCounter.made, [])
+        self.assertEqual(self.made, [])
 
     def test_zero_duration_returns_before_opening_the_video(self):  # AC-2
         result = overlay.read('missing.avi', {'fps': 10.0, 'duration_seconds': 0})
         self.assertEqual(result, {'available': False, 'reason': 'video has no usable duration'})
-        self.assertEqual(_SetCounter.made, [])
+        self.assertEqual(self.made, [])
 
     def test_a_video_that_does_not_open(self):
         result = overlay.read(os.path.join(self.directory, 'missing.avi'),
