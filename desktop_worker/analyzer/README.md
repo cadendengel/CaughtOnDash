@@ -399,3 +399,24 @@ sounds (crashes, horns, potholes, doors, sirens, driving). Clone that repository
 to `~/datasets/nina`, then `fetch` (audio from YouTube via yt-dlp, which needs
 Node or another JavaScript runtime), `measure`, `score`. The audio is YouTube
 content: keep it local. Results for both are in `eval/RESULTS.md`.
+
+`eval/golden.py` scores the whole moment output against our own labelled clips,
+which is the only way to judge a model such as BADAS that was trained on Nexar.
+`measure` runs `analyze.py` on every clip as the worker does and caches the
+result per clip and analyzer version; `score` prints recall within the window
+(as a moment, and as a moment or possible), false moments per hour and possible
+entries per hour on ordinary clips, per analyzer version, and writes
+`golden-results.json`:
+
+```bash
+python eval/golden.py measure --labels labels.csv --videos ~/datasets/golden/videos
+python eval/golden.py score   --labels labels.csv [--window 1.0]
+```
+
+The labels CSV has the columns `file`, `kind` (`crash`, `near_miss` or
+`ordinary`), `event_seconds` (blank for ordinary; required for the other two)
+and `source`. A row whose `source` starts with `nexar` and contains `train` is
+refused with "Nexar train clips cannot be used: BADAS was trained on them", and
+both commands exit 2. The set and its cache (default `~/datasets/golden/cache`)
+stay outside the repo: uploads carry other people's plates and the uploader's
+location.
