@@ -32,10 +32,21 @@ SKIP_CLASSIFICATION = %(skip_classification)r
 # without the risk model carry the base version while --version prints the full one.
 RESULT_VERSION = %(result_version)r
 NO_DETECT_VERSION = %(no_detect_version)r
+# What --risk-check answers: 'available', 'unavailable: ...', or None for an
+# older analyzer that has no such flag (argparse exits 2).
+RISK = %(risk)r
 
 if sys.argv[1:] == ['--version']:
     print(VERSION)
     sys.exit(0)
+if sys.argv[1:] == ['--risk-check']:
+    with open(Path(__file__).parent / 'risk.log', 'a') as log:
+        log.write('risk-check\n')
+    if RISK is None:
+        sys.stderr.write('analyze.py: error: unrecognized arguments: --risk-check\n')
+        sys.exit(2)
+    print(RISK)
+    sys.exit(0 if RISK == 'available' else 1)
 
 clip = Path(sys.argv[1])
 out_dir = Path(sys.argv[sys.argv.index('--out-dir') + 1])
@@ -87,13 +98,17 @@ class MeasureTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _fake(self, version, fail=(), skip_moments=(), skip_classification=(), name=None,
-              result_version=None, no_detect_version=None):
+              result_version=None, no_detect_version=None, risk='default'):
+        if risk == 'default':
+            # Like analyze.py: the model runs exactly when results report --version.
+            risk = ('available' if result_version is None or result_version == version
+                    else 'unavailable: badas package not installed')
         folder = self.root / (name or f'fake-{version}')
         folder.mkdir(exist_ok=True)
         (folder / 'analyze.py').write_text(FAKE % {
             'version': version, 'fail': set(fail), 'skip_moments': set(skip_moments),
             'skip_classification': set(skip_classification), 'result_version': result_version,
-            'no_detect_version': no_detect_version}, encoding='utf-8')
+            'no_detect_version': no_detect_version, 'risk': risk}, encoding='utf-8')
         return folder
 
     def _freeze(self):
@@ -251,6 +266,55 @@ class MeasureTests(unittest.TestCase):
             self.assertEqual(self._record('fake-1+model', clip)['analyzer_version'], 'fake-1+model')
         _, out = self._measure(with_model)
         self.assertIn('0 measured, 3 cached, 0 failed', out)
+
+    def test_rerun_without_the_model_measures_nothing(self):
+        # --version prints fake-1+model, --risk-check says unavailable and every
+        # result reports fake-1: a re-run on that host finds them in fake-1.
+        self._freeze()
+        no_model = self._fake('fake-1+model', result_version='fake-1', name='nomodel')
+        self._measure(no_model)
+        folder = self.data / 'measured' / 'fake-1'
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        for _ in range(2):
+            _, out = self._measure(no_model)
+            self.assertIn('0 measured, 3 cached, 0 failed', out)
+        self.assertEqual(len(self._calls(no_model)), 3)
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+        _, out = self._measure(no_model, no_detect=True)
+        self.assertIn('0 measured, 3 cached, 0 failed', out)
+        self.assertEqual(len(self._calls(no_model)), 3)
+
+    def test_no_detect_rerun_measures_nothing(self):
+        self._freeze()
+        split = self._fake('fake-1+model', no_detect_version='fake-1', name='split')
+        self._measure(split, no_detect=True)
+        _, out = self._measure(split, no_detect=True)
+        self.assertIn('0 measured, 3 cached, 0 failed', out)
+        self.assertEqual(len(self._calls(split)), 3)
+        # A --no-detect run never asks for the model.
+        self.assertFalse((split / 'risk.log').exists())
+        # The base-version records do not stand in for a full run with the model.
+        _, out = self._measure(split)
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+        self.assertEqual(self._record('fake-1+model', 'a')['analyzer_version'], 'fake-1+model')
+
+    def test_model_failing_at_run_time_is_measured_again(self):
+        # --risk-check says available but the model fails on each clip, so the
+        # results report fake-1: never trusted as fake-1+model, so tried again.
+        self._freeze()
+        flaky = self._fake('fake-1+model', result_version='fake-1', risk='available', name='flaky')
+        self._measure(flaky)
+        _, out = self._measure(flaky)
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+        self.assertFalse((self.data / 'measured' / 'fake-1+model').exists())
+
+    def test_analyzer_without_risk_check_uses_its_version(self):
+        self._freeze()
+        old = self._fake('old-1', risk=None, name='old')
+        self._measure(old)
+        _, out = self._measure(old)
+        self.assertIn('0 measured, 3 cached, 0 failed', out)
+        self.assertEqual(len(self._calls(old)), 3)
 
     def test_every_record_matches_its_folder(self):
         self._freeze()

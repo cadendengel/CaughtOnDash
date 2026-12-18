@@ -378,6 +378,31 @@ def _analyzer_version(python: str, adir: Path) -> str:
     return version
 
 
+def _host_version(python: str, adir: Path, version: str, no_detect: bool) -> str:
+    """The version this host's results will report, so the cache is looked up there.
+
+    analyze.py stamps a result with --version (BASE+model) only when the risk
+    model ran; with --no-detect, or when `analyze.py --risk-check` prints
+    'unavailable: ...', it stamps the base version, the part before '+'. An
+    analyzer that has no --risk-check (an older checkout) reports --version.
+    """
+    base = version.split('+', 1)[0]
+    if no_detect:
+        return base
+    try:
+        done = subprocess.run([python, str(adir / 'analyze.py'), '--risk-check'], cwd=adir,
+                              capture_output=True, text=True, encoding='utf-8', errors='replace')
+    except OSError:
+        return version
+    answer = done.stdout.strip().splitlines()[-1].strip() if done.stdout.strip() else ''
+    if done.returncode == 0 and answer == 'available':
+        return version
+    if answer.startswith('unavailable'):
+        print(f'risk model {answer}: this host files results under {base}')
+        return base
+    return version
+
+
 def _result_line(stdout: str) -> dict | None:
     """The last stdout line that is a JSON object of type 'result'."""
     for line in reversed(stdout.splitlines()):
@@ -432,11 +457,12 @@ def measure(data: Path, adir: Path | None = None, python: str | None = None,
 
     Moments are cached in DATA/measured/VERSION/CLIP_ID.json, VERSION being the
     analyzer_version the result itself reports, so each version keeps its own
-    results. A clip is skipped only when the folder of the version --version
-    prints already holds a result of exactly that version; a run whose results
-    report another version (analyze.py without the risk model) files them under
-    that version and measures them again next time. Clips that fail go to failed.json beside them and
-    are retried next time. Returns {'measured', 'cached', 'failed', 'version'};
+    results. A clip is skipped when the folder of the version this host will
+    report (--version where the risk model runs, else the base version, as
+    `analyze.py --risk-check` tells) already holds its record; a base-version
+    record never stands in for the model version on a host that runs the model.
+    Clips that fail go to failed.json in the --version folder and are retried
+    next time. Returns {'measured', 'cached', 'failed', 'version'};
     raises SystemExit if the set is not frozen or changed, or if every clip
     attempted failed.
     """
@@ -446,6 +472,7 @@ def measure(data: Path, adir: Path | None = None, python: str | None = None,
     adir = Path(adir or ANALYZER).resolve()
     python = python or sys.executable
     version = _analyzer_version(python, adir)
+    expected = _host_version(python, adir, version, no_detect)
     folder = data / MEASURED / version
     failed_path = folder / FAILED
     failures = _read_json(failed_path)
@@ -455,10 +482,18 @@ def measure(data: Path, adir: Path | None = None, python: str | None = None,
     for row in rows:
         clip_id = row['clip_id']
         sha = lock['clips'][clip_id]
-        old = _read_json(folder / f'{clip_id}.json')
-        # A full-run record also answers a --no-detect run; never the other way round.
-        if (old.get('clip_sha256') == sha and old.get('analyzer_version') == version
-                and (old.get('no_detect') is no_detect or (no_detect and old.get('no_detect') is False))):
+        # The record of the version this host will report; a full-run record
+        # also answers a --no-detect run, never the other way round.
+        candidates = [expected] + ([version] if no_detect and version != expected else [])
+        hit = False
+        for candidate in candidates:
+            old = _read_json(data / MEASURED / candidate / f'{clip_id}.json')
+            if (old.get('clip_sha256') == sha and old.get('analyzer_version') == candidate
+                    and (old.get('no_detect') is no_detect or (no_detect and old.get('no_detect') is False))):
+                hit = True
+                break
+        if hit:
+            failures.pop(clip_id, None)
             cached += 1
             continue
         result, reason = _run_analyzer(python, adir, row['path'], no_detect)

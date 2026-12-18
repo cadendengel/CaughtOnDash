@@ -504,12 +504,13 @@ python eval/golden.py score [--window 1.0] [--results PATH]      # per-version s
 call the worker makes) for each clip and keeps only the moments, in
 `DIR/measured/ANALYZER_VERSION/CLIP_ID.json`, ANALYZER_VERSION being the
 version the result itself reports. A full analysis takes minutes per clip on
-CPU, so it is resumable: clips already cached with exactly the version
-`analyze.py --version` prints are skipped, and a clip that fails is listed in
-that folder's `failed.json` and retried next time. A result made without the
-risk model (`--no-detect`, no CUDA, no `badas`) reports the base version, so it
-is filed under that version's folder, never stands in for the model version,
-and is measured again on the next run. `--no-detect` skips the object detector
+CPU, so it is resumable: before any clip runs it asks `analyze.py --risk-check`
+which version this host will report (`analyze.py --version` where the risk
+model runs, the base version before the `+` where it cannot, and always the
+base version with `--no-detect`), and skips clips already cached in that
+version's folder. A clip that fails is listed in the `--version` folder's
+`failed.json` and retried next time. A base-version record never stands in for
+the model version on a host that runs the model. `--no-detect` skips the object detector
 (quick, for a smoke test) and never replaces a full-run record. `--python EXE`
 picks the interpreter. To score an older version, check it out beside this one
 and point `--analyzer` at it; each version keeps its own folder:
