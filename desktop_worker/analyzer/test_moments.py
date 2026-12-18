@@ -28,6 +28,11 @@ def _jolt(t: float, z: float, strength: float) -> dict:
     return {'t_seconds': t, 'jerk_px': 1.2, 'z': z, 'strength': strength}
 
 
+def _vision(t: float, risk_prob: float = 0.9, strength: float = 1.0) -> dict:
+    # Built by hand, in the shape risk.risk_peaks returns: no model needed.
+    return {'t_seconds': t, 'risk_prob': risk_prob, 'strength': strength}
+
+
 class AudioTests(unittest.TestCase):
     def test_a_bang_in_steady_noise_is_found_where_it_happened(self):
         samples = _noise(10)
@@ -179,6 +184,101 @@ class RankCandidatesTests(unittest.TestCase):
         found, possible = moments.rank_candidates(audio, jolt, False)
         self.assertEqual(found, [])
         self.assertEqual(len(possible), moments.MAX_POSSIBLE)
+
+
+class VisionFusionTests(unittest.TestCase):
+    """The video model's risk peaks as a third signal: agreement is a moment,
+    vision alone is only possible."""
+
+    # Every audio/jolt input of the fusion and ranking tests above.
+    EXISTING_INPUTS = [
+        ([_audio(26.1, 6.6, 0.717)], [_jolt(26.2, 15.2, 1.0)]),
+        ([_audio(15.7, 3.5, 0.1)], [_jolt(16.5, 9.2, 0.65)]),
+        ([_audio(10.0, 5, 0.4)], [_jolt(12.0, 9, 0.6)]),
+        ([], [_jolt(26.2, 15.2, 1.0)]),
+        ([_audio(7.6, 10.6, 1.0)], []),
+        ([_audio(20.0, 5, 0.5), _audio(21.5, 6, 0.6), _audio(40.0, 8, 0.9)],
+         [_jolt(21.4, 12, 1.0), _jolt(40.2, 12, 1.0)]),
+        ([_audio(20.0, 8, 1.0), _audio(21.0, 4, 0.55)], [_jolt(20.1, 12, 1.0)]),
+        ([_audio(t, 8, 1.0) for t in (50.0, 10.0, 30.0)], [_jolt(t, 12, 1.0) for t in (50.0, 10.0, 30.0)]),
+        ([_audio(t, 8, 1.0) for t in (10.0, 30.0, 50.0, 70.0, 90.0)],
+         [_jolt(t, 12, 1.0) for t in (10.0, 30.0, 50.0, 70.0, 90.0)]),
+        ([], []),
+    ]
+
+    def test_no_vision_changes_nothing(self):
+        for audio, jolt in self.EXISTING_INPUTS:
+            for args in ((), (3, moments.MIN_POSSIBLE_SCORE)):
+                omitted = moments.find_moments(audio, jolt, *args)
+                self.assertEqual(omitted, moments.find_moments(audio, jolt, *args, vision=()))
+                self.assertTrue(all(m['vision'] is None for m in omitted))
+                self.assertFalse(any('video model' in r for m in omitted for r in m['reasons']))
+            for dashcam in (True, False):
+                self.assertEqual(moments.rank_candidates(audio, jolt, dashcam),
+                                 moments.rank_candidates(audio, jolt, dashcam, vision=()))
+
+    def test_vision_is_keyword_only(self):
+        with self.assertRaises(TypeError):
+            moments.find_moments([], [], 2, 0.75, (), [_vision(12.0)])
+        with self.assertRaises(TypeError):
+            moments.rank_candidates([], [], True, [_vision(12.0)])
+
+    def test_vision_plus_sound_is_a_moment(self):
+        found = moments.find_moments([_audio(26.1, 6.6, 0.7)], [], vision=[_vision(27.5)])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in found], [(26.1, 0.91)])
+        self.assertEqual(found[0]['vision'], _vision(27.5))
+        self.assertIsNone(found[0]['jolt'])
+        self.assertIn('video model risk 0.90 at 27.5s', found[0]['reasons'])
+        self.assertIn('the video model agrees with the sound', found[0]['reasons'])
+        self.assertNotIn('both signals agree within a second', found[0]['reasons'])
+
+    def test_vision_plus_jolt_is_a_moment(self):
+        found = moments.find_moments([], [_jolt(40.2, 12, 0.7)], vision=[_vision(41.0)])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in found], [(40.2, 0.91)])
+        self.assertIn('the video model agrees with the camera jolt', found[0]['reasons'])
+
+    def test_all_three_agreeing(self):
+        found = moments.find_moments([_audio(26.1, 6.6, 0.7)], [_jolt(26.2, 15.2, 1.0)],
+                                     vision=[_vision(25.0, risk_prob=0.8)])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in found], [(26.1, 0.973)])
+        reasons = found[0]['reasons']
+        self.assertIn('video model risk 0.80 at 25.0s', reasons)
+        self.assertIn('both signals agree within a second', reasons)
+        self.assertIn('the video model agrees with the sound and camera jolt', reasons)
+        self.assertNotIn('the video model agrees with the sound', reasons)
+
+    def test_vision_alone_is_only_possible(self):
+        self.assertEqual(moments.rank_candidates([], [], True, vision=[_vision(12.0)]),
+                         ([], [{'t_seconds': 12.0, 'score': 0.7, 'audio': None, 'jolt': None,
+                                'vision': _vision(12.0), 'reasons': ['video model risk 0.90 at 12.0s']}]))
+
+    def test_vision_is_capped_like_the_others(self):
+        found = moments.find_moments([], [], 3, moments.MIN_POSSIBLE_SCORE, vision=[_vision(12.0, 0.99, 1.0)])
+        self.assertEqual(found[0]['score'], moments.SINGLE_SIGNAL_MAX)
+
+    def test_vision_agrees_within_two_seconds_not_more(self):
+        within = moments.find_moments([_audio(10.0, 6, 0.7)], [], vision=[_vision(12.0)])
+        self.assertEqual([m['t_seconds'] for m in within], [10.0])
+        audio, vision = [_audio(10.0, 6, 0.7)], [_vision(13.1)]
+        self.assertEqual(moments.find_moments(audio, [], vision=vision), [])
+        found, possible = moments.rank_candidates(audio, [], True, vision=vision)
+        self.assertEqual(found, [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in possible], [(10.0, 0.7), (13.1, 0.7)])
+
+    def test_sound_and_jolt_still_agree_within_one_second(self):
+        # Vision's wider window does not widen the other two.
+        self.assertEqual(moments.find_moments([_audio(10.0, 6, 0.7)], [_jolt(11.5, 12, 0.7)]), [])
+
+    def test_sound_and_jolt_without_vision_are_still_a_moment(self):
+        found = moments.find_moments([_audio(26.1, 6.6, 0.717)], [_jolt(26.2, 15.2, 1.0)], vision=[])
+        self.assertEqual([(m['t_seconds'], m['score'], m['vision']) for m in found], [(26.1, 0.91, None)])
+
+    def test_not_dashcam_footage_demotes_vision_agreement(self):
+        audio, vision = [_audio(26.1, 6.6, 0.7)], [_vision(27.5)]
+        found, possible = moments.rank_candidates(audio, [], False, vision=vision)
+        self.assertEqual(found, [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in possible], [(26.1, 0.91)])
+        self.assertEqual(possible[0]['vision'], _vision(27.5))
 
 
 class CorpusFailureModeTests(unittest.TestCase):
@@ -338,6 +438,55 @@ class FindAudioSignalTests(unittest.TestCase):
         summary, messages = self._find(None)
         self.assertEqual(summary['signals']['audio'], 'unavailable')
         self.assertFalse(any('silent' in m for m in messages))
+
+
+class FindVisionSignalTests(unittest.TestCase):
+    """find() on the synthetic clip with vision passed in. Audio and jolt are
+    patched to nothing, so only the vision peaks given here can be found."""
+
+    setUp = ClosestApproachTests.setUp
+    tearDown = ClosestApproachTests.tearDown
+
+    def _find(self, **kwargs):
+        with mock.patch.object(moments, 'read_audio', return_value=None), \
+                mock.patch.object(moments, 'jolt_scores', return_value=[]):
+            summary, _ = moments.find(self.path, self.metadata, None, model=None, **kwargs)
+        return summary
+
+    def test_vision_not_run_is_unavailable_with_its_reason(self):
+        summary = self._find(vision=None, vision_reason='CUDA not available')
+        self.assertEqual(summary['signals']['vision'], 'unavailable')
+        self.assertEqual(summary['signals']['vision_reason'], 'CUDA not available')
+
+    def test_vision_run_with_no_peaks_is_measured(self):
+        summary = self._find(vision=[])
+        self.assertEqual(summary['signals']['vision'], 'measured')
+        self.assertNotIn('vision_reason', summary['signals'])
+        self.assertEqual((summary['moments'], summary['possible']), ([], []))
+
+    def test_no_vision_argument_is_unavailable_without_a_reason(self):
+        summary = self._find()
+        self.assertEqual(summary['signals']['vision'], 'unavailable')
+        self.assertNotIn('vision_reason', summary['signals'])
+
+    def test_a_reason_is_ignored_when_vision_was_measured(self):
+        summary = self._find(vision=[], vision_reason='CUDA not available')
+        self.assertEqual(summary['signals']['vision'], 'measured')
+        self.assertNotIn('vision_reason', summary['signals'])
+
+    def test_vision_peaks_at_the_clip_edge_are_dropped(self):
+        summary = self._find(vision=[_vision(0.5), _vision(3.0)])
+        self.assertEqual(summary['moments'], [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in summary['possible']], [(3.0, 0.7)])
+
+    def test_not_dashcam_footage_counts_vision_candidates_as_demoted(self):
+        with mock.patch.object(moments, 'read_audio', return_value=None), \
+                mock.patch.object(moments, 'jolt_scores', return_value=[_jolt(3.0, 12, 0.7)]):
+            summary, _ = moments.find(self.path, self.metadata, None, model=None,
+                                      looks_like_dashcam=False, vision=[_vision(3.5)])
+        self.assertEqual(summary['moments'], [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in summary['possible']], [(3.0, 0.91)])
+        self.assertEqual(summary['demoted'], {'reason': 'not dashcam footage', 'count': 1})
 
 
 if __name__ == '__main__':
