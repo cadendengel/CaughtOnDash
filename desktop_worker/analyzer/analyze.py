@@ -31,7 +31,7 @@ import os
 import sys
 import time
 
-ANALYZER_VERSION = 'detect-4.6'
+ANALYZER_VERSION = 'detect-4.7'
 
 
 def emit(payload: dict) -> None:
@@ -251,7 +251,8 @@ def main(argv: list[str]) -> int:
         progress('analyzing', 89)
         private['moments'], moment_artifacts = moments.find(
             args.video_path, metadata, args.out_dir, model=model, device=device, log=log,
-            looks_like_dashcam=(metadata.get('classification') or {}).get('looks_like_dashcam', True) is not False)
+            looks_like_dashcam=(metadata.get('classification') or {}).get('looks_like_dashcam', True) is not False,
+            tracks_result=tracks_result)
         artifacts.extend(moment_artifacts)
         demoted = private['moments'].get('demoted')
         if demoted:

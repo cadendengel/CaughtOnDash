@@ -5,6 +5,7 @@ model. The numbers in the fusion tests are the ones measured on the
 2026-09-26 collision clip.
 """
 
+import contextlib
 import unittest
 from unittest import mock
 
@@ -570,6 +571,77 @@ class FindVisionSignalTests(unittest.TestCase):
                                       looks_like_dashcam=False, vision=[_vision(3.5)])
         self.assertEqual(summary['moments'], [])
         self.assertEqual([(m['t_seconds'], m['score']) for m in summary['possible']], [(3.0, 0.91)])
+        self.assertEqual(summary['demoted'], {'reason': 'not dashcam footage', 'count': 1})
+
+
+def _tracks(end_seconds: float = 3.0, available: bool = True) -> dict:
+    """A track_clip result for the 6 s test clip: one car covering 30% of the
+    frame mid-frame until end_seconds, then gone (a vanished-close near-miss)."""
+    count = int(round(end_seconds / 0.2)) + 1
+    return {'available': available, 'fps': 5.0, 'frames': 31, 'cuts': 0,
+            'frame_width': 1000, 'frame_height': 1000,
+            'tracks': [{'id': 1, 'label': 'car', 'confirmed': True,
+                        'observations': [{'t_seconds': round(i * 0.2, 3), 'bbox': [250.0, 300.0, 750.0, 900.0],
+                                          'confidence': 0.9} for i in range(count)]}]}
+
+
+class FindNearMissSignalTests(unittest.TestCase):
+    """find() on the synthetic clip with tracks passed in. Audio and jolt are
+    patched to nothing unless a test gives a jolt."""
+
+    setUp = ClosestApproachTests.setUp
+    tearDown = ClosestApproachTests.tearDown
+
+    def _find(self, jolt=(), cuts=None, **kwargs):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(moments, 'read_audio', return_value=None))
+            stack.enter_context(mock.patch.object(moments, 'jolt_scores', return_value=list(jolt)))
+            if cuts is not None:
+                stack.enter_context(mock.patch.object(moments, 'measure_shifts', return_value=([], cuts)))
+            summary, _ = moments.find(self.path, self.metadata, None, model=None, **kwargs)
+        return summary
+
+    def test_available_tracks_are_measured_and_their_near_miss_is_possible(self):
+        summary = self._find(tracks_result=_tracks())
+        self.assertEqual(summary['signals']['near_miss'], 'measured')
+        self.assertEqual(summary['moments'], [])
+        self.assertEqual([(m['t_seconds'], m['score'], m['near_miss']['kind']) for m in summary['possible']],
+                         [(3.0, 0.7, 'vanished_close')])
+        self.assertEqual(summary['possible'][0]['reasons'], ['car close ahead vanished abruptly at 3.0s'])
+
+    def test_a_near_miss_with_a_jolt_is_a_moment(self):
+        summary = self._find(jolt=[_jolt(3.2, 12, 1.0)], tracks_result=_tracks())
+        self.assertEqual([(m['t_seconds'], m['score']) for m in summary['moments']], [(3.2, 0.91)])
+        self.assertIn('both signals agree within a second', summary['moments'][0]['reasons'])
+
+    def test_skipped_and_missing_tracking_are_named(self):
+        skipped = self._find(tracks_result={'available': False, 'skipped': True, 'reason': 'clip longer than 450 s'})
+        self.assertEqual(skipped['signals']['near_miss'], 'skipped')
+        self.assertEqual(self._find(tracks_result=None)['signals']['near_miss'], 'unavailable')
+        self.assertEqual(self._find()['signals']['near_miss'], 'unavailable')
+        failed = self._find(tracks_result={'available': False, 'reason': 'boom'})
+        self.assertEqual(failed['signals']['near_miss'], 'unavailable')
+        self.assertEqual((failed['moments'], failed['possible']), ([], []))
+
+    def test_without_near_misses_candidates_have_no_near_miss_key(self):
+        summary = self._find(jolt=[_jolt(3.2, 12, 1.0)], tracks_result=_tracks(end_seconds=6.0))
+        self.assertEqual(summary['signals']['near_miss'], 'measured')
+        self.assertEqual([m['t_seconds'] for m in summary['possible']], [3.2])
+        self.assertNotIn('near_miss', summary['possible'][0])
+
+    def test_a_track_ending_at_a_scene_cut_is_dropped(self):
+        # The tracker closes every track at a cut, so it ends mid-frame there.
+        summary = self._find(tracks_result=_tracks(), cuts=[3.1])
+        self.assertEqual((summary['moments'], summary['possible']), ([], []))
+
+    def test_a_near_miss_at_the_clip_start_is_dropped(self):
+        summary = self._find(tracks_result=_tracks(end_seconds=0.6))
+        self.assertEqual((summary['moments'], summary['possible']), ([], []))
+
+    def test_not_dashcam_footage_demotes_near_miss_candidates(self):
+        summary = self._find(jolt=[_jolt(3.2, 12, 1.0)], tracks_result=_tracks(), looks_like_dashcam=False)
+        self.assertEqual(summary['moments'], [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in summary['possible']], [(3.2, 0.91)])
         self.assertEqual(summary['demoted'], {'reason': 'not dashcam footage', 'count': 1})
 
 

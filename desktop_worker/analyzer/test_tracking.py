@@ -471,13 +471,16 @@ class AnalyzeTrackingTests(unittest.TestCase):
         published = json.dumps(result['metadata'])
         self.assertNotIn('bbox', published)
         self.assertNotIn('observations', published)
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.6')
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        # The tracks themselves go to the moments step, for near-miss events.
+        self.assertIs(self.find.call_args.kwargs['tracks_result'], self.tracks)
 
     def test_a_tracking_failure_does_not_fail_the_job(self):
         code, result = self._run(track_clip=RuntimeError('boom'))
         self.assertEqual(code, 0)
         self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': 'boom'})
         self.assertIs(self.find.call_args.kwargs['model'], self.model)
+        self.assertIsNone(self.find.call_args.kwargs['tracks_result'])
 
     def test_a_model_that_will_not_load_does_not_fail_the_job(self):
         code, result = self._run(load_model=RuntimeError('no weights'))
@@ -485,6 +488,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.assertEqual(result['metadata']['tracking'], {'available': False, 'reason': 'no weights'})
         self.track_clip.assert_not_called()
         self.assertIsNone(self.find.call_args.kwargs['model'])
+        self.assertIsNone(self.find.call_args.kwargs['tracks_result'])
 
     def test_a_skipped_clip_is_summarised_with_its_reason(self):
         self.tracks = {'available': False, 'skipped': True, 'reason': 'clip longer than 450 s'}
@@ -492,6 +496,8 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(result['metadata']['tracking'],
                          {'available': False, 'reason': 'clip longer than 450 s'})
+        # Passed on as it is, so the moments summary can say near-misses were skipped.
+        self.assertIs(self.find.call_args.kwargs['tracks_result'], self.tracks)
 
     def test_no_detect_leaves_out_tracking(self):
         code, result = self._run(argv=['--no-detect'])
@@ -500,6 +506,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         self.load_model.assert_not_called()
         self.track_clip.assert_not_called()
         self.assertIsNone(self.find.call_args.kwargs['model'])
+        self.assertIsNone(self.find.call_args.kwargs['tracks_result'])
 
 
 if __name__ == '__main__':
