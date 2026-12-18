@@ -505,6 +505,98 @@ def load_model(model_name: str = DEFAULT_MODEL):
     return YOLO(model_name), resolve_device()
 
 
+# Frames handed to model.predict at once. Per-frame calls left the GPU about 18%
+# busy; 16 cropped 1080p frames are about 100 MB, safe on an 8 GB card. Read at
+# flush time, so a test can patch it.
+BATCH_SIZE = 16
+
+
+class DetectionSampler:
+    """A frames.scan consumer: detection, appearance and egomotion per sample.
+
+    Wants every sampled index and the frame after it. Each sampled frame is
+    cropped, measured, paired with its cropped neighbour for egomotion when
+    that arrives, and queued; the queue goes to model.predict BATCH_SIZE frames
+    at a time, and each result is matched back to its sampled index in order.
+    Call finish() after the pass to predict the last partial batch.
+    """
+
+    def __init__(self, indices, model, *, confidence: float, device: str,
+                 box: dict | None, metadata: dict):
+        self._sampled_indices = set(indices)
+        self._wanted = self._sampled_indices | {index + 1 for index in indices}
+        self.last_index = max(indices) + 1
+        self.model = model
+        self.confidence = confidence
+        self.device = device
+        self.half = device == 'cuda'
+        self.box = box
+        self.metadata = metadata
+
+        # Highest confidence seen per class, and how many sampled frames it appeared in.
+        self.frames_with_class: dict[str, int] = defaultdict(int)
+        self.best_confidence: dict[str, float] = defaultdict(float)
+        # When each label was actually on screen, in seconds.
+        self.appearances: dict[str, list[float]] = defaultdict(list)
+        # One entry per sampled frame that had a readable neighbour.
+        self.egomotion_pairs: list[tuple[float, float] | None] = []
+        # Brightness/contrast/saturation per sampled frame, for the conditions.
+        self.appearances_seen: list[tuple[float, float, float]] = []
+        self.sampled = 0
+        self._queue: list[tuple[int, object]] = []
+        self._previous: tuple[int, object] | None = None
+
+    def wants(self, index: int) -> bool:
+        return index in self._wanted
+
+    def take(self, index: int, frame) -> None:
+        cropped = crop_to_content(frame, self.box)
+
+        # The neighbour of the last sample. It has to be the adjacent frame:
+        # samples are a second apart, too far at road speed for anything to
+        # track between them. Checked before the sample handling below, since
+        # on a short clip one frame is both a neighbour and a sample.
+        previous, self._previous = self._previous, None
+        if previous is not None and previous[0] == index - 1:
+            self.egomotion_pairs.append(frame_pair_radiality(previous[1], cropped))
+
+        if index in self._sampled_indices:
+            self.appearances_seen.append(frame_appearance(cropped))
+            self.sampled += 1
+            self._queue.append((index, cropped))
+            self._previous = (index, cropped)
+            if len(self._queue) >= BATCH_SIZE:
+                self._flush()
+
+    def finish(self) -> None:
+        """Predict whatever is still queued."""
+        if self._queue:
+            self._flush()
+
+    def _flush(self) -> None:
+        batch, self._queue = self._queue, []
+        results = list(self.model.predict(
+            [frame for _, frame in batch], conf=self.confidence, device=self.device,
+            half=self.half, verbose=False))
+        if len(results) != len(batch):
+            # Zipping a short list would shift every later label onto the wrong time.
+            raise RuntimeError(
+                f'The detector returned {len(results)} results for {len(batch)} frames.')
+
+        for (index, _), prediction in zip(batch, results):
+            seen_in_frame: set[str] = set()
+            for box in prediction.boxes:
+                raw = prediction.names[int(box.cls)]
+                label = CLASS_ALIASES.get(raw, raw)
+                score = float(box.conf)
+                seen_in_frame.add(label)
+                self.best_confidence[label] = max(self.best_confidence[label], score)
+
+            for label in seen_in_frame:
+                self.frames_with_class[label] += 1
+                self.appearances[label].append(_frame_seconds(index, self.metadata))
+
+
 def detect(
     video_path: str,
     metadata: dict,
