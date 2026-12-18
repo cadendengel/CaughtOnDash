@@ -272,6 +272,37 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(sorted(failed), self.clips)
         self.assertIn('analyzer_version', failed['a'])
 
+    def test_no_detect_run_never_rewrites_full_run_records(self):
+        self._freeze()
+        self._measure(self.fake1)
+        folder = self.data / 'measured' / 'fake-1'
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        calls = len(self._calls(self.fake1))
+        _, out = self._measure(self.fake1, no_detect=True)
+        self.assertIn('0 measured, 3 cached, 0 failed', out)
+        self.assertEqual(len(self._calls(self.fake1)), calls)
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+
+    def test_no_detect_result_of_another_version_keeps_full_record(self):
+        # Like analyze.py: --version prints fake-1+model and a --no-detect result
+        # reports fake-1. A full run without the model already filed fake-1 records.
+        self._freeze()
+        no_model = self._fake('fake-1+model', result_version='fake-1', name='nomodel')
+        self._measure(no_model)
+        folder = self.data / 'measured' / 'fake-1'
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        _, out = self._measure(no_model, no_detect=True)
+        self.assertIn('0 measured, 3 cached, 0 failed', out)
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+        self.assertFalse((self.data / 'measured' / 'fake-1+model').exists())
+
+    def test_full_run_replaces_a_no_detect_record(self):
+        self._freeze()
+        self._measure(self.fake1, no_detect=True)
+        _, out = self._measure(self.fake1)
+        self.assertIn('3 measured, 0 cached, 0 failed', out)
+        self.assertIs(self._record('fake-1', 'a')['no_detect'], False)
+
 
 if __name__ == '__main__':
     unittest.main()

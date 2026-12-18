@@ -451,8 +451,9 @@ def measure(data: Path, adir: Path | None = None, python: str | None = None,
         clip_id = row['clip_id']
         sha = lock['clips'][clip_id]
         old = _read_json(folder / f'{clip_id}.json')
+        # A full-run record also answers a --no-detect run; never the other way round.
         if (old.get('clip_sha256') == sha and old.get('analyzer_version') == version
-                and old.get('no_detect') is no_detect):
+                and (old.get('no_detect') is no_detect or (no_detect and old.get('no_detect') is False))):
             cached += 1
             continue
         result, reason = _run_analyzer(python, adir, row['path'], no_detect)
@@ -473,6 +474,13 @@ def measure(data: Path, adir: Path | None = None, python: str | None = None,
         record_path = data / MEASURED / reported / f'{clip_id}.json'
         if reported != version:
             print(f'{clip_id}: the result reports {reported}, not {version}: filed under {reported}')
+        kept = _read_json(record_path)
+        if no_detect and kept.get('clip_sha256') == sha and kept.get('no_detect') is False:
+            # A --no-detect smoke run never replaces a full-run record.
+            failures.pop(clip_id, None)
+            cached += 1
+            print(f'{clip_id}: kept the full-run record in {reported}')
+            continue
         classification = metadata.get('classification')
         private = result.get('private') if isinstance(result.get('private'), dict) else {}
         found = private.get('moments')

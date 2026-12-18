@@ -489,13 +489,17 @@ python eval/golden.py measure                                    # runs analyze.
 
 `measure` verifies the set first, then runs `analyze.py CLIP --out-dir TMP` (the
 call the worker makes) for each clip and keeps only the moments, in
-`DIR/measured/ANALYZER_VERSION/CLIP_ID.json`. A full analysis takes minutes per
-clip on CPU, so it is resumable: clips already cached under the analyzer's
-version are skipped, and a clip that fails is listed in that folder's
-`failed.json` and retried next time. `--no-detect` skips the object detector
-(quick, for a smoke test); `--python EXE` picks the interpreter. To score an
-older version, check it out beside this one and point `--analyzer` at it; each
-version keeps its own folder, so nothing is overwritten:
+`DIR/measured/ANALYZER_VERSION/CLIP_ID.json`, ANALYZER_VERSION being the
+version the result itself reports. A full analysis takes minutes per clip on
+CPU, so it is resumable: clips already cached with exactly the version
+`analyze.py --version` prints are skipped, and a clip that fails is listed in
+that folder's `failed.json` and retried next time. A result made without the
+risk model (`--no-detect`, no CUDA, no `badas`) reports the base version, so it
+is filed under that version's folder, never stands in for the model version,
+and is measured again on the next run. `--no-detect` skips the object detector
+(quick, for a smoke test) and never replaces a full-run record. `--python EXE`
+picks the interpreter. To score an older version, check it out beside this one
+and point `--analyzer` at it; each version keeps its own folder:
 
 ```bash
 git worktree add ../old COMMIT
