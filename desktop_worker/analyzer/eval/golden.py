@@ -57,6 +57,7 @@ import argparse
 import csv
 import hashlib
 import json
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -532,6 +533,163 @@ def score(labels: Path, cache: Path, window: float) -> None:
               f"| {_fmt(s['recall_moment_or_possible'])} | {_fmt(s['false_moments_per_hour'])} "
               f"| {_fmt(s['possible_per_hour_ordinary'])} |")
     print(f'\nResults written to {out}')
+
+
+# --- Score the frozen set (score without --labels) -------------------------
+
+MEASURED = 'measured'
+FAILED = 'failed.json'
+SCORE = 'score.json'
+DEFAULT_RESULTS = Path(__file__).resolve().parent / 'RESULTS.md'
+START = '[//]: # (golden:start)'
+END = '[//]: # (golden:end)'
+HELD_OUT = 'Held out: never tune thresholds on this set.'
+# 22.9 - 21.9 is 1.0000000000000018 in floats: an exact 1.0 s offset is a hit.
+_TOLERANCE = 1e-9
+
+
+def _load_measured(data: Path, lock: dict, rows: list[dict]) -> dict:
+    """{version: {'records': {clip_id: record}, 'stale': n, 'stale_ids': [...]}}
+    from data/measured/VERSION/CLIP_ID.json.
+
+    The version is the folder name. failed.json is ignored. A record that is
+    unreadable, names a clip not in the manifest, or whose clip_sha256 differs
+    from the lock is skipped and counted as stale.
+    """
+    folder = Path(data) / MEASURED
+    if not folder.is_dir():
+        return {}
+    listed = {row['clip_id'] for row in rows}
+    pinned = (lock or {}).get('clips') or {}
+    versions = {}
+    for version_dir in sorted(p for p in folder.iterdir() if p.is_dir()):
+        records, stale_ids = {}, []
+        for path in sorted(version_dir.glob('*.json')):
+            if path.name == FAILED:
+                continue
+            try:
+                record = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                record = None
+            if not isinstance(record, dict):
+                stale_ids.append(path.stem)
+                continue
+            clip_id = record.get('clip_id') or path.stem
+            if clip_id not in listed or record.get('clip_sha256') != pinned.get(clip_id):
+                stale_ids.append(str(clip_id))
+                continue
+            records[clip_id] = record
+        versions[version_dir.name] = {'records': records, 'stale': len(stale_ids), 'stale_ids': stale_ids}
+    return versions
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float('inf'), float('-inf')):
+        return None
+    return float(value)
+
+
+def _moments(record: dict) -> tuple[list[dict], list[dict], bool]:
+    """(full moments, possible moments, available). A missing or non-dict
+    moments value, or {'available': false}, is zero moments, unavailable."""
+    block = record.get('moments')
+    if not isinstance(block, dict) or block.get('available') is False:
+        return [], [], False
+    full = [m for m in (block.get('moments') or []) if isinstance(m, dict)]
+    possible = [m for m in (block.get('possible') or []) if isinstance(m, dict)]
+    return full, possible, True
+
+
+def _moment_near(moment: dict, event: float | None, window: float) -> bool:
+    t = _number(moment.get('t_seconds'))
+    return event is not None and t is not None and abs(t - event) <= window + _TOLERANCE
+
+
+def _peak(moments: list[dict]) -> float:
+    scores = [_number(m.get('score')) for m in moments]
+    return max([s for s in scores if s is not None], default=0.0)
+
+
+def _duration(record: dict) -> float | None:
+    seconds = _number(record.get('duration_seconds'))
+    return seconds if seconds is not None and seconds > 0 else None
+
+
+def _recall(hits: int, clips: int) -> dict:
+    return {'hits': hits, 'clips': clips, 'rate': _ratio(hits, clips)}
+
+
+def summarise_version(rows: list[dict], loaded: dict, window: float) -> dict:
+    """Every metric for one version, over the manifest clips it has a record for.
+
+    Recall, precision and rates are None when their denominator is zero.
+    """
+    records = loaded['records']
+    measured = [row for row in rows if row['clip_id'] in records]
+    hits = {'collision': [0, 0], 'events': [0, 0], 'any': [0, 0]}
+    near_full = all_full = 0
+    rate = {True: [0, 0.0], False: [0, 0.0]}  # dashcam -> [full moments, seconds]
+    event_peaks, ordinary_peaks, offsets = [], [], []
+    no_moments_data = no_duration = no_detect = 0
+    no_duration_ids = []
+    for row in measured:
+        record = records[row['clip_id']]
+        full, possible, available = _moments(record)
+        if not available:
+            no_moments_data += 1
+        if record.get('no_detect'):
+            no_detect += 1
+        duration = _duration(record)
+        if duration is None:
+            no_duration += 1
+            no_duration_ids.append(row['clip_id'])
+        all_full += len(full)
+        peak = _peak(full + possible)
+        if row['label'] in EVENT_LABELS:
+            event = row['event_seconds']
+            near = [m for m in full if _moment_near(m, event, window)]
+            near_full += len(near)
+            hit = bool(near)
+            hit_any = hit or any(_moment_near(m, event, window) for m in possible)
+            for key, counts in hits.items():
+                if key == 'collision' and row['label'] != 'collision':
+                    continue
+                counts[1] += 1
+                counts[0] += int(hit_any if key == 'any' else hit)
+            if hit:
+                best = max(near, key=lambda m: _number(m.get('score')) or 0.0)
+                offsets.append(round(_number(best['t_seconds']) - event, 2))
+            event_peaks.append(peak)
+        else:
+            ordinary_peaks.append(peak)
+            if duration is not None:
+                rate[row['dashcam']][0] += len(full)
+                rate[row['dashcam']][1] += duration
+    total = len(rows)
+    return {
+        'measured': len(measured),
+        'total': total,
+        'partial': len(measured) < total,
+        'stale': loaded['stale'],
+        'stale_clip_ids': list(loaded.get('stale_ids') or []),
+        'recall_collision': _recall(*hits['collision']),
+        'recall_events': _recall(*hits['events']),
+        'recall_any': _recall(*hits['any']),
+        'precision': {'near': near_full, 'full_moments': all_full, 'rate': _ratio(near_full, all_full)},
+        'fph_ordinary': {'full_moments': rate[True][0], 'hours': rate[True][1] / 3600,
+                         'rate': _ratio(rate[True][0], rate[True][1] / 3600)},
+        'fph_not_dashcam': {'full_moments': rate[False][0], 'hours': rate[False][1] / 3600,
+                            'rate': _ratio(rate[False][0], rate[False][1] / 3600)},
+        'clip_auc': nexar.clip_auc(event_peaks, ordinary_peaks),
+        'median_offset': statistics.median(offsets) if offsets else None,
+        'hit_offsets': offsets,
+        'no_moments_data': no_moments_data,
+        'no_duration': no_duration,
+        'no_duration_clip_ids': no_duration_ids,
+        'no_detect_records': no_detect,
+    }
 
 
 # --- Command line -----------------------------------------------------------
