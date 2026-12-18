@@ -465,9 +465,12 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
       <section className={SECTION}>
         <h3 className={SECTION_TITLE}>What happened, when</h3>
         <p className={SECTION_NOTE}>
-          Candidate moments come from a sharp sound and a camera jolt; the clock, speed and position are read off the
-          dashcam's own overlay. These are readings to check against the frames, not findings.
+          Candidate moments come from a sharp sound, a camera jolt and vehicles closing in fast; the clock, speed and
+          position are read off the dashcam's own overlay. These are readings to check against the frames, not findings.
         </p>
+        {moments.signals?.near_miss === 'skipped' ? (
+          <p className={SECTION_NOTE}>Vehicle tracking was skipped because the video is longer than 7.5 minutes.</p>
+        ) : null}
         {overlay.clock ? (
           <p className="mt-2 text-[0.92rem] text-body">
             Dashcam clock at the start of the video: <strong>{formatClock(overlay.clock.start)}</strong>
@@ -487,11 +490,18 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
           <div className="mt-4 grid gap-2">
             <p className="text-[0.9rem] font-semibold text-body">Worth a glance</p>
             {moments.possible.map((m) => (
-              <div key={m.t_seconds} className="flex flex-wrap items-center justify-between gap-2 text-[0.9rem] text-body">
-                <span>
-                  {formatSeconds(m.t_seconds)} <span className="text-muted">({formatScore(m.score)})</span>
-                </span>
-                {renderVerdict(m.t_seconds)}
+              <div key={m.t_seconds} className="grid gap-1 text-[0.9rem] text-body">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {formatSeconds(m.t_seconds)} <span className="text-muted">({formatScore(m.score)})</span>
+                  </span>
+                  {renderVerdict(m.t_seconds)}
+                </div>
+                {Array.isArray(m.reasons) && m.reasons.length ? (
+                  <ul className="list-disc break-words pl-5">
+                    {m.reasons.map((reason, i) => <li key={`${i}-${reason}`}>{reason}</li>)}
+                  </ul>
+                ) : null}
               </div>
             ))}
           </div>
