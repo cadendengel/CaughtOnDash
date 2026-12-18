@@ -4,5 +4,5 @@
       "card-*": false
     }
   },
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- ."
+  "ignoreCommand": "node scripts/vercel-ignore.mjs"
 }
