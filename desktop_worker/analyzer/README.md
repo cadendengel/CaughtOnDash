@@ -36,8 +36,18 @@ run. On a machine with an NVIDIA GPU, install CUDA torch afterwards for a large
 speedup. Nothing else changes — the analyzer detects the device at runtime.
 
 ```bash
-./.venv/bin/pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision
+# macOS / Linux
+./.venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
 ```
+
+```powershell
+# Windows
+.\.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
+```
+
+Keep the versions pinned to `requirements.txt`: an unpinned or older CUDA index
+(cu124 installs torch 2.6.0) silently replaces the pinned torch, and RTX
+50-series cards need the cu130 build.
 
 `.venv/` is gitignored. Each host provisions its own.
 
