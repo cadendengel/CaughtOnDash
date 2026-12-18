@@ -92,7 +92,11 @@ export function useUploadForm({ authFetch, apiBase, identityPayload, userId, onU
       })
 
       if (!bootstrapResponse.ok) {
-        throw new Error('Could not create upload record.')
+        // The server's reason (sign-in, visibility, duration, username taken) is in
+        // `detail`; a proxy's HTML error page is not JSON, so fall back to a fixed text.
+        const failure = await bootstrapResponse.json().catch(() => ({}))
+        const detail = failure?.detail
+        throw new Error(typeof detail === 'string' && detail.trim() ? detail : 'Could not create upload record.')
       }
 
       const bootstrapData = await bootstrapResponse.json()
