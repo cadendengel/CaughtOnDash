@@ -189,6 +189,9 @@ def main(argv: list[str]) -> int:
             metadata['classification'] = detection.classify_footage(metadata, result)
             log(f"Detected {len(tags)} tag(s) on {result['device']} "
                 f"from {result['frames_sampled']} frames")
+            if result.get('partial'):
+                log(f"Partial result: only {result['frames_sampled']} of "
+                    f"{result['frames_requested']} requested frames could be decoded.")
         except ImportError as exc:
             log(f'Missing Python dependency: {exc}. Install the analyzer requirements.')
             return 3
