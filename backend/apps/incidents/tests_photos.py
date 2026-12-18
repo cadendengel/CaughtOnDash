@@ -167,6 +167,82 @@ class PhotoUploadTests(TestCase):
 
 
 @override_settings(INCIDENT_ENCRYPTION_KEYS=[generate_key()])
+class PhotoLimitTests(TestCase):
+    DETAIL = 'Reports hold at most 20 photos. Remove one to add another.'
+
+    def setUp(self):
+        self.video = Video.objects.create(owner_clerk_user_id=OWNER, status='ready', visibility='public')
+
+    def _add(self, count, kind='photo'):
+        return [EvidenceArtifact.objects.create(
+            video=self.video, kind=kind, storage_path=f'v/{kind}{i}.jpg', preview_path=f'v/{kind}{i}.preview.jpg',
+            sha256=f'{i:064x}') for i in range(count)]
+
+    def _photo_count(self):
+        return EvidenceArtifact.objects.filter(video=self.video, kind='photo').count()
+
+    def _post(self, caller=OWNER):
+        with patch('apps.incidents.views.upload_private_bytes') as store, \
+                patch('apps.incidents.views.signed_object_url', return_value='https://signed/x'):
+            response = self.client.post(
+                f'/api/videos/{self.video.id}/incident/photos/',
+                {'file': SimpleUploadedFile('IMG_1.jpg', _jpeg(), content_type='image/jpeg')},
+                HTTP_X_CLERK_USER_ID=caller)
+        return response, store
+
+    def test_the_limit_is_twenty(self):
+        self.assertEqual(photos.MAX_PHOTOS_PER_REPORT, 20)
+
+    def test_the_21st_photo_is_refused_and_nothing_is_stored(self):
+        from apps.incidents.models import IncidentAccessLog
+
+        self._add(20)
+        response, store = self._post()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {'detail': self.DETAIL})
+        store.assert_not_called()
+        self.assertEqual(self._photo_count(), 20)
+        self.assertFalse(IncidentAccessLog.objects.exists())
+
+    def test_the_20th_photo_is_accepted(self):
+        self._add(19)
+        response, store = self._post()
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(store.call_count, 2)
+        self.assertEqual(self._photo_count(), 20)
+
+    def test_other_kinds_are_not_counted(self):
+        self._add(10, kind='plate_crop')
+        self._add(10, kind='contact_sheet')
+        response, _ = self._post()
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_deleting_a_photo_frees_a_slot(self):
+        photos_ = self._add(20)
+        with patch('apps.incidents.views.delete_private_objects'):
+            deleted = self.client.delete(
+                f'/api/videos/{self.video.id}/incident/photos/{photos_[0].id}/', HTTP_X_CLERK_USER_ID=OWNER)
+        self.assertEqual(deleted.status_code, 200, deleted.content)
+        self.assertEqual(self._post()[0].status_code, 201)
+        self.assertEqual(self._post()[0].status_code, 400)
+
+    def test_a_report_already_over_the_limit_keeps_its_photos(self):
+        self._add(22)
+        with patch('apps.incidents.views.signed_object_url', return_value='https://signed/x'):
+            response = self.client.get(f'/api/videos/{self.video.id}/incident/', HTTP_X_CLERK_USER_ID=OWNER)
+        artifacts = [a for a in response.json()['artifacts'] if a['kind'] == 'photo']
+        self.assertEqual(len(artifacts), 22)
+        self.assertEqual(self._post()[0].status_code, 400)
+        self.assertEqual(self._photo_count(), 22)
+
+    def test_auth_answers_come_before_the_limit(self):
+        self._add(20)
+        self.assertEqual(self._post(caller=STRANGER)[0].status_code, 404)
+        response = self.client.post(f'/api/videos/{self.video.id}/incident/photos/')
+        self.assertEqual(response.status_code, 401)
+
+
+@override_settings(INCIDENT_ENCRYPTION_KEYS=[generate_key()])
 class PhotoDeleteTests(TestCase):
     def setUp(self):
         self.video = Video.objects.create(owner_clerk_user_id=OWNER, status='ready')

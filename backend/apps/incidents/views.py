@@ -228,6 +228,14 @@ def incident_photos_view(request, video_id):
     if not (is_owner or is_admin):
         return _not_found()
 
+    # Plate crops and worker images are other kinds and do not count. Reports
+    # saved over the limit keep their photos; only new uploads are refused.
+    # A plain count, not locked: two simultaneous uploads may reach 21.
+    if EvidenceArtifact.objects.filter(video=video, kind='photo').count() >= photos.MAX_PHOTOS_PER_REPORT:
+        return JsonResponse(
+            {'detail': f'Reports hold at most {photos.MAX_PHOTOS_PER_REPORT} photos. Remove one to add another.'},
+            status=400)
+
     upload = request.FILES.get('file')
     if upload is None:
         return JsonResponse({'detail': 'file is required.'}, status=400)
