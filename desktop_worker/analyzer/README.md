@@ -238,6 +238,11 @@ reported and skipped.
   is listed as `possible` (strongest first, at most three, no images or
   vehicle crops) and `private.moments.demoted` says so, with the count that
   would have been moments.
+- *Video risk score* (`private.risk`): BADAS-Open's collision-risk curve over
+  2 s windows every second, when this host can run it; otherwise
+  `{"available": false, "reason": ...}`. Its peaks are the third signal fused
+  into the moments (`private.moments.signals.vision`). See
+  [Video risk score (BADAS-Open)](#video-risk-score-badas-open).
 
   Calibrated on one labelled clip, the 2026-09-26 collision: it reports one
   moment at 26.1 s (score 1.0) -- the audio peak the manual investigation
@@ -286,6 +291,51 @@ reported and skipped.
   characters are flagged even when the reads agree. About 15 s per photo.
   Photos are read when the video is next analyzed: after adding photos to a
   report, request analysis again.
+
+## Video risk score (BADAS-Open)
+
+An optional third signal: the BADAS-Open video model scores 2 s windows
+(`window_seconds` 2.0, `stride_seconds` 1.0) and its peaks join sound and camera
+jolt when moments are found. It is not needed for anything else and is not
+installed in CI.
+
+**Install** (NVIDIA GPU only; there is no CPU or MPS fallback). After the
+requirements and the CUDA torch above:
+
+```bash
+./.venv/bin/python -m pip install -r requirements-risk.txt -c requirements.txt
+```
+
+The `-c requirements.txt` keeps the pinned opencv, numpy and torch. The weights
+are in the gated Hugging Face repo `nexar-ai/BADAS-Open`: accept its terms on
+the model page, then run `hf auth login` on this host before the first run.
+
+**Two versions.** `analyze.py --version` prints `detect-4.7+badas-open`, the
+version of a result made with the risk score. A host that could not run it
+(no badas package, no CUDA, weights not loadable) still completes the analysis
+from sound and jolt alone and stamps `metadata.analyzer_version` as
+`detect-4.7`, with `private.risk.reason` and `private.moments.signals.vision_reason`
+saying why. The worker's "requeue outdated" button compares against the full
+string, so results made without the model are re-run on a host that has it. A
+failure while loading or scoring never fails the job; it is logged and
+reported the same way. With `--no-detect` the score is skipped (reason
+`detection disabled`).
+
+**`--risk-check`** loads the model and prints `available` (exit 0) or
+`unavailable: <reason>`, for example `unavailable: CUDA not available`
+(exit 1), and nothing else on stdout. No video path is needed. The worker uses
+it to tell whether this host can run the model.
+
+```bash
+./.venv/bin/python analyze.py --risk-check
+```
+
+**Fusion rule.** Each signal counts for at most 0.7 alone and the signals
+combine as `1 - (1 - audio)(1 - jolt)(1 - vision)`; a candidate is a *moment*
+from 0.75, so at least two signals must agree: sound and jolt within 1 s, or a
+risk peak within 2 s of either (the model anticipates, so its peak can lead the
+impact). A risk peak with no sound or jolt is a `possible` candidate, never a
+moment. The curve is private, never in the published metadata.
 
 ## Tests
 
