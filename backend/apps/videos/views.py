@@ -460,6 +460,11 @@ def video_status_view(request, video_id):
     return JsonResponse(response_envelope('video-status', {'video': {'id': str(video.id), 'status': video.status}}), status=200)
 
 
+# The highest page search_videos serves; a larger page is read as this one, so the
+# OFFSET stays within what the database accepts.
+MAX_SEARCH_PAGE = 1000
+
+
 def search_videos(request):
     # GET /api/videos/search/?q=...&page=1&limit=20
     if request.method != 'GET':
@@ -467,7 +472,7 @@ def search_videos(request):
 
     q = str(request.GET.get('q') or '').strip()
     try:
-        page = max(1, int(request.GET.get('page', 1)))
+        page = max(1, min(MAX_SEARCH_PAGE, int(request.GET.get('page', 1))))
     except Exception:
         page = 1
     try:
