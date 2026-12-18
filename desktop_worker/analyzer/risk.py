@@ -143,3 +143,30 @@ def find(path: str, model) -> tuple[list[dict], list[dict]]:
         return curve, risk_peaks(curve)
     except Exception:  # the caller (analyze.py) logs that risk produced nothing
         return [], []
+
+
+# --- Loading the model ------------------------------------------------------
+
+def load_risk_model():
+    """(model, None) when BADAS-Open loads on CUDA, else (None, reason).
+
+    Never raises. The checks run in the order the module docstring gives.
+    """
+    try:
+        from badas.inference import BADAS, BADASConfig
+    except (ImportError, OSError):
+        return None, 'badas package not installed'
+    try:
+        import torch
+    except (ImportError, OSError):
+        return None, 'CUDA not available'
+    try:
+        cuda = bool(torch.cuda.is_available())
+    except Exception:
+        cuda = False
+    if not cuda:
+        return None, 'CUDA not available'
+    try:
+        return BADAS.from_pretrained(RISK_MODEL_REPO, config=BADASConfig(quiet=True)), None
+    except Exception as exc:
+        return None, 'weights could not be loaded: ' + str(exc)
