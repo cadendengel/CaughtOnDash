@@ -603,14 +603,16 @@ def video_view_count_view(request, video_id):
     except Video.DoesNotExist:
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
+    current_clerk_user_id = resolve_current_clerk_user_id(request)
     if video.visibility == 'private' and not _can_view_private(
-        resolve_current_clerk_user_id(request), video.owner_clerk_user_id
+        current_clerk_user_id, video.owner_clerk_user_id
     ):
         return JsonResponse({'detail': 'Video not found.'}, status=404)
 
-    # Increment view count.
-    video.views += 1
-    video.save(update_fields=['views', 'updated_at'])
+    # Count at most one view per viewer per window, then answer the stored
+    # count whether or not this call counted.
+    _count_view(request, video_uuid, current_clerk_user_id)
+    views = Video.objects.filter(id=video_uuid).values_list('views', flat=True).first() or 0
 
     return JsonResponse(
         response_envelope(
@@ -618,7 +620,7 @@ def video_view_count_view(request, video_id):
             {
                 'video': {
                     'id': str(video.id),
-                    'views': video.views,
+                    'views': views,
                 }
             },
         ),
