@@ -52,13 +52,19 @@ token:
   "Analyzer": "python",
   "PythonExecutable": "/absolute/path/to/analyzer/.venv/bin/python",
   "AnalyzerScriptPath": "/absolute/path/to/analyzer/analyze.py",
-  "AnalyzerTimeoutSeconds": 900
+  "AnalyzerTimeoutSeconds": 900,
+  "RequireRiskModel": true
 }
 ```
 
 `"Analyzer": "placeholder"` skips Python entirely and returns stub results —
 useful for exercising the queue on a host with no Python environment. It is the
 default, so a misconfigured worker still runs rather than failing to start.
+
+With the Python analyzer, the worker runs `analyze.py --risk-check` once at start;
+if the video risk model cannot run on this host and `RequireRiskModel` is true
+(the default), it stays online but takes no jobs and logs why. Set it to `false`
+to keep a Mac or CPU host analyzing without the risk score.
 
 ## How a job flows
 

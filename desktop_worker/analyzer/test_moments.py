@@ -5,6 +5,7 @@ model. The numbers in the fusion tests are the ones measured on the
 2026-09-26 collision clip.
 """
 
+import contextlib
 import unittest
 from unittest import mock
 
@@ -281,6 +282,90 @@ class VisionFusionTests(unittest.TestCase):
         self.assertEqual(possible[0]['vision'], _vision(27.5))
 
 
+def _near(t: float, kind: str = 'closing', strength: float = 1.0, label: str = 'car') -> dict:
+    # Built by hand, in the shape tracking.near_miss_events returns.
+    event = {'t_seconds': t, 'kind': kind, 'label': label, 'track_id': 7, 'frame_share': 0.2,
+             'strength': strength}
+    if kind == 'closing':
+        event['ttc_seconds'] = 0.9
+    return event
+
+
+class NearMissFusionTests(unittest.TestCase):
+    """Near-misses from the tracks as another capped signal: with the sound or
+    the jolt they make a moment, alone they are only possible."""
+
+    def test_no_near_miss_changes_nothing(self):
+        for audio, jolt in VisionFusionTests.EXISTING_INPUTS:
+            for args in ((), (3, moments.MIN_POSSIBLE_SCORE)):
+                omitted = moments.find_moments(audio, jolt, *args)
+                self.assertEqual(omitted, moments.find_moments(audio, jolt, *args, near_miss=()))
+                self.assertEqual(omitted, moments.find_moments(audio, jolt, *args, near_miss=[]))
+                self.assertTrue(all('near_miss' not in m for m in omitted))
+            for dashcam in (True, False):
+                self.assertEqual(moments.rank_candidates(audio, jolt, dashcam),
+                                 moments.rank_candidates(audio, jolt, dashcam, near_miss=[]))
+
+    def test_near_miss_is_keyword_only(self):
+        with self.assertRaises(TypeError):
+            moments.rank_candidates([], [], True, (), [_near(12.0)])
+
+    def test_a_near_miss_alone_is_only_possible(self):
+        line = 'car closing fast at 12.0s: time to collision about 0.9 s from how fast it grew'
+        self.assertEqual(moments.rank_candidates([], [], near_miss=[_near(12.0)]),
+                         ([], [{'t_seconds': 12.0, 'score': 0.7, 'audio': None, 'jolt': None, 'vision': None,
+                                'near_miss': _near(12.0), 'reasons': [line]}]))
+
+    def test_a_near_miss_with_a_jolt_is_a_moment(self):
+        found, possible = moments.rank_candidates([], [_jolt(12.3, 12, 1.0)], near_miss=[_near(12.0)])
+        self.assertEqual(possible, [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in found], [(12.3, 0.91)])
+        self.assertEqual(found[0]['near_miss'], _near(12.0))
+        reasons = found[0]['reasons']
+        self.assertIn('car closing fast at 12.0s: time to collision about 0.9 s from how fast it grew', reasons)
+        self.assertIn('both signals agree within a second', reasons)
+
+    def test_a_near_miss_with_the_sound_is_a_moment_timed_by_the_sound(self):
+        found = moments.find_moments([_audio(20.5, 6, 0.7)], [], near_miss=[_near(20.2, 'vanished_close')])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in found], [(20.5, 0.91)])
+        self.assertIsNone(found[0]['jolt'])
+        self.assertIn('car close ahead vanished abruptly at 20.2s', found[0]['reasons'])
+        self.assertIn('both signals agree within a second', found[0]['reasons'])
+
+    def test_a_near_miss_more_than_a_second_away_does_not_agree(self):
+        found, possible = moments.rank_candidates([], [_jolt(12.3, 12, 0.7)], near_miss=[_near(13.5)])
+        self.assertEqual(found, [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in possible], [(12.3, 0.7)])
+        self.assertIsNone(possible[0]['near_miss'])
+
+    def test_all_three_signals_agreeing_say_so(self):
+        found = moments.find_moments([_audio(26.1, 6.6, 0.7)], [_jolt(26.2, 15.2, 1.0)],
+                                     near_miss=[_near(25.6, 'cut_in', 0.5, 'truck')])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in found], [(26.1, 0.955)])
+        reasons = found[0]['reasons']
+        self.assertIn('truck cut into the lane ahead at 25.6s', reasons)
+        self.assertIn('all three signals agree within a second', reasons)
+        self.assertNotIn('both signals agree within a second', reasons)
+
+    def test_the_strongest_near_miss_in_reach_is_kept(self):
+        found = moments.find_moments([], [_jolt(12.0, 12, 0.7)],
+                                     near_miss=[_near(11.5, strength=0.4), _near(12.5, 'cut_in', 0.9)])
+        self.assertEqual(found[0]['near_miss']['kind'], 'cut_in')
+
+    def test_not_dashcam_footage_demotes_near_miss_agreement(self):
+        found, possible = moments.rank_candidates([], [_jolt(12.3, 12, 1.0)], False, near_miss=[_near(12.0)])
+        self.assertEqual(found, [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in possible], [(12.3, 0.91)])
+
+    def test_the_reason_lines(self):
+        self.assertEqual(moments.describe_near_miss(_near(12.0)),
+                         'car closing fast at 12.0s: time to collision about 0.9 s from how fast it grew')
+        self.assertEqual(moments.describe_near_miss(_near(8.4, 'cut_in', label='truck')),
+                         'truck cut into the lane ahead at 8.4s')
+        self.assertEqual(moments.describe_near_miss(_near(20.2, 'vanished_close')),
+                         'car close ahead vanished abruptly at 20.2s')
+
+
 class CorpusFailureModeTests(unittest.TestCase):
     """The false alarms found reviewing the production corpus, one each."""
 
@@ -324,18 +409,24 @@ class _Prediction:
 
 class _FakeModel:
     """Stands in for YOLO: a truck that grows as the clip goes on, plus a
-    person bigger than anything, who must be ignored."""
+    person bigger than anything, who must be ignored. Takes a list of frames,
+    as closest_approach sends them, and records each call's size and options."""
 
     def __init__(self):
-        self.calls = 0
+        self.frames = 0
+        self.calls = []   # (number of frames, keyword arguments) per call
 
-    def predict(self, frame, **kwargs):
-        self.calls += 1
-        grow = min(self.calls, 15)
-        return [_Prediction([
-            _Box(1, 0.8, (10, 10, 10 + 4 * grow, 10 + 2 * grow)),
-            _Box(2, 0.9, (0, 0, frame.shape[1], frame.shape[0])),
-        ])]
+    def predict(self, frames, **kwargs):
+        self.calls.append((len(frames), kwargs))
+        predictions = []
+        for frame in frames:
+            self.frames += 1
+            grow = min(self.frames, 15)
+            predictions.append(_Prediction([
+                _Box(1, 0.8, (10, 10, 10 + 4 * grow, 10 + 2 * grow)),
+                _Box(2, 0.9, (0, 0, frame.shape[1], frame.shape[0])),
+            ]))
+        return predictions
 
 
 class ClosestApproachTests(unittest.TestCase):
@@ -405,6 +496,55 @@ class ClosestApproachTests(unittest.TestCase):
                 capture, Empty(), 'cpu', {'t_seconds': 3.0}, self.metadata, None))
         finally:
             capture.release()
+
+
+class ClosestApproachBatchTests(unittest.TestCase):
+    """closest_approach predicts its frames detection.BATCH_SIZE at a time (FAC-454)."""
+
+    setUp = ClosestApproachTests.setUp
+    tearDown = ClosestApproachTests.tearDown
+
+    def _approach(self, model, device='cpu'):
+        import cv2
+
+        capture = cv2.VideoCapture(self.path)
+        try:
+            return moments.closest_approach(
+                capture, model, device, {'t_seconds': 3.0}, self.metadata,
+                {'x': 20, 'y': 10, 'width': 140, 'height': 110})
+        finally:
+            capture.release()
+
+    def test_one_moment_is_predicted_as_16_and_5_frames(self):
+        model = _FakeModel()
+        result = self._approach(model)
+        self.assertEqual([size for size, _ in model.calls], [16, 5])   # 4 s at 5 fps, both ends
+        self.assertEqual(model.frames, 21)
+        for _, kwargs in model.calls:
+            self.assertIs(kwargs['half'], False)
+            self.assertEqual(kwargs['device'], 'cpu')
+            self.assertIs(kwargs['verbose'], False)
+        self.assertEqual(result['observation']['label'], 'truck')
+
+    def test_half_precision_on_cuda_only(self):
+        for device, half in (('cuda', True), ('cpu', False), ('mps', False)):
+            with self.subTest(device=device):
+                model = _FakeModel()
+                self._approach(model, device)
+                self.assertTrue(model.calls)
+                for _, kwargs in model.calls:
+                    self.assertIs(kwargs['half'], half)
+
+    def test_batching_does_not_change_the_observation(self):
+        import detection
+
+        batched = self._approach(_FakeModel())
+        with mock.patch.object(detection, 'BATCH_SIZE', 1):
+            model = _FakeModel()
+            single = self._approach(model)
+        self.assertEqual([size for size, _ in model.calls], [1] * 21)
+        self.assertEqual(batched['observation'], single['observation'])
+        self.assertTrue(np.array_equal(batched['crop'], single['crop']))
 
 
 class FindAudioSignalTests(unittest.TestCase):
@@ -486,6 +626,77 @@ class FindVisionSignalTests(unittest.TestCase):
                                       looks_like_dashcam=False, vision=[_vision(3.5)])
         self.assertEqual(summary['moments'], [])
         self.assertEqual([(m['t_seconds'], m['score']) for m in summary['possible']], [(3.0, 0.91)])
+        self.assertEqual(summary['demoted'], {'reason': 'not dashcam footage', 'count': 1})
+
+
+def _tracks(end_seconds: float = 3.0, available: bool = True) -> dict:
+    """A track_clip result for the 6 s test clip: one car covering 30% of the
+    frame mid-frame until end_seconds, then gone (a vanished-close near-miss)."""
+    count = int(round(end_seconds / 0.2)) + 1
+    return {'available': available, 'fps': 5.0, 'frames': 31, 'cuts': 0,
+            'frame_width': 1000, 'frame_height': 1000,
+            'tracks': [{'id': 1, 'label': 'car', 'confirmed': True,
+                        'observations': [{'t_seconds': round(i * 0.2, 3), 'bbox': [250.0, 300.0, 750.0, 900.0],
+                                          'confidence': 0.9} for i in range(count)]}]}
+
+
+class FindNearMissSignalTests(unittest.TestCase):
+    """find() on the synthetic clip with tracks passed in. Audio and jolt are
+    patched to nothing unless a test gives a jolt."""
+
+    setUp = ClosestApproachTests.setUp
+    tearDown = ClosestApproachTests.tearDown
+
+    def _find(self, jolt=(), cuts=None, **kwargs):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(moments, 'read_audio', return_value=None))
+            stack.enter_context(mock.patch.object(moments, 'jolt_scores', return_value=list(jolt)))
+            if cuts is not None:
+                stack.enter_context(mock.patch.object(moments.ShiftMeter, 'result', return_value=([], cuts)))
+            summary, _ = moments.find(self.path, self.metadata, None, model=None, **kwargs)
+        return summary
+
+    def test_available_tracks_are_measured_and_their_near_miss_is_possible(self):
+        summary = self._find(tracks_result=_tracks())
+        self.assertEqual(summary['signals']['near_miss'], 'measured')
+        self.assertEqual(summary['moments'], [])
+        self.assertEqual([(m['t_seconds'], m['score'], m['near_miss']['kind']) for m in summary['possible']],
+                         [(3.0, 0.7, 'vanished_close')])
+        self.assertEqual(summary['possible'][0]['reasons'], ['car close ahead vanished abruptly at 3.0s'])
+
+    def test_a_near_miss_with_a_jolt_is_a_moment(self):
+        summary = self._find(jolt=[_jolt(3.2, 12, 1.0)], tracks_result=_tracks())
+        self.assertEqual([(m['t_seconds'], m['score']) for m in summary['moments']], [(3.2, 0.91)])
+        self.assertIn('both signals agree within a second', summary['moments'][0]['reasons'])
+
+    def test_skipped_and_missing_tracking_are_named(self):
+        skipped = self._find(tracks_result={'available': False, 'skipped': True, 'reason': 'clip longer than 450 s'})
+        self.assertEqual(skipped['signals']['near_miss'], 'skipped')
+        self.assertEqual(self._find(tracks_result=None)['signals']['near_miss'], 'unavailable')
+        self.assertEqual(self._find()['signals']['near_miss'], 'unavailable')
+        failed = self._find(tracks_result={'available': False, 'reason': 'boom'})
+        self.assertEqual(failed['signals']['near_miss'], 'unavailable')
+        self.assertEqual((failed['moments'], failed['possible']), ([], []))
+
+    def test_without_near_misses_candidates_have_no_near_miss_key(self):
+        summary = self._find(jolt=[_jolt(3.2, 12, 1.0)], tracks_result=_tracks(end_seconds=6.0))
+        self.assertEqual(summary['signals']['near_miss'], 'measured')
+        self.assertEqual([m['t_seconds'] for m in summary['possible']], [3.2])
+        self.assertNotIn('near_miss', summary['possible'][0])
+
+    def test_a_track_ending_at_a_scene_cut_is_dropped(self):
+        # The tracker closes every track at a cut, so it ends mid-frame there.
+        summary = self._find(tracks_result=_tracks(), cuts=[3.1])
+        self.assertEqual((summary['moments'], summary['possible']), ([], []))
+
+    def test_a_near_miss_at_the_clip_start_is_dropped(self):
+        summary = self._find(tracks_result=_tracks(end_seconds=0.6))
+        self.assertEqual((summary['moments'], summary['possible']), ([], []))
+
+    def test_not_dashcam_footage_demotes_near_miss_candidates(self):
+        summary = self._find(jolt=[_jolt(3.2, 12, 1.0)], tracks_result=_tracks(), looks_like_dashcam=False)
+        self.assertEqual(summary['moments'], [])
+        self.assertEqual([(m['t_seconds'], m['score']) for m in summary['possible']], [(3.2, 0.91)])
         self.assertEqual(summary['demoted'], {'reason': 'not dashcam footage', 'count': 1})
 
 

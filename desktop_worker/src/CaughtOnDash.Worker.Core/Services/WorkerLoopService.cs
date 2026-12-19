@@ -230,6 +230,49 @@ namespace CaughtOnDash.Worker.Services
 
         private async Task JobProcessingLoop(CancellationToken cancellationToken)
         {
+            // Once per start, before the first poll: a host that cannot run the
+            // video risk model takes no jobs unless its owner allows it. The
+            // heartbeat loop runs on regardless, so the worker still shows online.
+            // Only cancellation leaves this block early: an exception here would
+            // end MainLoop's WhenAll and take the heartbeats down with it.
+            RiskCheck check;
+            try
+            {
+                check = await _analyzer.CheckRiskModelAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                check = new RiskCheck(false, ex.Message);
+            }
+
+            if (!RiskGate.ShouldTakeJobs(_config.RequireRiskModel, check))
+            {
+                var message = "Not taking jobs: video risk model unavailable (" + check.Reason +
+                    "). Set RequireRiskModel to false to analyze without it.";
+                Logger.Log(message, Logger.LogLevel.Warning);
+                OnStatusUpdate?.Invoke(new WorkerLoopEvent { Status = "risk_model_unavailable", Message = message });
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                return;
+            }
+
+            if (!check.Available)
+            {
+                var warning = "Video risk model unavailable (" + check.Reason +
+                    "); RequireRiskModel is off, so jobs are analyzed without it.";
+                Logger.Log(warning, Logger.LogLevel.Warning);
+                OnStatusUpdate?.Invoke(new WorkerLoopEvent { Status = "idle", Message = warning });
+            }
+
             while (!cancellationToken.IsCancellationRequested)
             {
                 try

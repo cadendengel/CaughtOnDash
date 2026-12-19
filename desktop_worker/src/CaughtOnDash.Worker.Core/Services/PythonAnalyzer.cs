@@ -185,6 +185,128 @@ namespace CaughtOnDash.Worker.Services
             return version;
         }
 
+        /// <summary>
+        /// Run <c>analyze.py --risk-check</c>, which loads the video risk model
+        /// and prints 'available' (exit 0) or 'unavailable: &lt;reason&gt;' (exit 1).
+        /// A missing script, a failed start or a timeout is reported as
+        /// unavailable with its message; only the caller's cancellation throws.
+        /// </summary>
+        public async Task<RiskCheck> CheckRiskModelAsync(CancellationToken cancellationToken = default)
+        {
+            var scriptPath = ResolveScriptPath();
+            if (!File.Exists(scriptPath))
+            {
+                return new RiskCheck(false, $"analyzer script not found at '{scriptPath}'");
+            }
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = _config.PythonExecutable,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(scriptPath) ?? Environment.CurrentDirectory,
+            };
+            startInfo.ArgumentList.Add(scriptPath);
+            startInfo.ArgumentList.Add("--risk-check");
+
+            using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+            try
+            {
+                process.Start();
+            }
+            catch (Exception ex)
+            {
+                return new RiskCheck(false, ex.Message);
+            }
+
+            // Generous: the first model load may download its weights.
+            var timeoutSeconds = Math.Max(30, _config.AnalyzerTimeoutSeconds);
+            using var timeoutSource = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, timeoutSource.Token);
+
+            string stdout;
+            string stderr;
+            try
+            {
+                // Both pipes at once, so a chatty stderr cannot fill its buffer
+                // and block the process while stdout is being read.
+                var stdoutTask = process.StandardOutput.ReadToEndAsync(linked.Token);
+                var stderrTask = process.StandardError.ReadToEndAsync(linked.Token);
+                await process.WaitForExitAsync(linked.Token);
+                stdout = await stdoutTask;
+                stderr = await stderrTask;
+            }
+            catch (OperationCanceledException)
+            {
+                KillProcessTree(process);
+                if (timeoutSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    return new RiskCheck(false, $"risk check timed out after {timeoutSeconds}s");
+                }
+                throw;
+            }
+
+            var check = ParseRiskCheck(process.ExitCode, stdout, stderr);
+            Logger.Log(check.Available
+                ? "Video risk model available"
+                : $"Video risk model unavailable: {check.Reason}");
+            return check;
+        }
+
+        /// <summary>
+        /// Map the result of <c>analyze.py --risk-check</c> to a RiskCheck: exit 0
+        /// is available; otherwise the reason is the text after 'unavailable: ',
+        /// else the last stderr line (an older analyze.py without the flag fails
+        /// in argparse), else 'risk check failed'.
+        /// </summary>
+        public static RiskCheck ParseRiskCheck(int exitCode, string? stdout, string? stderr)
+        {
+            if (exitCode == 0)
+            {
+                return new RiskCheck(true, "available");
+            }
+
+            const string prefix = "unavailable: ";
+            string? reason = null;
+            foreach (var line in SplitLines(stdout))
+            {
+                if (line.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    var text = line.Substring(prefix.Length).Trim();
+                    if (text.Length > 0)
+                    {
+                        reason = text;
+                    }
+                }
+            }
+
+            if (reason == null)
+            {
+                // The last line only: a whole traceback would swamp the status.
+                foreach (var line in SplitLines(stderr))
+                {
+                    reason = line;
+                }
+            }
+
+            return new RiskCheck(false, reason ?? "risk check failed");
+        }
+
+        private static IEnumerable<string> SplitLines(string? text)
+        {
+            foreach (var raw in (text ?? "").Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.Length > 0)
+                {
+                    yield return line;
+                }
+            }
+        }
+
         private string ResolveScriptPath()
         {
             var configured = _config.AnalyzerScriptPath;

@@ -34,6 +34,8 @@ import statistics
 import subprocess
 from datetime import datetime, timedelta
 
+import frames
+
 # Bands of the frame where overlays live, as (top, bottom) shares of height.
 BANDS = {'bottom': (0.92, 1.0), 'top': (0.0, 0.08)}
 SAMPLE_SECONDS = 1.0
@@ -412,58 +414,85 @@ def _useful(reading: dict) -> int:
     return sum(key in reading for key in ('clock', 'lat', 'speed'))
 
 
-def read(path: str, metadata: dict, log=lambda message: None) -> dict:
-    """OCR the overlay across the clip. Never raises for a missing tool."""
-    import cv2
+class OverlaySampler:
+    """A frames.scan consumer: the two overlay bands of each sample time.
 
+    Keeps copies of the bands only (8% of the frame each, at most MAX_SAMPLES
+    samples), never whole frames. A sample whose frame did not decode, or lies
+    past the end of the file, is simply absent from `stored`.
+    """
+
+    def __init__(self, times: list[float], metadata: dict):
+        fps = metadata.get('fps') or 30.0
+        last = max(0, (metadata.get('frame_count') or 1) - 1)
+        self.times = times
+        self._positions: dict[int, list[int]] = {}
+        for position, t in enumerate(times):
+            self._positions.setdefault(min(int(t * fps), last), []).append(position)
+        self.last_index = max(self._positions) if self._positions else 0
+        self._crops: dict[int, dict] = {}
+
+    def wants(self, index: int) -> bool:
+        return index in self._positions
+
+    def take(self, index: int, frame) -> None:
+        crops = {name: _band(frame, name).copy() for name in BANDS}
+        for position in self._positions[index]:
+            self._crops[position] = crops
+
+    @property
+    def stored(self) -> list[tuple[float, dict]]:
+        """(t, {band name: crop}) for each sample that decoded, in time order."""
+        return [(self.times[position], self._crops[position]) for position in sorted(self._crops)]
+
+
+def sample_times(duration: float) -> list[float]:
+    """The times read: one a SAMPLE_SECONDS, at most MAX_SAMPLES, centred in their slots."""
+    count = min(MAX_SAMPLES, max(1, int(duration / SAMPLE_SECONDS)))
+    return [duration * (i + 0.5) / count for i in range(count)]
+
+
+def read(path: str, metadata: dict, log=lambda message: None, sampler: OverlaySampler | None = None) -> dict:
+    """OCR the overlay across the clip. Never raises for a missing tool.
+
+    `sampler` is an OverlaySampler(sample_times(duration), metadata) already
+    fed by the caller's own pass (analyze.py); given, read does no decode.
+    """
     tesseract = find_tesseract()
     if tesseract is None:
         return {'available': False, 'reason': 'Tesseract is not installed on this worker'}
 
-    fps = metadata.get('fps') or 30.0
     duration = metadata.get('duration_seconds') or 0.0
     if duration <= 0:
         return {'available': False, 'reason': 'video has no usable duration'}
 
-    count = min(MAX_SAMPLES, max(1, int(duration / SAMPLE_SECONDS)))
-    times = [duration * (i + 0.5) / count for i in range(count)]
+    if sampler is None:
+        # One forward pass collects the band crops of every sample time.
+        sampler = OverlaySampler(sample_times(duration), metadata)
+        try:
+            frames.scan(path, [sampler])
+        except RuntimeError:
+            return {'available': False, 'reason': 'video could not be reopened'}
+    stored = sampler.stored
 
-    capture = cv2.VideoCapture(path)
-    if not capture.isOpened():
-        return {'available': False, 'reason': 'video could not be reopened'}
+    # Which band holds the text: decided on a few samples, then only that
+    # band is read, halving the OCR cost.
+    scores = {name: 0 for name in BANDS}
+    for _, crops in stored[:: max(1, len(stored) // PROBE_SAMPLES)][:PROBE_SAMPLES]:
+        for name in BANDS:
+            scores[name] += max(_useful(parse_line(_ocr(tesseract, image)))
+                                for image in _thresholded(crops[name])[:1])
+    band = max(scores, key=scores.get)
+    if scores[band] == 0:
+        return {'available': False, 'reason': 'no readable overlay found', 'bands_checked': list(BANDS)}
 
-    def frame_at(t):
-        capture.set(cv2.CAP_PROP_POS_FRAMES, min(int(t * fps), max(0, (metadata.get('frame_count') or 1) - 1)))
-        ok, frame = capture.read()
-        return frame if ok else None
-
-    try:
-        # Which band holds the text: decided on a few frames, then only that
-        # band is read, halving the OCR cost.
-        scores = {name: 0 for name in BANDS}
-        for t in times[:: max(1, len(times) // PROBE_SAMPLES)][:PROBE_SAMPLES]:
-            frame = frame_at(t)
-            if frame is None:
-                continue
-            for name in BANDS:
-                scores[name] += max(_useful(parse_line(_ocr(tesseract, image)))
-                                    for image in _thresholded(_band(frame, name))[:1])
-        band = max(scores, key=scores.get)
-        if scores[band] == 0:
-            return {'available': False, 'reason': 'no readable overlay found', 'bands_checked': list(BANDS)}
-
-        samples, lines = [], []
-        for t in times:
-            frame = frame_at(t)
-            if frame is None:
-                continue
-            texts = [_ocr(tesseract, image) for image in _thresholded(_band(frame, band))]
-            readings = [r for text in texts for r in readings_from(text)]
-            if len(lines) < 3:
-                lines.append(max(texts, key=len))
-            samples.append((t, readings))
-    finally:
-        capture.release()
+    samples, lines = [], []
+    for t, crops in stored:
+        texts = [_ocr(tesseract, image) for image in _thresholded(crops[band])]
+        readings = [r for text in texts for r in readings_from(text)]
+        if len(lines) < 3:
+            lines.append(max(texts, key=len))
+        samples.append((t, readings))
 
     consistent = sum(1 for _, readings in samples if is_overlay_frame(readings))
     if not is_consistent_overlay(consistent, len(samples)):

@@ -8,6 +8,12 @@ ordinary-driving negatives), each labelled once by a person, then frozen.
     python eval/golden.py draft  --videos VDIR [--moment-labels CSV] [--nexar NDIR --nexar-limit N]
     python eval/golden.py freeze [--force]   # SHA-256 of manifest.csv and every clip
     python eval/golden.py verify             # refuses a set that changed since freeze
+    python eval/golden.py measure [--analyzer ADIR] [--python EXE] [--no-detect]
+                                             # run analyze.py on each clip, cache moments per version
+    python eval/golden.py score  [--window 1.0] [--results PATH]
+                                             # per-version recall, precision, false moments/hour
+                                             # from DIR/measured/VERSION/CLIP_ID.json: writes
+                                             # DIR/score.json and the golden section of eval/RESULTS.md
 
 The clips, manifest.csv and manifest.lock.json live outside the repo (default
 ~/datasets/golden, or --data DIR). Own uploads and their incident times are
@@ -57,6 +63,8 @@ import argparse
 import csv
 import hashlib
 import json
+import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -352,6 +360,195 @@ def read_labels(path: Path) -> list[dict]:
 
 # --- Measure ----------------------------------------------------------------
 
+MEASURED = 'measured'
+FAILED = 'failed.json'
+
+
+def _analyzer_version(python: str, adir: Path) -> str:
+    """What `analyze.py --version` prints: the folder the results are cached in."""
+    try:
+        done = subprocess.run([python, str(adir / 'analyze.py'), '--version'], cwd=adir,
+                              capture_output=True, text=True, encoding='utf-8', errors='replace')
+    except OSError as error:
+        raise SystemExit(f'cannot run {python} {adir / "analyze.py"}: {error}') from None
+    version = done.stdout.strip().splitlines()[-1].strip() if done.stdout.strip() else ''
+    if done.returncode != 0 or not version:
+        last = (done.stderr.strip().splitlines() or ['no output'])[-1]
+        raise SystemExit(f'{adir / "analyze.py"} --version failed (exit code {done.returncode}): {last}')
+    return version
+
+
+def _host_version(python: str, adir: Path, version: str, no_detect: bool) -> str:
+    """The version this host's results will report, so the cache is looked up there.
+
+    analyze.py stamps a result with --version (BASE+model) only when the risk
+    model ran; with --no-detect, or when `analyze.py --risk-check` prints
+    'unavailable: ...', it stamps the base version, the part before '+'. An
+    analyzer that has no --risk-check (an older checkout) reports --version.
+    """
+    base = version.split('+', 1)[0]
+    if no_detect:
+        return base
+    try:
+        done = subprocess.run([python, str(adir / 'analyze.py'), '--risk-check'], cwd=adir,
+                              capture_output=True, text=True, encoding='utf-8', errors='replace')
+    except OSError:
+        return version
+    answer = done.stdout.strip().splitlines()[-1].strip() if done.stdout.strip() else ''
+    if done.returncode == 0 and answer == 'available':
+        return version
+    if answer.startswith('unavailable'):
+        print(f'risk model {answer}: this host files results under {base}')
+        return base
+    return version
+
+
+def _result_line(stdout: str) -> dict | None:
+    """The last stdout line that is a JSON object of type 'result'."""
+    for line in reversed(stdout.splitlines()):
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and payload.get('type') == 'result':
+            return payload
+    return None
+
+
+def _run_analyzer(python: str, adir: Path, clip: Path, no_detect: bool) -> tuple[dict | None, str]:
+    """(result, '') on success, else (None, the reason with exit code and last stderr line)."""
+    out_dir = tempfile.mkdtemp(prefix='golden-measure-')
+    try:
+        command = [python, str(adir / 'analyze.py'), str(clip), '--out-dir', out_dir]
+        if no_detect:
+            command.append('--no-detect')
+        try:
+            done = subprocess.run(command, cwd=adir, capture_output=True, text=True,
+                                  encoding='utf-8', errors='replace')
+        except OSError as error:
+            return None, f'could not start the analyzer: {error}'
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+    last = (done.stderr.strip().splitlines() or [''])[-1]
+    if done.returncode != 0:
+        return None, f'exit code {done.returncode}: {last}'.rstrip(': ')
+    result = _result_line(done.stdout)
+    if result is None:
+        return None, f'exit code 0 but no result line: {last}'.rstrip(': ')
+    return result, ''
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _write_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def measure(data: Path, adir: Path | None = None, python: str | None = None,
+            no_detect: bool = False) -> dict:
+    """Run the analyzer on every golden clip it has not measured yet.
+
+    Moments are cached in DATA/measured/VERSION/CLIP_ID.json, VERSION being the
+    analyzer_version the result itself reports, so each version keeps its own
+    results. A clip is skipped when the folder of the version this host will
+    report (--version where the risk model runs, else the base version, as
+    `analyze.py --risk-check` tells) already holds its record; a base-version
+    record never stands in for the model version on a host that runs the model.
+    Clips that fail go to failed.json in the --version folder and are retried
+    next time. Returns {'measured', 'cached', 'failed', 'version'};
+    raises SystemExit if the set is not frozen or changed, or if every clip
+    attempted failed.
+    """
+    data = Path(data)
+    lock = verify(data)
+    rows = read_manifest(data)
+    adir = Path(adir or ANALYZER).resolve()
+    python = python or sys.executable
+    version = _analyzer_version(python, adir)
+    expected = _host_version(python, adir, version, no_detect)
+    folder = data / MEASURED / version
+    failed_path = folder / FAILED
+    failures = _read_json(failed_path)
+
+    measured = cached = 0
+    attempted_failed = []
+    for row in rows:
+        clip_id = row['clip_id']
+        sha = lock['clips'][clip_id]
+        # The record of the version this host will report; a full-run record
+        # also answers a --no-detect run, never the other way round.
+        candidates = [expected] + ([version] if no_detect and version != expected else [])
+        hit = False
+        for candidate in candidates:
+            old = _read_json(data / MEASURED / candidate / f'{clip_id}.json')
+            if (old.get('clip_sha256') == sha and old.get('analyzer_version') == candidate
+                    and (old.get('no_detect') is no_detect or (no_detect and old.get('no_detect') is False))):
+                hit = True
+                break
+        if hit:
+            failures.pop(clip_id, None)
+            cached += 1
+            continue
+        result, reason = _run_analyzer(python, adir, row['path'], no_detect)
+        metadata = (result.get('metadata') if result is not None
+                    and isinstance(result.get('metadata'), dict) else {})
+        reported = metadata.get('analyzer_version')
+        if result is not None and not (isinstance(reported, str) and reported.strip()
+                                       and Path(reported).name == reported and reported != '..'):
+            result, reason = None, f'the result has no usable metadata.analyzer_version: {reported!r}'
+        if result is None:
+            failures[clip_id] = reason
+            attempted_failed.append(clip_id)
+            print(f'{clip_id}: failed: {reason}')
+            continue
+        # A result is filed under the version it reports, which is not always the
+        # one --version prints: analyze.py stamps a result made without the risk
+        # model (--no-detect, no CUDA, no badas) with its base version.
+        record_path = data / MEASURED / reported / f'{clip_id}.json'
+        if reported != version:
+            print(f'{clip_id}: the result reports {reported}, not {version}: filed under {reported}')
+        kept = _read_json(record_path)
+        if no_detect and kept.get('clip_sha256') == sha and kept.get('no_detect') is False:
+            # A --no-detect smoke run never replaces a full-run record.
+            failures.pop(clip_id, None)
+            cached += 1
+            print(f'{clip_id}: kept the full-run record in {reported}')
+            continue
+        classification = metadata.get('classification')
+        private = result.get('private') if isinstance(result.get('private'), dict) else {}
+        found = private.get('moments')
+        _write_json(record_path, {
+            'clip_id': clip_id,
+            'analyzer_version': reported,
+            'duration_seconds': metadata.get('duration_seconds'),
+            'looks_like_dashcam': (classification.get('looks_like_dashcam')
+                                   if isinstance(classification, dict) else None),
+            'no_detect': no_detect,
+            'moments': found if found is not None else {'available': False},
+            'clip_sha256': sha,
+        })
+        failures.pop(clip_id, None)
+        measured += 1
+        print(f'{clip_id}: measured')
+
+    if failures or failed_path.exists():
+        _write_json(failed_path, failures)
+    summary = f'{measured} measured, {cached} cached, {len(attempted_failed)} failed'
+    print(summary)
+    if attempted_failed and not measured:
+        raise SystemExit(f'every clip attempted failed (analyzer {version}); see {failed_path}')
+    return {'measured': measured, 'cached': cached, 'failed': len(attempted_failed), 'version': version}
+
+
+# --- Measure labelled clips (--labels) --------------------------------------
+
 def installed_version() -> str:
     done = subprocess.run([sys.executable, str(ANALYZER / 'analyze.py'), '--version'],
                           capture_output=True, text=True, timeout=120)
@@ -405,7 +602,7 @@ def run_analyzer(clip: Path) -> dict:
     return to_record(parse_result(done.stdout))
 
 
-def measure(labels: Path, videos: Path, cache: Path) -> None:
+def measure_labels(labels: Path, videos: Path, cache: Path) -> None:
     rows = read_labels(labels)
     version = installed_version()
     done = failed = 0
@@ -534,6 +731,279 @@ def score(labels: Path, cache: Path, window: float) -> None:
     print(f'\nResults written to {out}')
 
 
+# --- Score the frozen set (score without --labels) -------------------------
+
+MEASURED = 'measured'
+FAILED = 'failed.json'
+SCORE = 'score.json'
+DEFAULT_RESULTS = Path(__file__).resolve().parent / 'RESULTS.md'
+START = '[//]: # (golden:start)'
+END = '[//]: # (golden:end)'
+HELD_OUT = 'Held out: never tune thresholds on this set.'
+# 22.9 - 21.9 is 1.0000000000000018 in floats: an exact 1.0 s offset is a hit.
+_TOLERANCE = 1e-9
+
+
+def _load_measured(data: Path, lock: dict, rows: list[dict]) -> dict:
+    """{version: {'records': {clip_id: record}, 'stale': n, 'stale_ids': [...]}}
+    from data/measured/VERSION/CLIP_ID.json.
+
+    The version is the folder name. failed.json is ignored. A record that is
+    unreadable, names a clip not in the manifest, or whose clip_sha256 differs
+    from the lock is skipped and counted as stale.
+    """
+    folder = Path(data) / MEASURED
+    if not folder.is_dir():
+        return {}
+    listed = {row['clip_id'] for row in rows}
+    pinned = (lock or {}).get('clips') or {}
+    versions = {}
+    for version_dir in sorted(p for p in folder.iterdir() if p.is_dir()):
+        records, stale_ids = {}, []
+        for path in sorted(version_dir.glob('*.json')):
+            if path.name == FAILED:
+                continue
+            try:
+                record = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                record = None
+            if not isinstance(record, dict):
+                stale_ids.append(path.stem)
+                continue
+            clip_id = record.get('clip_id') or path.stem
+            if clip_id not in listed or record.get('clip_sha256') != pinned.get(clip_id):
+                stale_ids.append(str(clip_id))
+                continue
+            records[clip_id] = record
+        versions[version_dir.name] = {'records': records, 'stale': len(stale_ids), 'stale_ids': stale_ids}
+    return versions
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float('inf'), float('-inf')):
+        return None
+    return float(value)
+
+
+def _moments(record: dict) -> tuple[list[dict], list[dict], bool]:
+    """(full moments, possible moments, available). A missing or non-dict
+    moments value, or {'available': false}, is zero moments, unavailable."""
+    block = record.get('moments')
+    if not isinstance(block, dict) or block.get('available') is False:
+        return [], [], False
+    full = [m for m in (block.get('moments') or []) if isinstance(m, dict)]
+    possible = [m for m in (block.get('possible') or []) if isinstance(m, dict)]
+    return full, possible, True
+
+
+def _moment_near(moment: dict, event: float | None, window: float) -> bool:
+    t = _number(moment.get('t_seconds'))
+    return event is not None and t is not None and abs(t - event) <= window + _TOLERANCE
+
+
+def _peak(moments: list[dict]) -> float:
+    scores = [_number(m.get('score')) for m in moments]
+    return max([s for s in scores if s is not None], default=0.0)
+
+
+def _duration(record: dict) -> float | None:
+    seconds = _number(record.get('duration_seconds'))
+    return seconds if seconds is not None and seconds > 0 else None
+
+
+def _recall(hits: int, clips: int) -> dict:
+    return {'hits': hits, 'clips': clips, 'rate': _ratio(hits, clips)}
+
+
+def summarise_version(rows: list[dict], loaded: dict, window: float) -> dict:
+    """Every metric for one version, over the manifest clips it has a record for.
+
+    Recall, precision and rates are None when their denominator is zero.
+    """
+    records = loaded['records']
+    measured = [row for row in rows if row['clip_id'] in records]
+    hits = {'collision': [0, 0], 'events': [0, 0], 'any': [0, 0]}
+    near_full = all_full = 0
+    rate = {True: [0, 0.0], False: [0, 0.0]}  # dashcam -> [full moments, seconds]
+    event_peaks, ordinary_peaks, offsets = [], [], []
+    no_moments_data = no_duration = no_detect = 0
+    no_duration_ids = []
+    for row in measured:
+        record = records[row['clip_id']]
+        full, possible, available = _moments(record)
+        if not available:
+            no_moments_data += 1
+        if record.get('no_detect'):
+            no_detect += 1
+        duration = _duration(record)
+        if duration is None:
+            no_duration += 1
+            no_duration_ids.append(row['clip_id'])
+        all_full += len(full)
+        peak = _peak(full + possible)
+        if row['label'] in EVENT_LABELS:
+            event = row['event_seconds']
+            near = [m for m in full if _moment_near(m, event, window)]
+            near_full += len(near)
+            hit = bool(near)
+            hit_any = hit or any(_moment_near(m, event, window) for m in possible)
+            for key, counts in hits.items():
+                if key == 'collision' and row['label'] != 'collision':
+                    continue
+                counts[1] += 1
+                counts[0] += int(hit_any if key == 'any' else hit)
+            if hit:
+                best = max(near, key=lambda m: _number(m.get('score')) or 0.0)
+                offsets.append(round(_number(best['t_seconds']) - event, 2))
+            event_peaks.append(peak)
+        else:
+            ordinary_peaks.append(peak)
+            if duration is not None:
+                rate[row['dashcam']][0] += len(full)
+                rate[row['dashcam']][1] += duration
+    total = len(rows)
+    return {
+        'measured': len(measured),
+        'total': total,
+        'partial': len(measured) < total,
+        'stale': loaded['stale'],
+        'stale_clip_ids': list(loaded.get('stale_ids') or []),
+        'recall_collision': _recall(*hits['collision']),
+        'recall_events': _recall(*hits['events']),
+        'recall_any': _recall(*hits['any']),
+        'precision': {'near': near_full, 'full_moments': all_full, 'rate': _ratio(near_full, all_full)},
+        'fph_ordinary': {'full_moments': rate[True][0], 'hours': rate[True][1] / 3600,
+                         'rate': _ratio(rate[True][0], rate[True][1] / 3600)},
+        'fph_not_dashcam': {'full_moments': rate[False][0], 'hours': rate[False][1] / 3600,
+                            'rate': _ratio(rate[False][0], rate[False][1] / 3600)},
+        'clip_auc': nexar.clip_auc(event_peaks, ordinary_peaks),
+        'median_offset': statistics.median(offsets) if offsets else None,
+        'hit_offsets': offsets,
+        'no_moments_data': no_moments_data,
+        'no_duration': no_duration,
+        'no_duration_clip_ids': no_duration_ids,
+        'no_detect_records': no_detect,
+    }
+
+
+def _share(part: dict, hits_key: str, total_key: str) -> str:
+    if part['rate'] is None:
+        return 'n/a'
+    return f"{100 * part['rate']:.1f}% ({part[hits_key]}/{part[total_key]})"
+
+
+def _or_na(value, spec: str) -> str:
+    return 'n/a' if value is None else format(value, spec)
+
+
+TABLE_COLUMNS = ('version', 'coverage', 'collision recall', 'event recall', 'moment-or-possible recall',
+                 'precision', 'false moments/h ordinary', 'false moments/h not dashcam', 'clip AUC',
+                 'median offset', 'no moments data', 'no duration', 'stale')
+
+
+def _table_row(version: str, s: dict) -> list[str]:
+    coverage = f"measured {s['measured']}/{s['total']}" + (' (partial)' if s['partial'] else '')
+    offset = 'n/a' if s['median_offset'] is None else f"{s['median_offset']:+.2f}s"
+    return [version, coverage,
+            _share(s['recall_collision'], 'hits', 'clips'),
+            _share(s['recall_events'], 'hits', 'clips'),
+            _share(s['recall_any'], 'hits', 'clips'),
+            _share(s['precision'], 'near', 'full_moments'),
+            _or_na(s['fph_ordinary']['rate'], '.2f'),
+            _or_na(s['fph_not_dashcam']['rate'], '.2f'),
+            _or_na(s['clip_auc'], '.3f'),
+            offset,
+            str(s['no_moments_data']), str(s['no_duration']), str(s['stale'])]
+
+
+def render_section(lock: dict | None, rows: list[dict], window: float, summaries: dict) -> list[str]:
+    """The lines between the golden markers: aggregate counts and rates only,
+    never a clip id, path, video id or event time (own uploads are private
+    incident evidence)."""
+    lines = ['# Golden set results', '',
+             'Generated by `python eval/golden.py score`; edit nothing between the golden markers.', '']
+    if lock:
+        lines.append(f"Set: manifest `{str(lock.get('manifest_sha256') or '')[:12]}`, "
+                     f"frozen {lock.get('frozen_at') or 'n/a'}, {len(rows)} clips.")
+    else:
+        lines.append('No golden set frozen yet.')
+    lines.append('')
+    if rows:
+        lines += ['| source | ' + ' | '.join(LABELS) + ' | total |',
+                  '|---|' + '---:|' * (len(LABELS) + 1)]
+        for source in SOURCES:
+            counts = [sum(1 for r in rows if r['source'] == source and r['label'] == label) for label in LABELS]
+            if sum(counts):
+                lines.append(f'| {source} | ' + ' | '.join(str(c) for c in counts) + f' | {sum(counts)} |')
+        dashcam = sum(1 for r in rows if r['dashcam'])
+        lines += ['', f'Dashcam: {dashcam} yes, {len(rows) - dashcam} no.', '']
+    lines += [f'Hit = a full moment within +/-{window:g} s of the labelled event. Recall is per clip; '
+              'precision = full moments near their clip\'s event / all full moments; false moments '
+              'per hour count full moments on ordinary clips by dashcam yes/no; clip AUC ranks each '
+              'clip\'s peak score (moments and possible), event clips against ordinary ones.', '']
+    if summaries:
+        lines += ['| ' + ' | '.join(TABLE_COLUMNS) + ' |', '|' + '---|' * len(TABLE_COLUMNS)]
+        for version in sorted(summaries):
+            lines.append('| ' + ' | '.join(_table_row(version, summaries[version])) + ' |')
+    else:
+        lines.append('No analyzer version measured yet.')
+    lines += ['', HELD_OUT]
+    return lines
+
+
+def _replace_section(path: Path, lines: list[str]) -> None:
+    """Replace the text between START and END in `path`, byte for byte
+    leaving the rest; append both markers and the section when absent."""
+    path = Path(path)
+    if not path.exists():
+        path.write_bytes(('\n'.join([START, *lines, END]) + '\n').encode('utf-8'))
+        return
+    text = path.read_bytes().decode('utf-8')
+    nl = '\r\n' if '\r\n' in text else '\n'
+    starts, ends = text.count(START), text.count(END)
+    if starts == 0 and ends == 0:
+        lead = '' if not text or text.endswith('\n') else nl
+        text = text + lead + nl + nl.join([START, *lines, END]) + nl
+    elif starts == 1 and ends == 1 and text.index(START) < text.index(END):
+        head = text[:text.index(START) + len(START)]
+        tail = text[text.index(END):]
+        text = head + nl + nl.join(lines) + nl + tail
+    else:
+        raise SystemExit(f'{path}: expected one {START} line before one {END} line; fix the markers by hand')
+    path.write_bytes(text.encode('utf-8'))
+
+
+def score_set(data: Path, window: float = 1.0, results: Path = DEFAULT_RESULTS) -> dict:
+    """Score every measured version of the frozen set.
+
+    verify() runs first: an unfrozen or changed set stops here, writing
+    nothing. Then data/score.json gets the full numbers (it stays in the
+    private data folder) and `results` gets the aggregate-only section.
+    """
+    if window < 0:
+        raise SystemExit(f'--window must not be negative, not {window}')
+    data = Path(data)
+    lock = verify(data)
+    rows = read_manifest(data)
+    summaries = {version: summarise_version(rows, loaded, window)
+                 for version, loaded in _load_measured(data, lock, rows).items()}
+    result = {
+        'window_seconds': window,
+        'manifest_sha256': lock.get('manifest_sha256'),
+        'frozen_at': lock.get('frozen_at'),
+        'clips': len(rows),
+        'versions': summaries,
+    }
+    (data / SCORE).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    lines = render_section(lock, rows, window, summaries)
+    _replace_section(results, lines)
+    print('\n'.join(lines))
+    print(f'\nFull numbers written to {data / SCORE}; section written to {results}')
+    return result
+
+
 # --- Command line -----------------------------------------------------------
 
 def main(argv=None) -> None:
@@ -546,23 +1016,33 @@ def main(argv=None) -> None:
     parser.add_argument('--nexar', type=Path, help='draft: Nexar data folder (as eval/nexar.py fetch writes it)')
     parser.add_argument('--nexar-limit', type=int, help='draft: at most this many Nexar negatives')
     parser.add_argument('--force', action='store_true', help='draft/freeze: overwrite the manifest or lock')
+    parser.add_argument('--analyzer', type=Path,
+                        help='measure: analyzer folder holding analyze.py (default: this checkout; '
+                             'point it at an older checkout to score an earlier version)')
+    parser.add_argument('--python', help='measure: Python that runs analyze.py (default: this one)')
+    parser.add_argument('--no-detect', action='store_true', help='measure: pass --no-detect to analyze.py')
     parser.add_argument('--labels', type=Path, help='measure/score: labels CSV (file,kind,event_seconds,source)')
     parser.add_argument('--cache', type=Path, default=DEFAULT_CACHE, help='measure/score: results cache')
     parser.add_argument('--window', type=float, default=1.0, help='score: seconds either side of the event')
+    parser.add_argument('--results', type=Path, default=DEFAULT_RESULTS,
+                        help='score without --labels: file whose golden section is rewritten '
+                             f'(default {DEFAULT_RESULTS})')
     args = parser.parse_args(argv)
-    if args.command in ('measure', 'score') and args.labels is None:
-        parser.error(f'{args.command} needs --labels')
-    if args.command == 'measure' and args.videos is None:
-        parser.error('measure needs --videos')
+    if args.command == 'measure' and args.labels is not None and args.videos is None:
+        parser.error('measure --labels needs --videos')
 
-    if args.command == 'measure':
-        measure(args.labels, args.videos, args.cache)
-    elif args.command == 'score':
+    if args.command == 'measure' and args.labels is not None:
+        measure_labels(args.labels, args.videos, args.cache)
+    elif args.command == 'score' and args.labels is not None:
         score(args.labels, args.cache, args.window)
+    elif args.command == 'score':
+        score_set(args.data, args.window, args.results)
     elif args.command == 'draft':
         draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force)
     elif args.command == 'freeze':
         freeze(args.data, args.force)
+    elif args.command == 'measure':
+        measure(args.data, args.analyzer, args.python, args.no_detect)
     else:
         lock = verify(args.data)
         print(f'OK: {len(lock["clips"])} clips match the lock frozen at {lock["frozen_at"]}')

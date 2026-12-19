@@ -4,10 +4,18 @@ The OCR strings are real Tesseract output from the 2026-09-26 collision clip,
 slips included, so these need no Tesseract and no video.
 """
 
+import os
+import shutil
+import tempfile
 import unittest
 from datetime import datetime
+from unittest import mock
+
+import cv2
+import numpy as np
 
 import overlay
+from capture_recording import recording
 
 CLEAN = '09/26/2026 12:16:44 PM  N30 13\' 42.00"W097" 37\' 12.00" 80MPH'
 
@@ -135,6 +143,98 @@ class ConsistencyTests(unittest.TestCase):
         self.assertTrue(overlay.is_consistent_overlay(25, 49))   # heavy OCR misses still pass
         self.assertFalse(overlay.is_consistent_overlay(2, 20))
         self.assertFalse(overlay.is_consistent_overlay(0, 0))
+
+
+LINE = '12/18/2026 12:16:45 PM 45 MPH N40.1234 W75.2345'
+FAKE_TESSERACT = 'fake-tesseract'
+
+
+def _clip(path, seconds, fps=10.0, size=(160, 120)):
+    """An MJPG clip of random frames, so every frame differs."""
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'MJPG'), fps, size)
+    rng = np.random.default_rng(7)
+    for _ in range(round(seconds * fps)):
+        writer.write(rng.integers(0, 255, (size[1], size[0], 3), dtype=np.uint8))
+    writer.release()
+
+
+class ReadTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
+        self.inputs = []
+
+        def fake_ocr(tesseract, image):
+            self.inputs.append((tesseract, image))
+            return LINE
+
+        for patcher in (mock.patch.object(overlay, 'find_tesseract', return_value=FAKE_TESSERACT),
+                        mock.patch.object(overlay, '_ocr', fake_ocr)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.made = self.enterContext(recording())
+
+    def clip(self, seconds):
+        path = os.path.join(self.directory, 'clip.avi')
+        _clip(path, seconds)
+        return path
+
+    def test_reads_the_same_samples_without_seeking(self):  # AC-1
+        path = self.clip(30)
+        metadata = {'fps': 10.0, 'frame_count': 300, 'duration_seconds': 30.0}
+        result = overlay.read(path, metadata)
+
+        self.assertTrue(result['available'])
+        self.assertEqual(result['samples_read'], 30)
+        self.assertEqual([p['t_seconds'] for p in result['track']],
+                         [round(30 * (i + 0.5) / 30, 2) for i in range(30)])
+        self.assertEqual(result['example_text'], [LINE] * 3)
+        self.assertEqual(len(self.made), 1)
+        self.assertEqual(self.made[0].set_calls, 0)
+        # 4 probe samples x 2 bands x 1 image, then 30 samples x 3 images.
+        self.assertEqual(len(self.inputs), 4 * 2 + 30 * 3)
+        self.assertTrue(all(tesseract == FAKE_TESSERACT for tesseract, _ in self.inputs))
+
+    def test_no_tesseract_returns_before_opening_the_video(self):  # AC-2
+        with mock.patch.object(overlay, 'find_tesseract', return_value=None):
+            result = overlay.read('missing.avi', {'fps': 10.0, 'duration_seconds': 30.0})
+        self.assertEqual(result, {'available': False, 'reason': 'Tesseract is not installed on this worker'})
+        self.assertEqual(self.made, [])
+
+    def test_zero_duration_returns_before_opening_the_video(self):  # AC-2
+        result = overlay.read('missing.avi', {'fps': 10.0, 'duration_seconds': 0})
+        self.assertEqual(result, {'available': False, 'reason': 'video has no usable duration'})
+        self.assertEqual(self.made, [])
+
+    def test_a_video_that_does_not_open(self):
+        result = overlay.read(os.path.join(self.directory, 'missing.avi'),
+                              {'fps': 10.0, 'frame_count': 300, 'duration_seconds': 30.0})
+        self.assertEqual(result, {'available': False, 'reason': 'video could not be reopened'})
+
+    def test_an_overstated_frame_count_reads_only_real_frames(self):  # AC-3
+        path = self.clip(12)   # 120 real frames
+        metadata = {'fps': 10.0, 'frame_count': 360, 'duration_seconds': 36.0}
+        times = [36.0 * (i + 0.5) / 36 for i in range(36)]
+        existing = sum(1 for t in times if min(int(t * 10), 359) < 120)
+        self.assertLess(existing, 36)
+
+        result = overlay.read(path, metadata)
+
+        self.assertTrue(result['available'])
+        self.assertEqual(result['samples_read'], existing)
+
+    def test_the_sampler_keeps_band_copies_not_frames(self):
+        sampler = overlay.OverlaySampler([0.5, 1.5], {'fps': 10.0, 'frame_count': 100})
+        self.assertEqual([sampler.wants(i) for i in (4, 5, 14, 15)], [False, True, False, True])
+        self.assertEqual(sampler.last_index, 15)
+        frame = np.full((100, 40, 3), 9, dtype=np.uint8)
+        sampler.take(5, frame)
+        frame[:] = 0   # the stored crops must not follow the frame
+        (t, crops), = sampler.stored
+        self.assertEqual(t, 0.5)
+        self.assertEqual(set(crops), {'top', 'bottom'})
+        self.assertEqual(crops['top'].shape, (8, 40, 3))
+        self.assertTrue((crops['bottom'] == 9).all())
 
 
 if __name__ == '__main__':

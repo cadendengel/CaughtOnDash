@@ -244,6 +244,18 @@ reported and skipped.
   into the moments (`private.moments.signals.vision`). See
   [Video risk score (BADAS-Open)](#video-risk-score-badas-open).
 
+  Near-misses read from the object tracks join as another signal: a road
+  user ahead growing fast (time to collision 1.5 s or less on two
+  consecutive estimates, box height smoothed over 0.6 s), one cutting into
+  the middle third of the frame within a second, or a close one (10% of the
+  frame or more) vanishing mid-frame at least a second before the clip ends.
+  Each is capped like the other signals, so a near-miss alone is only
+  `possible`, and with a sound or jolt within a second it is a moment; the
+  candidate carries `near_miss` and a reason line. `signals.near_miss` is
+  `measured`, `skipped` (clip too long to track) or `unavailable`. The
+  thresholds are the common ones for time to collision, not tuned on this
+  footage.
+
   Calibrated on one labelled clip, the 2026-09-26 collision: it reports one
   moment at 26.1 s (score 1.0) -- the audio peak the manual investigation
   found, -12.7 dBFS over a -19.3 median -- and lists a close car-carrier pass
@@ -410,18 +422,41 @@ dashcam timestamps, which produce no detection.
 
 ### Speed
 
-Model inference only, roughly, for a five-minute clip at one frame per second:
+Measured end to end with `eval/speed.py`: `metadata.analysis_seconds`, the
+median of 3 runs of `analyze.py CLIP --out-dir TMP`, as the worker calls it.
+The clip is the script's synthetic one: 120 s, 1920x1080, 30 fps mp4v, a
+textured scene panning 3 px a frame, no audio. Build host: RTX 5070 Ti,
+torch 2.13.0+cu130, no Tesseract, no BADAS (so the risk score is skipped), on
+2026-12-18.
 
-| Host | Device | Time |
+| Analyzer | `cuda` | `cpu` (`CUDA_VISIBLE_DEVICES=-1`) |
 |---|---|---|
-| Desktop, RTX 3070 Ti | `cuda` | seconds |
-| Mac, Apple M3 | `mps` | 10-20s |
-| Laptop, Intel i7-10610U | `cpu` | 1-2 min |
+| detect-4.6 (main) | 16.5 s | 24.0 s |
+| detect-4.7, dev with batched tracking (9bea821, FAC-477) | 19.4 s | 107.0 s |
+| detect-4.7, one decode pass (FAC-456, on 9bea821) | 16.9 s (87%) | 104.8 s (98%) |
 
-The whole job takes longer. In the 2026-12-18 desktop-worker evaluation, a
-five-minute 1080p clip took about 1 minute end to end on a CUDA host (decode,
-egomotion, overlay reading, evidence and upload included). The `mps` and `cpu`
-hosts have not been measured end to end.
+The two detect-4.7 rows were timed one right after the other in the same
+session, since dev's CUDA median varies by several seconds between sessions.
+detect-4.7 added tracking (FAC-437): the detector runs on every 5 fps frame,
+600 frames on this clip, which is most of the difference from detect-4.6;
+FAC-477 batches those calls (on CPU too, where inference dominates and the
+batches cost time). Reading the video once saves the repeated decodes and
+the second model load: about 2.5 s on CUDA and little on CPU.
+
+To reproduce, from this folder, with a second checkout of the version to
+compare against:
+
+```bash
+python eval/speed.py --make-clip /tmp/speed.mp4
+python eval/speed.py /tmp/speed.mp4 --runs 3 --analyzer ../../../base/desktop_worker/analyzer
+python eval/speed.py /tmp/speed.mp4 --runs 3
+CUDA_VISIBLE_DEVICES=-1 python eval/speed.py /tmp/speed.mp4 --runs 3 --analyzer ../../../base/desktop_worker/analyzer
+CUDA_VISIBLE_DEVICES=-1 python eval/speed.py /tmp/speed.mp4 --runs 3
+```
+
+Each prints one JSON line per video: analyzer_version, device, the median
+analysis_seconds, every run's seconds, tags and looks_like_dashcam. Each
+analyzer folder needs its own `detect-2.0.pt` (see "Model weights").
 
 All workable. Lower `--sample-fps` if the slowest host becomes a problem.
 
@@ -484,7 +519,38 @@ python eval/golden.py draft --videos VDIR                        # one row per v
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze
+python eval/golden.py measure                                    # runs analyze.py on each clip, caches the moments
+python eval/golden.py score [--window 1.0] [--results PATH]      # per-version scores of measured/VERSION/CLIP_ID.json
 ```
+
+`measure` verifies the set first, then runs `analyze.py CLIP --out-dir TMP` (the
+call the worker makes) for each clip and keeps only the moments, in
+`DIR/measured/ANALYZER_VERSION/CLIP_ID.json`, ANALYZER_VERSION being the
+version the result itself reports. A full analysis takes minutes per clip on
+CPU, so it is resumable: before any clip runs it asks `analyze.py --risk-check`
+which version this host will report (`analyze.py --version` where the risk
+model runs, the base version before the `+` where it cannot, and always the
+base version with `--no-detect`), and skips clips already cached in that
+version's folder. A clip that fails is listed in the `--version` folder's
+`failed.json` and retried next time. A base-version record never stands in for
+the model version on a host that runs the model. `--no-detect` skips the object detector
+(quick, for a smoke test) and never replaces a full-run record. `--python EXE`
+picks the interpreter. To score an older version, check it out beside this one
+and point `--analyzer` at it; each version keeps its own folder:
+
+```bash
+git worktree add ../old COMMIT
+python eval/golden.py measure --analyzer ../old/desktop_worker/analyzer
+```
+
+`score` (without `--labels`) runs `verify` first and scores every version folder
+under `DIR/measured/`: recall of full moments within +/-1 s (on collisions, on
+all events, and as moment or possible), precision, false moments per hour of
+ordinary dashcam driving (dashcam=no clips in their own column), clip AUC and
+median offset. It writes the full numbers to `DIR/score.json` and rewrites only
+the text between the `golden:start` and `golden:end` markers in
+`eval/RESULTS.md`: aggregate counts and rates, never a clip id, path or event
+time.
 
 `--moment-labels` takes the output of `manage.py export_moment_labels` and
 matches its `video_id` to a clip named `<video_id>.mp4`: a single `incident`
