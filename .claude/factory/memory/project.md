@@ -913,3 +913,9 @@ For real-detector QA of the analyzer, C:/v456 has CUDA torch and ultralytics 8.4
 On the factory's RTX 5070 Ti, sending 16 full-size 1080p frames per model.predict call is faster on CUDA but slower on CPU (tracking: 108.6 s batched vs 80.3 s per frame on the eval/speed.py clip), so batch the detector only when device == 'cuda'.
 
 *2026-12-18, from FAC-456, approved in the Inbox.*
+
+## To compare analyzer versions without touching the QA checkout, git archive each ref's d...
+
+To compare analyzer versions without touching the QA checkout, git archive each ref's desktop_worker/analyzer into the run folder, copy detect-2.0.pt into each copy, and diff the result lines minus analysis_seconds and artifact paths; ultralytics prints a 'half is deprecated' WARNING line on stdout, which the worker's AnalyzerProtocol.Parse ignores, so parse only the last line.
+
+*2026-12-19, from FAC-456, approved in the Inbox.*
