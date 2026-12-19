@@ -83,6 +83,26 @@ winget install UB-Mannheim.TesseractOCR                  # Windows
 The Windows installer does not add itself to PATH; the analyzer also looks in
 `C:\Program Files\Tesseract-OCR`, and `TESSERACT_PATH` overrides both.
 
+### TensorRT (optional)
+
+On an NVIDIA host the detector can run as a fp16 TensorRT engine, which is
+faster than the PyTorch weights. It is off by default.
+
+1. Install `tensorrt` into the analyzer's environment, a version matching its
+   CUDA build (for example `pip install tensorrt-cu13` for the cu130 torch
+   wheels). It is not in `requirements.txt`.
+2. Set `ANALYZER_TENSORRT=1` in the worker's environment (the worker passes it
+   through to `analyze.py`).
+3. The first job builds the engine next to the weights, named
+   `detect-2.0.<gpu>.trt<version>.engine`. That takes minutes; later jobs load
+   it at once.
+4. After a driver or TensorRT upgrade, delete the `.engine` file to rebuild it.
+   A new GPU or TensorRT version builds its own file anyway.
+
+If TensorRT is missing or the build fails, the analyzer prints one
+`TensorRT engine unavailable: ...` line to stderr and runs `detect-2.0.pt` as
+usual. The report's `detection.model` shows which file ran.
+
 ## Point the worker at it
 
 In the worker's `appsettings.json` (also gitignored):

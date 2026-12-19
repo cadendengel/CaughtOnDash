@@ -663,10 +663,14 @@ class ApplyTrackTagsTests(unittest.TestCase):
 #
 # A fake model stands in for YOLO, so none of this imports torch or ultralytics.
 
+import contextlib
+import io
 import math
 import os
 import shutil
+import sys
 import tempfile
+import types
 from collections import defaultdict
 from unittest import mock
 
@@ -918,6 +922,12 @@ class BatchedDetectTests(unittest.TestCase):
         self.assertEqual(result['device'], 'cpu')
         self.assertEqual(len(model.calls), 3)
 
+    def test_the_result_names_the_weights_that_were_loaded(self):
+        model = _FrameModel()
+        model._analyzer_weights = 'detect-2.0.gpu.trt10.9.0.engine'
+        result = self._detect(model)
+        self.assertEqual(result['model'], 'detect-2.0.gpu.trt10.9.0.engine')
+
     # AC-5
     def test_an_overstated_frame_count_gives_a_partial_result(self):
         progress = []
@@ -948,3 +958,149 @@ class BatchedDetectTests(unittest.TestCase):
         self.assertEqual(progress, sorted(set(progress)))   # strictly increasing
         self.assertEqual(progress[-1], 100)
         self.assertLessEqual(max(progress[:-1]), 99)
+
+
+class _FakeYolo:
+    """Stands in for ultralytics.YOLO; records constructions and exports."""
+
+    built = []
+    exports = []
+
+    def __init__(self, path, task=None):
+        self.path = path
+        self.task = task
+        self.overrides = {'imgsz': 1280}
+        _FakeYolo.built.append(path)
+
+    def export(self, **kwargs):
+        _FakeYolo.exports.append(kwargs)
+        out = os.path.splitext(self.path)[0] + '.engine'
+        with open(out, 'w') as handle:
+            handle.write('engine')
+        return out
+
+
+class _FakeTorch:
+    class cuda:
+        @staticmethod
+        def get_device_name(index):
+            return 'NVIDIA GeForce RTX 5070 Ti'
+
+
+class LoadModelTensorRTTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.weights = os.path.join(self.dir, 'detect-2.0.pt')
+        with open(self.weights, 'w') as handle:
+            handle.write('weights')
+        self.engine = os.path.join(
+            self.dir, 'detect-2.0.nvidia-geforce-rtx-5070-ti.trt10.9.0.engine')
+        _FakeYolo.built = []
+        _FakeYolo.exports = []
+
+    def _load(self, env=None, device='cuda', tensorrt='10.9.0'):
+        modules = {'ultralytics': types.SimpleNamespace(YOLO=_FakeYolo), 'torch': _FakeTorch}
+        if tensorrt is not None:
+            modules['tensorrt'] = types.SimpleNamespace(__version__=tensorrt)
+        else:
+            modules['tensorrt'] = None   # import raises ImportError
+        stderr = io.StringIO()
+        with mock.patch.dict(sys.modules, modules), \
+                mock.patch.dict(os.environ, env or {}, clear=False), \
+                mock.patch.object(detection, 'resolve_device', return_value=device), \
+                contextlib.redirect_stderr(stderr):
+            if env is None:
+                os.environ.pop('ANALYZER_TENSORRT', None)
+            result = detection.load_model(self.weights)
+        return result, stderr.getvalue()
+
+    # AC-1
+    def test_off_by_default_never_imports_tensorrt_or_exports(self):
+        (model, device), err = self._load(tensorrt=None)
+        self.assertEqual(_FakeYolo.built, [self.weights])
+        self.assertEqual(_FakeYolo.exports, [])
+        self.assertEqual((device, err), ('cuda', ''))
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+
+    def test_a_value_other_than_1_is_off(self):
+        self._load({'ANALYZER_TENSORRT': 'true'})
+        self.assertEqual(_FakeYolo.exports, [])
+
+    def test_without_cuda_it_is_off_even_when_set(self):
+        (model, device), err = self._load({'ANALYZER_TENSORRT': '1'}, device='cpu', tensorrt=None)
+        self.assertEqual(_FakeYolo.built, [self.weights])
+        self.assertEqual(_FakeYolo.exports, [])
+        self.assertEqual((device, err), ('cpu', ''))
+
+    # AC-2
+    def test_the_engine_is_built_once_then_reused(self):
+        (model, device), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(len(_FakeYolo.exports), 1)
+        self.assertEqual(_FakeYolo.exports[0], {
+            'format': 'engine', 'half': True, 'dynamic': True,
+            'batch': 16, 'imgsz': 1280})
+        self.assertEqual(model.path, self.engine)
+        self.assertEqual(model.task, 'detect')
+        self.assertEqual((device, err), ('cuda', ''))
+        self.assertTrue(os.path.exists(self.engine))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'detect-2.0.engine')))
+
+        _FakeYolo.built = []
+        (model, device), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(len(_FakeYolo.exports), 1)
+        self.assertEqual(_FakeYolo.built, [self.engine])
+        self.assertEqual(device, 'cuda')
+
+    def test_another_tensorrt_version_builds_its_own_engine(self):
+        self._load({'ANALYZER_TENSORRT': '1'})
+        (model, _), _ = self._load({'ANALYZER_TENSORRT': '1'}, tensorrt='10.10.1')
+        self.assertEqual(len(_FakeYolo.exports), 2)
+        self.assertTrue(model.path.endswith('.trt10.10.1.engine'))
+
+    def test_metadata_records_the_engine_name(self):
+        (model, _), _ = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(model._analyzer_weights, os.path.basename(self.engine))
+        (model, _), _ = self._load()
+        self.assertEqual(model._analyzer_weights, 'detect-2.0.pt')
+
+    # AC-3
+    def test_missing_tensorrt_falls_back_with_one_stderr_line(self):
+        (model, device), err = self._load({'ANALYZER_TENSORRT': '1'}, tensorrt=None)
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(device, 'cuda')
+        lines = err.splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('TensorRT engine unavailable: '))
+        self.assertTrue(lines[0].endswith('; using detect-2.0.pt'))
+
+    def test_a_failing_export_falls_back(self):
+        def boom(self, **kwargs):
+            raise RuntimeError('out of memory')
+        with mock.patch.object(_FakeYolo, 'export', boom):
+            (model, device), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(device, 'cuda')
+        self.assertEqual(
+            err, 'TensorRT engine unavailable: out of memory; using detect-2.0.pt\n')
+        self.assertFalse(os.path.exists(self.engine))
+
+    def test_a_failing_engine_load_falls_back(self):
+        with open(self.engine, 'w') as handle:
+            handle.write('corrupt')
+        real_init = _FakeYolo.__init__
+
+        def init(self, path, task=None):
+            if path.endswith('.engine'):
+                raise RuntimeError('bad engine')
+            real_init(self, path, task)
+        with mock.patch.object(_FakeYolo, '__init__', init):
+            (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertIn('bad engine', err)
+
+    def test_missing_weights_still_raise(self):
+        os.remove(self.weights)
+        with self.assertRaises(RuntimeError):
+            self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(_FakeYolo.exports, [])
