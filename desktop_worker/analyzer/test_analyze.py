@@ -130,7 +130,7 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertEqual(run.code, 0, run.stderr)
         result = run.result
         self.assertEqual(set(result), {'type', 'summary', 'tags', 'events', 'metadata', 'private', 'artifacts'})
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        self.assertEqual(result['metadata']['analyzer_version'], __import__('analyze').BASE_VERSION)
         self.assertEqual(result['metadata']['detection']['batch_size'], 16)
         self.assertEqual(result['metadata']['detection']['device'], 'cpu')
         self.assertIn('looks_like_dashcam', result['metadata']['classification'])

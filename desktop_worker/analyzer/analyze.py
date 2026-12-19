@@ -35,7 +35,7 @@ import risk
 
 # The version without the video risk score. Results made on a host that could
 # not run BADAS-Open carry this, so "requeue outdated" re-runs them elsewhere.
-BASE_VERSION = 'detect-4.7'
+BASE_VERSION = 'detect-4.8'
 ANALYZER_VERSION = f'{BASE_VERSION}+{risk.RISK_MODEL_NAME}'
 
 
@@ -263,6 +263,8 @@ def main(argv: list[str]) -> int:
 
     tags: list[str] = []
     events: list[dict] = []
+    model, device = None, 'cpu'
+    tracks_result = None
     summary = describe(metadata)
     detecting = not args.no_detect
 
@@ -356,26 +358,6 @@ def main(argv: list[str]) -> int:
         _fail(guards, RuntimeError('video could not be reopened') if isinstance(exc, RuntimeError) else exc)
     progress(stage, 85)
 
-    if detecting:
-        tags = result['tags']
-        events = result.get('events') or []
-        summary = detection.summarize(metadata, result)
-        # tags and events are emitted as their own fields; copying them in
-        # here as well would store each one twice.
-        metadata['detection'] = {
-            key: value for key, value in result.items()
-            if key not in ('tags', 'events')
-        }
-        # Reported as a signal with its reasoning, not folded into the tags:
-        # it is a judgement about the footage, and a moderator should be able
-        # to see why before acting on it.
-        metadata['classification'] = detection.classify_footage(metadata, result)
-        log(f"Detected {len(tags)} tag(s) on {result['device']} "
-            f"from {result['frames_sampled']} frames")
-        if result.get('partial'):
-            log(f"Partial result: only {result['frames_sampled']} of "
-                f"{result['frames_requested']} requested frames could be decoded.")
-
     # Tracks: the same object linked across frames, sampled in the pass at up
     # to 5 fps. Only counts are published; the tracks themselves stay in
     # tracks_result for the moments step. Never fails the job.
@@ -400,6 +382,31 @@ def main(argv: list[str]) -> int:
             log(f'Tracking skipped: {exc}')
             metadata['tracking'] = {'available': False, 'reason': str(exc)}
             tracks_result = None
+
+    # Tags are the labels with a confirmed track; the 5% frame share stands
+    # when tracking did not run. Everything below reads this.
+    if detecting:
+        result = detection.apply_track_tags(result, tracks_result)
+
+    if detecting:
+        tags = result['tags']
+        events = result.get('events') or []
+        summary = detection.summarize(metadata, result)
+        # tags and events are emitted as their own fields; copying them in
+        # here as well would store each one twice.
+        metadata['detection'] = {
+            key: value for key, value in result.items()
+            if key not in ('tags', 'events')
+        }
+        # Reported as a signal with its reasoning, not folded into the tags:
+        # it is a judgement about the footage, and a moderator should be able
+        # to see why before acting on it.
+        metadata['classification'] = detection.classify_footage(metadata, result)
+        log(f"Detected {len(tags)} tag(s) on {result['device']} "
+            f"from {result['frames_sampled']} frames")
+        if result.get('partial'):
+            log(f"Partial result: only {result['frames_sampled']} of "
+                f"{result['frames_requested']} requested frames could be decoded.")
 
     # Private evidence. Never fails the job: see evidence.py.
     try:

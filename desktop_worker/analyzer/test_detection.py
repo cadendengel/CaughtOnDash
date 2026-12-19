@@ -542,6 +542,123 @@ class LetterboxTests(unittest.TestCase):
             detection.orientation_of({'width': 576, 'height': 1024}, detected), 'portrait')
 
 
+def _track(label, times, confirmed=True, confidence=0.5):
+    return {
+        'id': 1, 'label': label, 'confirmed': confirmed,
+        'observations': [{'t_seconds': t, 'bbox': [0, 0, 10, 10], 'confidence': confidence}
+                         for t in times],
+    }
+
+
+def _tracked(*tracks):
+    return {'available': True, 'tracks': list(tracks)}
+
+
+def _result_with_events(counts, sampled=10, events=None):
+    result = _detection(counts, sampled)
+    result['events'] = events if events is not None else [
+        {'timestamp_seconds': 2.0, 'label': label, 'description': f'{label} first seen',
+         'confidence': 0.6, 'frames_seen': n, 'last_seen_seconds': 8.0}
+        for label, n in counts.items()]
+    result['confidence'] = {label: 0.6 for label in counts}
+    return result
+
+
+class ApplyTrackTagsTests(unittest.TestCase):
+    def test_a_one_frame_false_positive_is_no_longer_a_tag(self):
+        result = _result_with_events({'car': 6, 'truck': 1})
+        tracks = _tracked(
+            _track('car', [1.0, 1.2, 1.4]),
+            _track('truck', [3.0], confirmed=False))
+
+        tagged = detection.apply_track_tags(result, tracks)
+
+        self.assertEqual(tagged['tags'], ['car'])
+        self.assertEqual([e['label'] for e in tagged['events']], ['car'])
+        self.assertEqual(tagged['tag_basis'], 'tracks')
+
+    def test_a_brief_real_vehicle_becomes_a_tag(self):
+        result = _result_with_events({'car': 6})
+        tracks = _tracked(
+            _track('car', [1.0, 1.2, 1.4]),
+            _track('bus', [4.4, 4.6, 4.8], confidence=0.8))
+
+        tagged = detection.apply_track_tags(result, tracks)
+
+        self.assertIn('bus', tagged['tags'])
+        self.assertEqual(tagged['track_counts'], {'car': 1, 'bus': 1})
+        bus = next(e for e in tagged['events'] if e['label'] == 'bus')
+        self.assertEqual(bus['frames_seen'], 0)
+        self.assertEqual(bus['timestamp_seconds'], 4.4)
+        self.assertEqual(bus['last_seen_seconds'], 4.8)
+        self.assertEqual(bus['confidence'], 0.8)
+        self.assertNotIn('bus', tagged['counts'])
+
+    def test_tags_are_ordered_by_confirmed_track_count(self):
+        tracks = _tracked(
+            _track('truck', [1.0, 1.2, 1.4]),
+            _track('car', [1.0, 1.2, 1.4]), _track('car', [2.0, 2.2, 2.4]),
+            _track('car', [3.0, 3.2, 3.4]),
+            _track('bus', [5.0, 5.2, 5.4]))
+
+        tagged = detection.apply_track_tags(_result_with_events({}), tracks)
+
+        self.assertEqual(tagged['tags'], ['car', 'bus', 'truck'])
+        self.assertEqual(tagged['track_counts'], {'car': 3, 'bus': 1, 'truck': 1})
+
+    def test_events_merge_both_sources(self):
+        result = _result_with_events({'car': 6})
+        tracks = _tracked(_track('car', [0.4, 0.6, 9.0], confidence=0.9))
+
+        event = detection.apply_track_tags(result, tracks)['events'][0]
+
+        self.assertEqual(event['timestamp_seconds'], 0.4)
+        self.assertEqual(event['last_seen_seconds'], 9.0)
+        self.assertEqual(event['frames_seen'], 6)
+        self.assertEqual(event['confidence'], 0.9)
+
+    def test_events_are_sorted_like_build_events(self):
+        tracks = _tracked(
+            _track('car', [5.0, 5.2, 5.4]), _track('bus', [1.0, 1.2, 1.4]))
+        tagged = detection.apply_track_tags(_result_with_events({}), tracks)
+        self.assertEqual([e['label'] for e in tagged['events']], ['bus', 'car'])
+
+    def test_without_tracking_the_frame_share_rule_decides(self):
+        result = _result_with_events({'car': 6, 'truck': 1})
+        for tracks in (None, {'available': False, 'skipped': True}):
+            tagged = detection.apply_track_tags(result, tracks)
+            self.assertEqual(tagged['tags'], result['tags'])
+            self.assertEqual(tagged['events'], result['events'])
+            self.assertEqual(tagged['counts'], result['counts'])
+            self.assertEqual(tagged['tag_basis'], 'frame_share')
+            self.assertNotIn('track_counts', tagged)
+        self.assertNotIn('tag_basis', result)
+
+    def test_the_dashcam_verdict_does_not_move(self):
+        metadata = {'width': 1920, 'height': 1080}
+        result = _detection({'car': 6}, 10)
+        before = detection.classify_footage(metadata, result)
+
+        tagged = detection.apply_track_tags(result, _tracked())
+        after = detection.classify_footage(metadata, tagged)
+
+        self.assertEqual(tagged['tags'], [])
+        self.assertEqual(tagged['counts'], {'car': 6})
+        self.assertEqual(after['looks_like_dashcam'], before['looks_like_dashcam'])
+        self.assertEqual(after['strongest_road_class_share'], before['strongest_road_class_share'])
+
+    def test_a_result_without_events_does_not_raise(self):
+        tagged = detection.apply_track_tags(
+            _detection({'car': 6}, 10), _tracked(_track('car', [1.0, 1.2, 1.4])))
+        self.assertEqual(tagged['events'][0]['frames_seen'], 6)
+
+    def test_summarize_handles_a_tag_missing_from_counts(self):
+        found = _detection({}, 10)
+        found['tags'] = ['bus']
+        summary = detection.summarize({'width': 1920, 'height': 1080, 'duration_seconds': 9}, found)
+        self.assertIn('bus (briefly)', summary)
+
+
 # --- Batched detection through frames.scan (FAC-454) -------------------------
 #
 # A fake model stands in for YOLO, so none of this imports torch or ultralytics.

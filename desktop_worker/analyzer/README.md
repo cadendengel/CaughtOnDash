@@ -322,11 +322,11 @@ The `-c requirements.txt` keeps the pinned opencv, numpy and torch. The weights
 are in the gated Hugging Face repo `nexar-ai/BADAS-Open`: accept its terms on
 the model page, then run `hf auth login` on this host before the first run.
 
-**Two versions.** `analyze.py --version` prints `detect-4.7+badas-open`, the
+**Two versions.** `analyze.py --version` prints `detect-4.8+badas-open`, the
 version of a result made with the risk score. A host that could not run it
 (no badas package, no CUDA, weights not loadable) still completes the analysis
 from sound and jolt alone and stamps `metadata.analyzer_version` as
-`detect-4.7`, with `private.risk.reason` and `private.moments.signals.vision_reason`
+`detect-4.8`, with `private.risk.reason` and `private.moments.signals.vision_reason`
 saying why. The worker's "requeue outdated" button compares against the full
 string, so results made without the model are re-run on a host that has it. A
 failure while loading or scoring never fails the job; it is logged and

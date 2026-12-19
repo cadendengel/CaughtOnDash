@@ -641,7 +641,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         published = json.dumps(result['metadata'])
         self.assertNotIn('bbox', published)
         self.assertNotIn('observations', published)
-        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.7')
+        self.assertEqual(result['metadata']['analyzer_version'], __import__('analyze').BASE_VERSION)
         # The tracks themselves go to the moments step, for near-miss events.
         self.assertIs(self.find.call_args.kwargs['tracks_result'], self.tracks)
 

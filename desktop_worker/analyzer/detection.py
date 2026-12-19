@@ -713,6 +713,68 @@ def result_from(sampler: DetectionSampler | None, indices: list[int], content_ar
     }
 
 
+def apply_track_tags(result: dict, tracks_result: dict | None) -> dict:
+    """A copy of `result` whose tags are the labels with a confirmed track.
+
+    The 5% frame-share rule lets a rare repeated false positive through and
+    drops a real but brief vehicle on a long clip. A confirmed track (several
+    sightings of one object at 5 fps) is a better test. Without tracking
+    (tracks_result missing or not available) the frame-share tags stand and
+    tag_basis says so.
+
+    `counts` stays the per-frame counts detect() computed: the dashcam verdict
+    was calibrated on those shares and must not move.
+    """
+    if not isinstance(tracks_result, dict) or tracks_result.get('available') is not True:
+        return {**result, 'tag_basis': 'frame_share'}
+
+    confirmed: dict[str, list[dict]] = {}
+    for track in tracks_result.get('tracks') or []:
+        if track.get('confirmed') and track.get('observations'):
+            confirmed.setdefault(str(track['label']), []).append(track)
+
+    tags = sorted(confirmed, key=lambda label: (-len(confirmed[label]), label))
+    counts = result.get('counts') or {}
+    old_events = {event['label']: event for event in result.get('events') or []
+                  if event.get('label')}
+    old_confidence = result.get('confidence') or {}
+
+    events = []
+    confidence = {}
+    for label in tags:
+        observations = [o for track in confirmed[label] for o in track['observations']]
+        # The label's first confirmed track starts at its earliest observation.
+        first_track = min(confirmed[label], key=lambda t: t['observations'][0]['t_seconds'])
+        starts = [first_track['observations'][0]['t_seconds']]
+        ends = [max(o['t_seconds'] for o in confirmed_track['observations'])
+                for confirmed_track in confirmed[label]]
+        best = [o.get('confidence') or 0.0 for o in observations]
+        old = old_events.get(label)
+        if old:
+            starts.append(old['timestamp_seconds'])
+            ends.append(old.get('last_seen_seconds', old['timestamp_seconds']))
+            best.append(old.get('confidence') or 0.0)
+        best.append(old_confidence.get(label) or 0.0)
+        confidence[label] = round(max(best), 3)
+        events.append({
+            'timestamp_seconds': min(starts),
+            'label': label,
+            'description': f'{label} first seen',
+            'confidence': confidence[label],
+            'frames_seen': counts.get(label, 0),
+            'last_seen_seconds': max(ends),
+        })
+
+    return {
+        **result,
+        'tags': tags,
+        'events': sorted(events, key=lambda event: (event['timestamp_seconds'], event['label'])),
+        'confidence': confidence,
+        'track_counts': {label: len(confirmed[label]) for label in tags},
+        'tag_basis': 'tracks',
+    }
+
+
 def _empty_result(model_name: str, device: str, confidence: float, sampled: int) -> dict:
     return {
         'tags': [],
@@ -878,12 +940,13 @@ def summarize(metadata: dict, detection: dict) -> str:
     ) if partial else ''
 
     counts = detection.get('counts') or {}
-    if not counts:
+    if not counts and not detection.get('tags'):
         return (f'{size} clip, {length}. No recognisable objects were '
                 f'detected in the sampled frames.{shot_in}{partial_note}')
 
     def phrase(label: str) -> str:
-        share = counts[label] / max(1, detection['frames_sampled'])
+        # A tag chosen from tracks can be missing from the per-frame counts.
+        share = counts.get(label, 0) / max(1, detection.get('frames_sampled') or 0)
         # Shares of a partial result are measured against too few frames to
         # support "throughout".
         qualifier = ('throughout' if share > 0.6 and not partial
