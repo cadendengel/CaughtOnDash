@@ -534,8 +534,15 @@ source, label, event_seconds, dashcam, notes`. The set stays outside the repo
 times are private evidence, so never commit a clip, the manifest, the lock or a
 clip id. Never tune thresholds on this set; it only measures a change once made.
 
+`draft --suggest` runs `analyze.py` once per own video and writes its moments, possible
+moments and dashcam guess into that row's `notes` (cached per clip file in
+`DIR/suggested/SHA256.json`); `label`, `event_seconds` and `dashcam` stay empty for you to
+fill in, so `freeze` refuses an unconfirmed row. One event per clip: trim a drive with two
+events into two clips first.
+
 ```bash
 python eval/golden.py draft --videos VDIR                        # one row per video, to fill in
+python eval/golden.py draft --videos VDIR --suggest [--analyzer ADIR] [--python EXE]   # also runs analyze.py per own clip, moments into notes
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze

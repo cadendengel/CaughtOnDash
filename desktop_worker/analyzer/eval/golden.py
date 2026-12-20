@@ -6,6 +6,7 @@ is the project's own clips (plus hand-typed BADAS 3 DCA clips and Nexar
 ordinary-driving negatives), each labelled once by a person, then frozen.
 
     python eval/golden.py draft  --videos VDIR [--moment-labels CSV] [--nexar NDIR --nexar-limit N]
+                                 [--suggest [--analyzer ADIR] [--python EXE]]
     python eval/golden.py freeze [--force]   # SHA-256 of manifest.csv and every clip
     python eval/golden.py verify             # refuses a set that changed since freeze
     python eval/golden.py measure [--analyzer ADIR] [--python EXE] [--no-detect]
@@ -29,6 +30,16 @@ hard_brake or ordinary; event_seconds (seconds into the clip) is required for
 the three event labels and empty for ordinary; dashcam is yes or no; path is
 relative to the data folder or absolute. BADAS was trained on Nexar, so Nexar
 clips may only be ordinary negatives.
+
+Labelling your own drives: `draft --videos VDIR --suggest` runs analyze.py once
+per own video and writes its moments, possible moments and dashcam guess into
+that row's notes (cached per clip file in DATA/suggested/SHA256.json). It never
+fills label, event_seconds or dashcam: a label copied from the analyzer it
+judges would prove nothing. Open manifest.csv in a spreadsheet and, per row,
+set label (collision, near_miss, hard_brake or ordinary), event_seconds
+(seconds into the clip, from the suggestions or your own viewing) and dashcam
+(yes or no). One event per clip: trim a drive with two events into two clips
+before freezing. Then run freeze. Never commit the file.
 
 Scoring the analyzer on labelled clips (measure and score) is a separate step
 with its own, simpler labels CSV (columns file, kind, event_seconds, source):
@@ -84,6 +95,7 @@ EVENT_KINDS = ('crash', 'near_miss')
 NEXAR_TRAIN_MESSAGE = 'Nexar train clips cannot be used: BADAS was trained on them'
 MANIFEST = 'manifest.csv'
 LOCK = 'manifest.lock.json'
+SUGGESTED = 'suggested'
 COLUMNS = ('clip_id', 'path', 'source', 'label', 'event_seconds', 'dashcam', 'notes')
 SOURCES = ('own', 'badas-dca', 'nexar-negative')
 LABELS = ('collision', 'near_miss', 'hard_brake', 'ordinary')
@@ -222,14 +234,82 @@ def _write_manifest(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+def _timed(moments: list[dict]) -> str:
+    parts = []
+    for moment in moments:
+        t = _number(moment.get('t_seconds'))
+        if t is None:
+            continue
+        score = _number(moment.get('score'))
+        parts.append(f'{t:.1f} s' + (f' ({score:.2f})' if score is not None else ''))
+    return ', '.join(parts)
+
+
+def _suggestion_text(result: dict) -> str:
+    """The notes text for one analyzer result: its moments, possible moments
+    and dashcam guess, for the owner to confirm or correct."""
+    private = result.get('private') if isinstance(result.get('private'), dict) else {}
+    full, possible, available = _moments({'moments': private.get('moments')})
+    if not available:
+        return 'suggested: moments unavailable'
+    shown, maybe = _timed(full), _timed(possible)
+    if not shown and not maybe:
+        return 'suggested: no moments'
+    metadata = result.get('metadata') if isinstance(result.get('metadata'), dict) else {}
+    classification = metadata.get('classification')
+    guess = classification.get('looks_like_dashcam') if isinstance(classification, dict) else None
+    parts = ([f'moments {shown}'] if shown else []) + ([f'possible {maybe}'] if maybe else [])
+    parts.append('dashcam guess ' + ('yes' if guess is True else 'no' if guess is False else 'unknown'))
+    return 'suggested: ' + '; '.join(parts)
+
+
+def _suggest(data: Path, rows: list[dict], adir: Path | None, python: str | None) -> None:
+    """Append the analyzer's suggestion to the notes of every own row, in place.
+
+    Only notes change: label, event_seconds and dashcam stay for the owner, so
+    labels are never copied from the analyzer they judge. A suggestion is cached
+    in DATA/suggested/SHA256.json (SHA256 of the clip file), so redrafting
+    unchanged clips does not run the analyzer again; a failed run is not cached.
+    """
+    adir = Path(adir or ANALYZER).resolve()
+    python = python or sys.executable
+    for row in rows:
+        if row['source'] != 'own':
+            continue
+        sha = _sha256(Path(row['path']))
+        cache = data / SUGGESTED / f'{sha}.json'
+        text = _read_json(cache).get('suggestion')
+        if isinstance(text, str) and text.startswith('suggested: '):
+            print(f'{row["clip_id"]}: suggestion cached')
+        else:
+            result, reason = _run_analyzer(python, adir, Path(row['path']), False)
+            if result is None:
+                text = f'suggested: analyzer failed: {reason}'
+                print(f'{row["clip_id"]}: analyzer failed: {reason}')
+            else:
+                text = _suggestion_text(result)
+                _write_json(cache, {'clip_sha256': sha, 'suggestion': text})
+                print(f'{row["clip_id"]}: suggested')
+        row['notes'] = f'{row["notes"]}; {text}' if row['notes'] else text
+
+
+def _still_to_fill(rows: list[dict]) -> int:
+    """Rows whose label, event_seconds (event labels only) or dashcam is empty."""
+    return sum(1 for row in rows
+               if not row['label'] or not row['dashcam']
+               or (row['label'] in EVENT_LABELS and not row['event_seconds']))
+
+
 def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = None,
-          nexar_dir: Path | None = None, nexar_limit: int | None = None, force: bool = False) -> list[dict]:
+          nexar_dir: Path | None = None, nexar_limit: int | None = None, force: bool = False,
+          suggest: bool = False, adir: Path | None = None, python: str | None = None) -> list[dict]:
     """Write data/manifest.csv for the owner to fill in, and return its rows.
 
     One own row per video in `videos` with label, event_seconds and dashcam
     empty; optionally pre-filled from an export_moment_labels CSV, with up to
-    `nexar_limit` Nexar negatives appended. Refuses to overwrite an existing
-    manifest unless `force`.
+    `nexar_limit` Nexar negatives appended. With `suggest`, analyze.py runs once
+    per own video and its moments go into notes (see _suggest). Refuses to
+    overwrite an existing manifest unless `force`.
     """
     data = Path(data)
     path = data / MANIFEST
@@ -240,10 +320,15 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     rows = _video_rows(Path(videos)) if videos is not None else []
     if moment_labels is not None:
         _prefill_from_moment_labels(rows, Path(moment_labels))
+    if suggest:
+        _suggest(data, rows, adir, python)
     if nexar_dir is not None:
         rows.extend(_nexar_rows(Path(nexar_dir), nexar_limit))
     _write_manifest(path, rows)
     print(f'{path}: {len(rows)} rows to fill in (label, event_seconds, dashcam)')
+    if suggest:
+        print(f'{_still_to_fill(rows)} rows still need label, event_seconds and dashcam')
+        print('Next: fill them in (open manifest.csv in a spreadsheet), then run freeze')
     return rows
 
 
@@ -1016,10 +1101,12 @@ def main(argv=None) -> None:
     parser.add_argument('--nexar', type=Path, help='draft: Nexar data folder (as eval/nexar.py fetch writes it)')
     parser.add_argument('--nexar-limit', type=int, help='draft: at most this many Nexar negatives')
     parser.add_argument('--force', action='store_true', help='draft/freeze: overwrite the manifest or lock')
+    parser.add_argument('--suggest', action='store_true',
+                        help='draft: run analyze.py on each own video and write its moments into notes')
     parser.add_argument('--analyzer', type=Path,
-                        help='measure: analyzer folder holding analyze.py (default: this checkout; '
+                        help='measure/draft --suggest: analyzer folder holding analyze.py (default: this checkout; '
                              'point it at an older checkout to score an earlier version)')
-    parser.add_argument('--python', help='measure: Python that runs analyze.py (default: this one)')
+    parser.add_argument('--python', help='measure/draft --suggest: Python that runs analyze.py (default: this one)')
     parser.add_argument('--no-detect', action='store_true', help='measure: pass --no-detect to analyze.py')
     parser.add_argument('--labels', type=Path, help='measure/score: labels CSV (file,kind,event_seconds,source)')
     parser.add_argument('--cache', type=Path, default=DEFAULT_CACHE, help='measure/score: results cache')
@@ -1038,7 +1125,8 @@ def main(argv=None) -> None:
     elif args.command == 'score':
         score_set(args.data, args.window, args.results)
     elif args.command == 'draft':
-        draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force)
+        draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force,
+              args.suggest, args.analyzer, args.python)
     elif args.command == 'freeze':
         freeze(args.data, args.force)
     elif args.command == 'measure':
