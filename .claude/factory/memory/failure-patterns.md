@@ -511,3 +511,9 @@ Symptom: an eval cache keyed on `analyze.py --version` mixes versions. Cause: si
 Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS risk model. Cause: analyze.py --version prints detect-X+badas-open, but results made without the model (no CUDA or badas, or --no-detect) report the base version detect-X, so the folder written to and the folder looked up in differ. Fix: write and look up with the same key, the version the host will report, found from `analyze.py --risk-check` (base version when it prints unavailable) before any clip runs.
 
 *2026-12-18, from FAC-445, approved in the Inbox.*
+
+## On the factory machine, `dotnet test` for desktop_worker builds (only .NET 10 is instal...
+
+On the factory machine, `dotnet test` for desktop_worker builds (only .NET 10 is installed, so set DOTNET_ROLL_FORWARD=Major), but Smart App Control blocks loading the built DLLs (0x800711C7) wherever they are written. Building inside the checkout would also dirty it (bin/obj are not gitignored). Take .NET test evidence from the PR's CI 'Desktop worker (.NET)' job (`gh run view <run> --job <job> --log`).
+
+*2026-12-20, from FAC-493, approved in the Inbox.*

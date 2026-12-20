@@ -919,3 +919,51 @@ On the factory's RTX 5070 Ti, sending 16 full-size 1080p frames per model.predic
 To compare analyzer versions without touching the QA checkout, git archive each ref's desktop_worker/analyzer into the run folder, copy detect-2.0.pt into each copy, and diff the result lines minus analysis_seconds and artifact paths; ultralytics prints a 'half is deprecated' WARNING line on stdout, which the worker's AnalyzerProtocol.Parse ignores, so parse only the last line.
 
 *2026-12-19, from FAC-456, approved in the Inbox.*
+
+## Since FAC-454/456 the analyzer calls model.predict with a list of frames (batched, BATC...
+
+Since FAC-454/456 the analyzer calls model.predict with a list of frames (batched, BATCH_SIZE) from both DetectionSampler and TrackSampler; a fake YOLO model in a QA harness must accept a list and return one prediction per frame, or the run fails with 'The detector returned N results for M frames'.
+
+*2026-12-20, from FAC-439, approved in the Inbox.*
+
+## desktop_worker/analyzer/test_eval_golden_score.py pins eval/RESULTS.md to end with the...
+
+desktop_worker/analyzer/test_eval_golden_score.py pins eval/RESULTS.md to end with the empty golden section; any card that commits golden numbers or changes render_section's empty output must update that test in the same PR.
+
+*2026-12-20, from FAC-492, approved in the Inbox.*
+
+## Analyzer QA can run new tests against the base code without touching the checkout: `git...
+
+Analyzer QA can run new tests against the base code without touching the checkout: `git archive origin/dev desktop_worker/analyzer | tar -x -C <run>/base`, copy the new test file in, and run it with .work/analyzer-venv's python. On Windows, `icacls <dir> /deny %USERNAME%:(WD,AD)` produces a real, unmocked OSError on file creation.
+
+*2026-12-20, from FAC-491, approved in the Inbox.*
+
+## The system python on the factory host has no numpy, so the analyzer suite fails to impo...
+
+The system python on the factory host has no numpy, so the analyzer suite fails to import there; run `python -m unittest discover -p "test_*.py"` in desktop_worker/analyzer with .work/analyzer-venv/Scripts/python.exe instead (all 471 tests pass).
+
+*2026-12-20, from FAC-502, approved in the Inbox.*
+
+## Analyzer eval CLIs (eval/nexar.py, eval/golden.py) can be QA'd end to end without huggi...
+
+Analyzer eval CLIs (eval/nexar.py, eval/golden.py) can be QA'd end to end without huggingface_hub by putting a stand-in huggingface_hub package on PYTHONPATH for a subprocess run of the real CLI; the factory analyzer venv lacks huggingface_hub, so the unfaked splits/fetch commands fail there with ModuleNotFoundError.
+
+*2026-12-20, from FAC-502, approved in the Inbox.*
+
+## To run the real analyzer offline in QA, copy desktop_worker/analyzer out of the checkou...
+
+To run the real analyzer offline in QA, copy desktop_worker/analyzer out of the checkout, drop in the pinned detect-2.0.pt from C:\tmp\fac456\base\desktop_worker\analyzer (sha256 matches fetch-weights.sh), and run it with C:\v456\Scripts\python.exe (torch+ultralytics); the factory analyzer venv cannot and huggingface.co is host-guarded.
+
+*2026-12-20, from FAC-503, approved in the Inbox.*
+
+## golden.py draft tags Nexar rows by comparing the --nexar-split string literally (split...
+
+golden.py draft tags Nexar rows by comparing the --nexar-split string literally (split == 'train'), so on Windows 'Train' or 'train/' reads the train folder but tags it nexar-heldout. Check spellings of train when testing anything that relies on that tag.
+
+*2026-12-20, from FAC-502, approved in the Inbox.*
+
+## Run the analyzer tests (python -m unittest discover -p "test_*.py" in desktop_worker/an...
+
+Run the analyzer tests (python -m unittest discover -p "test_*.py" in desktop_worker/analyzer) with the factory venv at .work/analyzer-venv/Scripts/python.exe. The default python has no numpy or cv2, so about 12 test modules fail to import. That is the wrong interpreter, not missing torch.
+
+*2026-12-20, from FAC-504, approved in the Inbox.*
