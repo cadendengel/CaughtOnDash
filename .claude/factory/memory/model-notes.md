@@ -91,3 +91,9 @@ Analyzer cards can be written against main's analyzer version while origin/dev h
 A builder's 'Improvement' finding filed as its own card (here FAC-477) can merge to dev while the original card is still open; before fixing a finding in place, check git log origin/dev for that card, and measure speed criteria against the current origin/dev base.
 
 *2026-12-18, from FAC-456, approved in the Inbox.*
+
+## The factory's plan check rejects any angle-bracket placeholder such as '<engine path>'...
+
+The factory's plan check rejects any angle-bracket placeholder such as '<engine path>' or '<reason>' anywhere in a task, including decisions and data fields; write concrete example names instead.
+
+*2026-12-20, from FAC-491, approved in the Inbox.*
