@@ -475,7 +475,7 @@ def closest_approach(capture, model, device: str, moment: dict, metadata: dict, 
         chunk = read[start:start + detection.BATCH_SIZE]
         predictions.extend(zip(chunk, model.predict(
             [frame for frame, _ in chunk], conf=detection.DEFAULT_CONFIDENCE, device=device,
-            half=(device == 'cuda'), verbose=False)))
+            half=(device == 'cuda'), verbose=False, **detection.predict_imgsz(model))))
 
     seen = []
     for (frame, at), prediction in predictions:

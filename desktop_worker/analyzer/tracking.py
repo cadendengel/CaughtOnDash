@@ -216,7 +216,7 @@ class TrackSampler:
         batch, self._queue = self._queue, []
         results = list(self.model.predict(
             [frame for _, frame, _ in batch], conf=detection.DEFAULT_CONFIDENCE, device=self.device,
-            half=(self.device == 'cuda'), verbose=False))
+            half=(self.device == 'cuda'), verbose=False, **detection.predict_imgsz(self.model)))
         if len(results) != len(batch):
             # Zipping a short list would shift every later box onto the wrong time.
             raise RuntimeError(f'The detector returned {len(results)} results for {len(batch)} frames.')
