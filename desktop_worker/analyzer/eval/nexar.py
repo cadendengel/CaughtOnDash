@@ -17,9 +17,15 @@ fault; the report says what share of positives had any jolt at all.
 
 Three steps, each resumable:
 
-    python eval/nexar.py fetch   [--limit N]   # download (needs Hugging Face access)
+    python eval/nexar.py fetch   [--split NAME] [--limit N]
+                                               # download one split (default train;
+                                               # needs Hugging Face access)
     python eval/nexar.py measure [--workers N] # one pass over the video; cached
     python eval/nexar.py score   [--window S]  # instant, re-run freely
+
+measure and score read the train split. `python eval/nexar.py splits` lists the
+splits the dataset repo holds (folders with positive/ and negative/
+metadata.csv), for golden.py draft --nexar-split.
 
 Data lives outside the repo (default ~/datasets/nexar). Nexar's licence forbids
 re-identifying people or vehicles: never run plate reading on these clips.
@@ -104,14 +110,14 @@ def read_labels(data: Path, split: str = 'train') -> list[dict]:
 
 # --- Fetch ------------------------------------------------------------------
 
-def fetch(data: Path, limit: int | None) -> None:
+def fetch(data: Path, limit: int | None, split: str = 'train') -> None:
     from huggingface_hub import hf_hub_download, snapshot_download
 
     data.mkdir(parents=True, exist_ok=True)
     for label in CLASSES:
-        hf_hub_download(REPO_ID, f'train/{label}/metadata.csv', repo_type='dataset', local_dir=data)
+        hf_hub_download(REPO_ID, f'{split}/{label}/metadata.csv', repo_type='dataset', local_dir=data)
 
-    clips = read_labels(data)
+    clips = read_labels(data, split)
     chosen = []
     for label in CLASSES:
         of_label = [c for c in clips if c['label'] == label]
@@ -120,6 +126,32 @@ def fetch(data: Path, limit: int | None) -> None:
     print(f'Fetching {len(patterns)} clips into {data} ...')
     snapshot_download(REPO_ID, repo_type='dataset', local_dir=data, allow_patterns=patterns, max_workers=8)
     print('Done.')
+
+
+# --- Splits -----------------------------------------------------------------
+
+GATED_MESSAGE = ('Nexar is gated: accept its terms at https://huggingface.co/datasets/' + REPO_ID
+                 + ' and run `hf auth login`')
+
+
+def splits() -> list[str]:
+    """Top-level folders of the dataset repo holding both classes' metadata.csv."""
+    from huggingface_hub import list_repo_files
+
+    found: dict[str, set[str]] = {}
+    for name in list_repo_files(REPO_ID, repo_type='dataset'):
+        parts = name.split('/')
+        if len(parts) == 3 and parts[1] in CLASSES and parts[2] == 'metadata.csv':
+            found.setdefault(parts[0], set()).add(parts[1])
+    return sorted(top for top, classes in found.items() if classes == set(CLASSES))
+
+
+def _gated(error: BaseException) -> bool:
+    """A gated-repo or unauthorised error from huggingface_hub, told apart by
+    duck typing so no particular huggingface_hub version's layout is assumed."""
+    if type(error).__name__ == 'GatedRepoError':
+        return True
+    return getattr(getattr(error, 'response', None), 'status_code', None) in (401, 403)
 
 
 # --- Measure ----------------------------------------------------------------
@@ -298,14 +330,28 @@ def score(data: Path, window: float) -> None:
 
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('command', choices=('fetch', 'measure', 'score'))
+    parser.add_argument('command', choices=('fetch', 'splits', 'measure', 'score'))
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--limit', type=int, help='fetch: clips per class (default all)')
+    parser.add_argument('--split', default='train', help='fetch: dataset split folder (default train)')
     parser.add_argument('--workers', type=int, default=max(1, (os.cpu_count() or 2) // 2))
     parser.add_argument('--window', type=float, default=1.0, help='score: seconds either side of the event')
     args = parser.parse_args(argv)
     if args.command == 'fetch':
-        fetch(args.data, args.limit)
+        fetch(args.data, args.limit, args.split)
+    elif args.command == 'splits':
+        try:
+            names = splits()
+        except Exception as error:
+            if not _gated(error):
+                raise
+            print(GATED_MESSAGE, file=sys.stderr)
+            raise SystemExit(1) from None
+        if not names:
+            print('no split holds both positive/metadata.csv and negative/metadata.csv', file=sys.stderr)
+            raise SystemExit(1)
+        for name in names:
+            print(name)
     elif args.command == 'measure':
         measure(args.data, args.workers)
     else:

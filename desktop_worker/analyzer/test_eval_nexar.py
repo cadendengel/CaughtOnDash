@@ -4,11 +4,17 @@ The scoring is checked on hand-built records; measurement on a small synthetic
 clip whose camera pans steadily and is knocked once, at 3 s.
 """
 
+import contextlib
 import importlib.util
+import io
 import os
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -57,6 +63,115 @@ class LabelTests(unittest.TestCase):
         for clip in heldout:
             self.assertEqual(Path(clip['path']).parent, data / 'heldout' / clip['label'])
         self.assertNotIn('split', heldout[0]['extra'])
+
+
+def _fake_hub(**functions):
+    """huggingface_hub is not installed in CI: stand in a module for one test."""
+    module = types.ModuleType('huggingface_hub')
+    for name, fn in functions.items():
+        setattr(module, name, fn)
+    return mock.patch.dict(sys.modules, {'huggingface_hub': module})
+
+
+def _main(argv):
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            nexar.main(argv)
+        except SystemExit as exit_:
+            code = exit_.code
+    return code, out.getvalue(), err.getvalue()
+
+
+class HubError(Exception):
+    def __init__(self, status):
+        super().__init__(f'{status} Client Error')
+        self.response = SimpleNamespace(status_code=status)
+
+
+class GatedRepoError(Exception):
+    pass
+
+
+class SplitsTests(unittest.TestCase):
+    FILES = ['train/positive/metadata.csv', 'train/negative/metadata.csv', 'test/positive/metadata.csv',
+             'test/negative/metadata.csv', 'test/positive/1.mp4', 'x/positive/metadata.csv']
+
+    def test_lists_folders_holding_both_classes_metadata(self):
+        calls = []
+
+        def list_repo_files(repo_id, repo_type=None):
+            calls.append((repo_id, repo_type))
+            return list(self.FILES)
+
+        with _fake_hub(list_repo_files=list_repo_files):
+            code, out, err = _main(['splits'])
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), ['test', 'train'])
+        self.assertEqual(calls, [(nexar.REPO_ID, 'dataset')])
+
+    def test_an_unauthorised_or_gated_repo_explains_how_to_get_access(self):
+        for error in (HubError(401), HubError(403), GatedRepoError('gated')):
+            def list_repo_files(repo_id, repo_type=None, error=error):
+                raise error
+
+            with self.subTest(error=repr(error)), _fake_hub(list_repo_files=list_repo_files):
+                code, out, err = _main(['splits'])
+                self.assertEqual(code, 1)
+                self.assertIn('accept its terms', err)
+                self.assertIn('hf auth login', err)
+                self.assertIn('huggingface.co/datasets/nexar-ai/nexar_collision_prediction', err)
+                self.assertNotIn('Traceback', err)
+                self.assertEqual(out, '')
+
+    def test_other_errors_are_not_mistaken_for_gating(self):
+        def list_repo_files(repo_id, repo_type=None):
+            raise HubError(500)
+
+        with _fake_hub(list_repo_files=list_repo_files), self.assertRaises(HubError):
+            _main(['splits'])
+
+    def test_no_complete_split_exits_1(self):
+        with _fake_hub(list_repo_files=lambda repo_id, repo_type=None: ['x/positive/metadata.csv']):
+            code, out, err = _main(['splits'])
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('no split', err)
+
+
+class FetchTests(unittest.TestCase):
+    def _fetch(self, argv):
+        downloaded, snapshots = [], []
+
+        def hf_hub_download(repo_id, filename, repo_type=None, local_dir=None):
+            downloaded.append(filename)
+            label = filename.split('/')[1]
+            target = Path(local_dir) / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f'file_name,time_of_event\n{label}1.mp4,5.0\n{label}2.mp4,6.0\n', encoding='utf-8')
+
+        def snapshot_download(repo_id, repo_type=None, local_dir=None, allow_patterns=None, max_workers=None):
+            snapshots.append(list(allow_patterns))
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                _fake_hub(hf_hub_download=hf_hub_download, snapshot_download=snapshot_download):
+            code, _, err = _main(['fetch', '--data', tmp] + argv)
+        self.assertEqual(code, 0, err)
+        return downloaded, snapshots
+
+    def test_fetch_downloads_the_named_split(self):
+        downloaded, snapshots = self._fetch(['--split', 'test', '--limit', '1'])
+
+        self.assertEqual(downloaded, ['test/positive/metadata.csv', 'test/negative/metadata.csv'])
+        self.assertEqual(snapshots, [['test/positive/positive1.mp4', 'test/negative/negative1.mp4']])
+
+    def test_fetch_defaults_to_train(self):
+        downloaded, snapshots = self._fetch([])
+
+        self.assertEqual(downloaded, ['train/positive/metadata.csv', 'train/negative/metadata.csv'])
+        self.assertEqual(len(snapshots[0]), 4)
+        self.assertTrue(all(p.startswith('train/') for p in snapshots[0]))
 
 
 class OutcomeTests(unittest.TestCase):
