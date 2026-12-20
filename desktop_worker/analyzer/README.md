@@ -101,7 +101,10 @@ faster than the PyTorch weights. It is off by default.
 
 If TensorRT is missing or the build fails, the analyzer prints one
 `TensorRT engine unavailable: ...` line to stderr and runs `detect-2.0.pt` as
-usual. The report's `detection.model` shows which file ran.
+usual. The report's `detection.model` shows which file ran. A failed build
+leaves a file named like the engine plus `.failed` beside the weights, so later
+jobs use `detect-2.0.pt` at once instead of repeating the build; delete that
+file (or upgrade TensorRT / change GPU) to retry the build.
 
 ## Point the worker at it
 
