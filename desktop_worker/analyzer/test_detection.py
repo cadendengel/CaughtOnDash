@@ -1104,3 +1104,164 @@ class LoadModelTensorRTTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self._load({'ANALYZER_TENSORRT': '1'})
         self.assertEqual(_FakeYolo.exports, [])
+
+    # Failed-build marker
+    def _failing_export(self):
+        def boom(self, **kwargs):
+            _FakeYolo.exports.append(kwargs)
+            raise RuntimeError('out of memory')
+        return mock.patch.object(_FakeYolo, 'export', boom)
+
+    def _failed_files(self):
+        return [name for name in os.listdir(self.dir) if name.endswith('.failed')]
+
+    def test_a_failed_build_writes_the_marker_with_the_reason(self):
+        with self._failing_export():
+            (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(
+            err, 'TensorRT engine unavailable: out of memory; using detect-2.0.pt\n')
+        self.assertFalse(os.path.exists(self.engine))
+        with open(self.engine + '.failed') as handle:
+            self.assertEqual(handle.read(), 'out of memory')
+
+    def test_the_marker_holds_a_one_line_reason(self):
+        def boom(self, **kwargs):
+            raise RuntimeError('line one\n  line two')
+        with mock.patch.object(_FakeYolo, 'export', boom):
+            self._load({'ANALYZER_TENSORRT': '1'})
+        with open(self.engine + '.failed') as handle:
+            self.assertEqual(handle.read(), 'line one line two')
+
+    def test_a_missing_imgsz_also_writes_the_marker(self):
+        def init(self, path, task=None):
+            self.path = path
+            self.task = task
+            self.overrides = {}
+            self.model = types.SimpleNamespace(args={})
+            _FakeYolo.built.append(path)
+        with mock.patch.object(_FakeYolo, '__init__', init):
+            self._load({'ANALYZER_TENSORRT': '1'})
+        with open(self.engine + '.failed') as handle:
+            self.assertIn('imgsz', handle.read())
+
+    def test_a_later_load_skips_the_build_when_the_marker_exists(self):
+        with self._failing_export():
+            self._load({'ANALYZER_TENSORRT': '1'})
+            _FakeYolo.built = []
+            (model, device), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(len(_FakeYolo.exports), 1)
+        self.assertEqual(_FakeYolo.built, [self.weights])
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(device, 'cuda')
+        lines = err.splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('TensorRT engine unavailable: '))
+        self.assertIn('out of memory', lines[0])
+        self.assertIn(os.path.basename(self.engine) + '.failed', lines[0])
+        self.assertTrue(lines[0].endswith('; using detect-2.0.pt'))
+
+    def test_deleting_the_marker_allows_one_new_attempt(self):
+        with self._failing_export():
+            self._load({'ANALYZER_TENSORRT': '1'})
+            os.remove(self.engine + '.failed')
+            self._load({'ANALYZER_TENSORRT': '1'})
+            self.assertEqual(len(_FakeYolo.exports), 2)
+            self._load({'ANALYZER_TENSORRT': '1'})
+            self.assertEqual(len(_FakeYolo.exports), 2)
+        os.remove(self.engine + '.failed')
+        (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(len(_FakeYolo.exports), 3)
+        self.assertEqual(model.path, self.engine)
+        self.assertEqual(err, '')
+
+    def test_another_tensorrt_version_ignores_the_marker_and_has_its_own(self):
+        with self._failing_export():
+            self._load({'ANALYZER_TENSORRT': '1'})
+            self._load({'ANALYZER_TENSORRT': '1'}, tensorrt='10.10.1')
+        self.assertEqual(len(_FakeYolo.exports), 2)
+        self.assertEqual(
+            set(self._failed_files()),
+            {os.path.basename(self.engine) + '.failed',
+             os.path.basename(self.engine).replace('trt10.9.0', 'trt10.10.1') + '.failed'})
+        (model, _), _ = self._load({'ANALYZER_TENSORRT': '1'}, tensorrt='10.11.0')
+        self.assertEqual(len(_FakeYolo.exports), 3)
+        self.assertTrue(model.path.endswith('.trt10.11.0.engine'))
+
+    def test_an_existing_engine_wins_over_the_marker(self):
+        for path, text in ((self.engine, 'engine'), (self.engine + '.failed', 'out of memory')):
+            with open(path, 'w') as handle:
+                handle.write(text)
+        (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(model.path, self.engine)
+        self.assertEqual(_FakeYolo.exports, [])
+        self.assertEqual(err, '')
+
+    def test_a_marker_write_failure_never_fails_the_job(self):
+        real_open = open
+
+        def fake_open(path, *args, **kwargs):
+            if str(path).endswith('.failed'):
+                raise OSError('read-only')
+            return real_open(path, *args, **kwargs)
+        with self._failing_export(), mock.patch('builtins.open', fake_open):
+            (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(
+            err, 'TensorRT engine unavailable: out of memory; using detect-2.0.pt\n')
+        self.assertEqual(self._failed_files(), [])
+
+    def test_an_empty_marker_still_skips_the_build_with_unknown_reason(self):
+        with open(self.engine + '.failed', 'w'):
+            pass
+        (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(_FakeYolo.exports, [])
+        self.assertEqual(_FakeYolo.built, [self.weights])
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertIn('unknown', err)
+
+    def test_an_unreadable_marker_still_skips_the_build(self):
+        with open(self.engine + '.failed', 'wb') as handle:
+            handle.write(b'\xff\xfe\x00bad')
+        (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(_FakeYolo.exports, [])
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(len(err.splitlines()), 1)
+
+    def test_failures_before_the_build_write_no_marker(self):
+        self._load({'ANALYZER_TENSORRT': '1'}, tensorrt=None)
+        self.assertEqual(self._failed_files(), [])
+
+        class NoGpu:
+            class cuda:
+                @staticmethod
+                def get_device_name(index):
+                    raise RuntimeError('no gpu')
+        modules = {'ultralytics': types.SimpleNamespace(YOLO=_FakeYolo), 'torch': NoGpu,
+                   'tensorrt': types.SimpleNamespace(__version__='10.9.0')}
+        with mock.patch.dict(sys.modules, modules), \
+                mock.patch.dict(os.environ, {'ANALYZER_TENSORRT': '1'}), \
+                mock.patch.object(detection, 'resolve_device', return_value='cuda'), \
+                contextlib.redirect_stderr(io.StringIO()):
+            detection.load_model(self.weights)
+        self.assertEqual(self._failed_files(), [])
+
+    def test_a_failing_engine_load_writes_no_marker(self):
+        with open(self.engine, 'w') as handle:
+            handle.write('corrupt')
+        real_init = _FakeYolo.__init__
+
+        def init(self, path, task=None):
+            if path.endswith('.engine'):
+                raise RuntimeError('bad engine')
+            real_init(self, path, task)
+        with mock.patch.object(_FakeYolo, '__init__', init):
+            self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertEqual(self._failed_files(), [])
+
+    def test_off_and_cpu_write_no_marker(self):
+        with self._failing_export():
+            self._load()
+            self._load({'ANALYZER_TENSORRT': 'true'})
+            self._load({'ANALYZER_TENSORRT': '1'}, device='cpu')
+        self.assertEqual(self._failed_files(), [])

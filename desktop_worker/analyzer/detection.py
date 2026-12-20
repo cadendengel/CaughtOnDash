@@ -540,20 +540,45 @@ def _tensorrt_model(YOLO, model_name: str):
     engine = f'{stem}.{slug}.trt{tensorrt.__version__}.engine'
 
     if not os.path.exists(engine):
-        weights = YOLO(model_name)
-        # Build at the size the checkpoint was trained at: an engine at another
-        # size would change what the model sees.
-        args = getattr(weights, 'overrides', None) or getattr(weights.model, 'args', None) or {}
-        imgsz = args.get('imgsz') if hasattr(args, 'get') else None
-        if not imgsz:
-            raise RuntimeError('the checkpoint does not record its training imgsz')
-        built = weights.export(
-            format='engine', half=True, dynamic=True, batch=BATCH_SIZE, imgsz=imgsz)
-        if not isinstance(built, str):
-            built = f'{stem}.engine'
-        os.replace(built, engine)
+        # A build that failed once (it can take minutes to fail, e.g. out of
+        # memory) is not retried on every load: the marker records the reason
+        # and deleting it allows a new attempt.
+        marker = engine + '.failed'
+        if os.path.exists(marker):
+            try:
+                with open(marker, encoding='utf-8') as handle:
+                    reason = ' '.join(handle.read().split())
+            except (OSError, ValueError):
+                reason = ''
+            raise RuntimeError(
+                f'an earlier build failed ({reason or "unknown"}); '
+                f'delete {os.path.basename(marker)} to retry')
+        try:
+            _build_engine(YOLO, model_name, stem, engine)
+        except Exception as error:
+            try:
+                with open(marker, 'w', encoding='utf-8') as handle:
+                    handle.write(' '.join(str(error).split()))
+            except OSError:
+                pass   # the marker is only an optimisation; never fail the job
+            raise
 
     return _tagged(YOLO(engine, task='detect'), engine)
+
+
+def _build_engine(YOLO, model_name: str, stem: str, engine: str) -> None:
+    weights = YOLO(model_name)
+    # Build at the size the checkpoint was trained at: an engine at another
+    # size would change what the model sees.
+    args = getattr(weights, 'overrides', None) or getattr(weights.model, 'args', None) or {}
+    imgsz = args.get('imgsz') if hasattr(args, 'get') else None
+    if not imgsz:
+        raise RuntimeError('the checkpoint does not record its training imgsz')
+    built = weights.export(
+        format='engine', half=True, dynamic=True, batch=BATCH_SIZE, imgsz=imgsz)
+    if not isinstance(built, str):
+        built = f'{stem}.engine'
+    os.replace(built, engine)
 
 
 # Frames handed to model.predict at once. Per-frame calls left the GPU about 18%
