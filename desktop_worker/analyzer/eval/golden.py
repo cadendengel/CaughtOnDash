@@ -3,9 +3,10 @@
 Every threshold in moments.py rests on one real collision, and the app's
 moment labels only judge moments the analyzer already listed. The golden set
 is the project's own clips (plus hand-typed BADAS 3 DCA clips and Nexar
-ordinary-driving negatives), each labelled once by a person, then frozen.
+clips), each labelled once by a person, then frozen.
 
-    python eval/golden.py draft  --videos VDIR [--moment-labels CSV] [--nexar NDIR --nexar-limit N]
+    python eval/golden.py draft  --videos VDIR [--moment-labels CSV]
+                                 [--nexar NDIR [--nexar-split SPLIT] --nexar-limit N]
     python eval/golden.py freeze [--force]   # SHA-256 of manifest.csv and every clip
     python eval/golden.py verify             # refuses a set that changed since freeze
     python eval/golden.py measure [--analyzer ADIR] [--python EXE] [--no-detect]
@@ -24,11 +25,17 @@ threshold chosen by looking at its results makes every later score on it
 meaningless.
 
 Manifest columns: clip_id, path, source, label, event_seconds, dashcam, notes.
-source is own, badas-dca or nexar-negative; label is collision, near_miss,
-hard_brake or ordinary; event_seconds (seconds into the clip) is required for
-the three event labels and empty for ordinary; dashcam is yes or no; path is
-relative to the data folder or absolute. BADAS was trained on Nexar, so Nexar
-clips may only be ordinary negatives.
+source is own, badas-dca, nexar-negative, nexar-heldout or nexar-train;
+label is collision, near_miss, hard_brake or ordinary; event_seconds (seconds
+into the clip) is required for the three event labels and empty for ordinary;
+dashcam is yes or no; path is relative to the data folder or absolute.
+nexar-negative (what --nexar alone drafts: train negatives) must be ordinary.
+Nexar may supply positives only as nexar-heldout or nexar-train, which
+draft --nexar-split SPLIT writes: k collision rows at Nexar's time_of_event
+and k ordinary rows from that split, tagged nexar-train for the train split
+and nexar-heldout for any other. BADAS-Open and BADAS 3 were trained on
+Nexar's train split, so nexar-train numbers are not comparable for those
+models.
 
 Scoring the analyzer on labelled clips (measure and score) is a separate step
 with its own, simpler labels CSV (columns file, kind, event_seconds, source):
@@ -41,8 +48,9 @@ Labels CSV, one row per clip:
     clip03.mp4,ordinary,,own
 
 `kind` is crash, near_miss or ordinary; `event_seconds` is blank for ordinary.
-Any row whose source starts with "nexar" and contains "train" is refused:
-BADAS was trained on those clips, so they cannot judge it.
+In this labels CSV (not the manifest), any row whose source starts with
+"nexar" and contains "train" is refused: BADAS was trained on those clips, so
+they cannot judge it.
 
 Two steps, each resumable:
 
