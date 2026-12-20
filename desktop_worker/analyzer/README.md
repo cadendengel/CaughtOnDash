@@ -493,10 +493,15 @@ the licence on Hugging Face and sign in with `hf auth login` first.
 
 ```bash
 ./.venv/bin/pip install -r eval/requirements-eval.txt
+python eval/nexar.py splits           # the splits the dataset holds (folders with positive/ and negative/ metadata.csv)
 python eval/nexar.py fetch            # ~31 GB into ~/datasets/nexar; --limit N per class to start small
+python eval/nexar.py fetch --split NAME --limit N   # another split, into ~/datasets/nexar/NAME
 python eval/nexar.py measure          # one pass over the video, cached per clip
 python eval/nexar.py score            # hit rate and false alarms per jolt threshold
 ```
+
+`measure` and `score` read the train split. Without access, `splits` prints how
+to get it (accept the terms, then `hf auth login`) and exits 1.
 
 The licence forbids re-identifying people or vehicles: never run plate reading
 on these clips.
@@ -530,8 +535,8 @@ stay outside the repo: uploads carry other people's plates and the uploader's
 location.
 
 **Golden set.** `eval/golden.py` keeps a held-out, hand-labelled set of the
-project's own clips (plus BADAS 3 DCA clips typed in by hand and Nexar
-ordinary-driving negatives) in `manifest.csv`, with columns `clip_id, path,
+project's own clips (plus BADAS 3 DCA clips typed in by hand and Nexar clips)
+in `manifest.csv`, with columns `clip_id, path,
 source, label, event_seconds, dashcam, notes`. The set stays outside the repo
 (default `~/datasets/golden`, or `--data DIR`): own uploads and their incident
 times are private evidence, so never commit a clip, the manifest, the lock or a
@@ -540,6 +545,7 @@ clip id. Never tune thresholds on this set; it only measures a change once made.
 ```bash
 python eval/golden.py draft --videos VDIR                        # one row per video, to fill in
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
+python eval/golden.py draft --videos VDIR --nexar ~/datasets/nexar --nexar-split test --nexar-limit 100 --force
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze
 python eval/golden.py measure                                    # runs analyze.py on each clip, caches the moments
@@ -577,6 +583,18 @@ time.
 
 `--moment-labels` takes the output of `manage.py export_moment_labels` and
 matches its `video_id` to a clip named `<video_id>.mp4`: a single `incident`
-verdict pre-fills a collision at that time. Nexar may only supply `ordinary`
-negatives, because BADAS was trained on Nexar. `freeze` refuses an unfilled
+verdict pre-fills a collision at that time.
+
+`--nexar NDIR` alone appends Nexar train negatives as `ordinary` rows with
+source `nexar-negative` (a `nexar-negative` row must stay `ordinary`).
+`--nexar-split SPLIT` instead appends k positives and k negatives from one split
+(as `nexar.py fetch --split SPLIT` wrote it), k being the smallest of
+`--nexar-limit`, the positives on disk with a `time_of_event` and the negatives
+on disk. Positives become `collision` rows at their `time_of_event` (noted
+"nexar positive (collision or near-miss)"); positives without a time are
+skipped and counted. Rows from the train split get source `nexar-train`, any
+other split `nexar-heldout`. BADAS-Open and BADAS 3 were trained on Nexar's
+train split, so `nexar-train` numbers are not comparable for those models: use
+a held-out split (see `nexar.py splits`). A split with nothing to draft is
+refused with "no labelled Nexar clips on disk". `freeze` refuses an unfilled
 manifest; anything that measures or scores the set should call `verify` first.
