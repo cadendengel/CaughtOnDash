@@ -66,9 +66,74 @@ if the video risk model cannot run on this host and `RequireRiskModel` is true
 (the default), it stays online but takes no jobs and logs why. Set it to `false`
 to keep a Mac or CPU host analyzing without the risk score.
 
+## The window
+
+Both hosts (the WPF window on Windows, the Avalonia window on macOS) show the
+same two-column window: one grouped queue on the left, and **Now running** and
+**Activity** stacked on the right.
+
+**Nothing runs until you press Connect.** The worker does not start when the
+app launches. The header has one switch: **Connect** while disconnected,
+**Disconnect** while connected. Until you connect, the worker polls for no jobs
+and sends no heartbeats; the queue list still loads and refreshes, so you can
+review uploads before connecting. The one other way to connect is **Queue for
+analysis**: approving videos while disconnected connects the worker so the batch
+does not sit there.
+
+The queue groups every video into four bands:
+
+| Group | What is in it |
+|---|---|
+| **Running** | The video being analyzed (shown as `Stuck` if its worker went quiet) |
+| **Queued** | Approved videos waiting their turn, run top to bottom |
+| **Needs review** | Uploads nobody has approved yet; nothing runs until you start them |
+| **Failed** | Videos whose analysis failed |
+
+Tick the rows you want, then use the action bar under the list:
+
+- **Select all** / **Clear** — tick or untick every row.
+- **Preview** — opens the highlighted row's video in your browser (with no row
+  highlighted, the first ticked row, then the first row of the list).
+- **Up** / **Down** — move the ticked videos one place within their group. They
+  apply when the ticks are all in **Queued** or all in **Needs review**; the new
+  order is sent to the backend and decides the run order.
+- **Skip** — rejects the ticked videos: they are never analyzed.
+- **Queue for analysis** — approves the ticked videos and queues them. For
+  ticked **Failed** videos the button reads *Retry*, and it shows the count of
+  ticked videos (for example `Queue 3 for analysis`).
+
+**Skip** and **Queue for analysis** appear when the ticks are in **Needs
+review** or **Failed**.
+
+The header above the list has three more buttons: **Free stuck** (puts videos
+back in the queue when the worker that claimed them has gone quiet), **Requeue outdated** (queues videos
+analyzed by an older analyzer version again) and **Refresh** (reloads the queue
+now).
+
+The queue refreshes by itself every 10 seconds, and your ticks and highlighted
+row survive a refresh.
+
+The **Now running** card shows the job's name, stage and progress bar only while
+a job is running. Otherwise it says one of:
+
+- `Not connected. Nothing runs until you connect.`
+- `Connected, waiting for a job.`
+- `Worker is not configured.` (the backend URL or API token is missing)
+
 ## How a job flows
 
-1. Poll `/api/videos/worker/jobs/next/` every 15 seconds
+0. **Approval.** An upload starts under **Needs review**
+   (`approval_status` `pending_review`). It is not claimable until someone
+   queues it — from the window (**Queue for analysis**, which calls
+   `POST /api/videos/worker/jobs/<uuid:job_id>/approval/` with the worker token)
+   or with the site's owner/admin approve control. Only approved videos are
+   returned by `/api/videos/worker/jobs/next/`, in the priority order set by
+   **Up** / **Down** (`POST /api/videos/worker/jobs/reorder/`). A skipped
+   (rejected) video is never returned.
+
+While connected, the worker then runs:
+
+1. Poll `/api/videos/worker/jobs/next/` every 15 seconds (only while connected)
 2. Claim it — the backend rejects a second claim on the same job
 3. Download the video to a temp working directory, hashing it as it arrives
 4. Run the analyzer, forwarding progress to the backend as it goes
@@ -78,7 +143,12 @@ to keep a Mac or CPU host analyzing without the risk score.
 7. Delete the downloaded file and the evidence images, including after a failure
 
 A heartbeat goes out every 10 seconds throughout, carrying the current stage and
-progress. A worker that dies mid-job leaves its video in `processing`; the
+progress. It is sent over the WebSocket `/ws/worker/`, authenticated with the
+bearer token in the `Authorization` header. When the socket cannot deliver (it
+cannot connect, or the backend does not acknowledge the beat), the worker falls
+back to `POST /api/videos/worker/heartbeat/` for that beat and retries the
+socket later with a growing delay. If the socket is rejected (close code 4401,
+or a 401/403 on connect) the worker keeps using HTTP until you disconnect. A worker that dies mid-job leaves its video in `processing`; the
 backend treats that as stale after two minutes (`STALE_PROCESSING_MINUTES` in
 `backend/apps/videos/worker_services.py`) and lets it be re-queued.
 
@@ -140,4 +210,7 @@ system Python instead of the venv.
 
 **The queue is always empty** — a video only becomes claimable once its upload
 completes (`status='ready'`). A record whose upload failed stays `pending` and
-is skipped.
+is skipped. A ready upload is also not claimable until it is approved: look
+under **Needs review** in the window and queue it with **Queue for analysis**.
+A video you skipped (rejected) is never claimed. Also check that the worker is
+connected: nothing is polled until you press **Connect**.

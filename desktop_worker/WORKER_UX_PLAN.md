@@ -1,5 +1,19 @@
 # Worker UX and Live Status Plan
 
+> **Status, 2026-12-20: carried out.** All three phases are built and on `dev`.
+> Two things shipped differently from what the text below describes, which is
+> kept as the historical record:
+>
+> - **Layout (2c).** The window is two columns, not the three-column / tabbed
+>   layout: one grouped queue list (Running, Queued, Needs review, Failed) on the
+>   left, with **Now running** and **Activity** stacked on the right (340 px), in
+>   both the WPF and Avalonia hosts.
+> - **Endpoints (2b).** The separate `GET /worker/jobs/` and
+>   `GET /worker/jobs/review/` listings are served as one
+>   `GET /api/videos/worker/jobs/board/`.
+>
+> For how the worker runs today, see [`README.md`](README.md).
+
 Three related pieces of work, in dependency order:
 
 1. **Worker UI rework** — layout, and two display bugs
