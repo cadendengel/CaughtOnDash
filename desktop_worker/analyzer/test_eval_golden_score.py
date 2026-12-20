@@ -353,10 +353,12 @@ class ResultsFileTests(ScoreTestCase):
     def test_the_section_holds_no_clip_id_path_or_event_time(self):
         self.make([('clipalpha', 'own', 'collision', '22.37', 'yes'),
                    ('clipbravo', 'own', 'near_miss', '13.71', 'no'),
-                   ('nexar-04242', 'nexar-negative', 'ordinary', '', 'yes')])
+                   ('nexar-04242', 'nexar-negative', 'ordinary', '', 'yes'),
+                   ('nexar-train-04242', 'nexar-train', 'collision', '12.25', 'yes')])
         self.set.record('v', 'clipalpha', full=[_moment(22.47)])
         self.set.record('v', 'clipbravo', full=[_moment(40.0)], duration=None)
         self.set.record('v', 'nexar-04242', full=[_moment(1.0)], sha='0' * 64)
+        self.set.record('v', 'nexar-train-04242', full=[_moment(12.25)])
         self.score()
         section = self.section()
 
@@ -365,6 +367,7 @@ class ResultsFileTests(ScoreTestCase):
             self.assertNotIn(secret, section)
         self.assertIn('| own | 1 | 1 | 0 | 0 | 2 |', section)
         self.assertIn('| nexar-negative | 0 | 0 | 0 | 1 | 1 |', section)
+        self.assertIn('| nexar-train | 1 | 0 | 0 | 0 | 1 |', section)
 
     def test_the_section_states_the_lock_window_and_held_out_line(self):
         self._scored_once()
@@ -384,6 +387,74 @@ class ResultsFileTests(ScoreTestCase):
         self.assertEqual(written['manifest_sha256'], self.set.lock['manifest_sha256'])
         self.assertEqual(written['window_seconds'], 1.0)
         self.assertEqual(written['versions']['v']['recall_collision']['rate'], 1.0)
+
+
+class SourceGroupTests(ScoreTestCase):
+    ROWS = [('own-hit', 'own', 'collision', '10', 'yes'),
+            ('own-ord', 'own', 'ordinary', '', 'yes'),
+            ('nx-ord', 'nexar-train', 'ordinary', '', 'yes')]
+
+    def _scored(self):
+        self.make(self.ROWS)
+        self.set.record('v', 'own-hit', full=[_moment(10)])
+        self.set.record('v', 'own-ord', full=[_moment(3)], duration=3600)
+        self.set.record('v', 'nx-ord', full=[_moment(1)] * 5, duration=3600)
+        return self.score()
+
+    def test_nexar_train_clips_stay_out_of_the_headline(self):
+        v = self._scored()['versions']['v']
+        self.assertEqual(v['fph_ordinary'], {'full_moments': 1, 'hours': 1.0, 'rate': 1.0})
+        self.assertEqual((v['measured'], v['total']), (2, 2))
+
+    def test_score_json_holds_every_group(self):
+        result = self._scored()
+        written = json.loads((self.set.data / 'score.json').read_text(encoding='utf-8'))
+        groups = written['groups']['v']
+        self.assertEqual(sorted(groups), ['nexar-train', 'own'])
+        self.assertEqual(groups['nexar-train']['fph_ordinary']['rate'], 5.0)
+        self.assertEqual(groups['own']['fph_ordinary']['rate'], 1.0)
+        self.assertEqual(written, json.loads(json.dumps(result)))
+
+    def test_by_source_table_marks_nexar_train_not_comparable(self):
+        self._scored()
+        section = self.section()
+        lines = section.splitlines()
+        self.assertIn('### By source', lines)
+        self.assertTrue(any(l.startswith('| v | own |') for l in lines))
+        self.assertTrue(any(l.startswith(
+            '| v | nexar-train (not comparable: BADAS-Open and BADAS 3 were trained on it) |')
+            for l in lines))
+        self.assertIn('Nexar clips have no audio: their moments can only come from vision and jolt.', lines)
+        row = next(l for l in lines if l.startswith('| v | own |')).split(' | ')
+        self.assertEqual(row[-1], '1.00 |')
+
+    def test_no_nexar_rows_means_no_audio_line_and_no_nexar_train_row(self):
+        self.make([('c1', 'own', 'collision', '10', 'yes')])
+        self.set.record('v', 'c1', full=[_moment(10)])
+        result = self.score()
+        section = self.section()
+        self.assertNotIn('Nexar clips have no audio', section)
+        self.assertNotIn('nexar-train', section)
+        self.assertEqual(list(result['groups']['v']), ['own'])
+        self.assertEqual(result['groups']['v']['own'], result['versions']['v'])
+        self.assertNotIn('### By source', section)
+
+    def test_by_source_table_shows_for_two_ordinary_sources(self):
+        self.make([('c1', 'own', 'collision', '10', 'yes'),
+                   ('o1', 'nexar-negative', 'ordinary', '', 'yes')])
+        self.set.record('v', 'c1', full=[_moment(10)])
+        self.set.record('v', 'o1')
+        self.score()
+        lines = self.section().splitlines()
+        self.assertIn('### By source', lines)
+        self.assertTrue(any(l.startswith('| v | own |') for l in lines))
+        self.assertTrue(any(l.startswith('| v | nexar-negative |') for l in lines))
+        self.assertNotIn('The table above leaves out nexar-train clips; they are scored here only.', lines)
+
+    def test_empty_state_is_unchanged(self):
+        self.assertEqual(golden.render_section(None, [], 1.0, {}),
+                         golden.render_section(None, [], 1.0, {}, {}))
+        self.assertNotIn('By source', '\n'.join(golden.render_section(None, [], 1.0, {})))
 
 
 class RefusalTests(ScoreTestCase):
