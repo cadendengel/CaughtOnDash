@@ -37,6 +37,27 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(clips['00001']['extra'], {'weather': 'Rain'})
         self.assertIsNone(clips['00002']['time_of_event'])
 
+    def test_reads_a_named_split_and_defaults_to_train(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            for split, ids in (('train', ('10', '11')), ('heldout', ('20', '21'))):
+                for label, clip in zip(('positive', 'negative'), ids):
+                    (data / split / label).mkdir(parents=True)
+                    (data / split / label / 'metadata.csv').write_text(
+                        f'file_name,time_of_event,time_of_alert\n{clip}.mp4,4.0,3.0\n', encoding='utf-8')
+
+            default = nexar.read_labels(data)
+            heldout = nexar.read_labels(data, split='heldout')
+
+        self.assertEqual([c['id'] for c in default], ['10', '11'])
+        self.assertEqual({c['split'] for c in default}, {'train'})
+        self.assertEqual([c['id'] for c in heldout], ['20', '21'])
+        self.assertEqual({c['split'] for c in heldout}, {'heldout'})
+        self.assertEqual([c['label'] for c in heldout], ['positive', 'negative'])
+        for clip in heldout:
+            self.assertEqual(Path(clip['path']).parent, data / 'heldout' / clip['label'])
+        self.assertNotIn('split', heldout[0]['extra'])
+
 
 class OutcomeTests(unittest.TestCase):
     POSITIVE = {'label': 'positive', 'time_of_event': 20.0}

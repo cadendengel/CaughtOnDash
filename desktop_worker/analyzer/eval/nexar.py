@@ -66,8 +66,10 @@ def _float(value) -> float | None:
         return None
 
 
-def read_labels(data: Path) -> list[dict]:
-    """One entry per clip listed in train/<class>/metadata.csv.
+def read_labels(data: Path, split: str = 'train') -> list[dict]:
+    """One entry per clip listed in <split>/<class>/metadata.csv (default train).
+
+    Each clip records the split it came from under 'split'.
 
     Column names are matched loosely rather than hard-coded, so a renamed
     column fails loudly below instead of silently scoring every clip as
@@ -75,7 +77,7 @@ def read_labels(data: Path) -> list[dict]:
     """
     clips = []
     for label in CLASSES:
-        path = data / 'train' / label / 'metadata.csv'
+        path = data / split / label / 'metadata.csv'
         if not path.exists():
             continue
         with path.open(newline='', encoding='utf-8') as handle:
@@ -91,7 +93,8 @@ def read_labels(data: Path) -> list[dict]:
                 clips.append({
                     'id': Path(name).stem,
                     'label': label,
-                    'path': str(data / 'train' / label / name),
+                    'split': split,
+                    'path': str(data / split / label / name),
                     'time_of_event': _float(row.get(event_col)) if event_col else None,
                     'time_of_alert': _float(row.get(alert_col)) if alert_col else None,
                     'extra': {k: v for k, v in row.items() if k not in (name_col, event_col, alert_col)},
