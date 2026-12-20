@@ -63,6 +63,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import shutil
 import statistics
 import subprocess
@@ -85,7 +86,7 @@ NEXAR_TRAIN_MESSAGE = 'Nexar train clips cannot be used: BADAS was trained on th
 MANIFEST = 'manifest.csv'
 LOCK = 'manifest.lock.json'
 COLUMNS = ('clip_id', 'path', 'source', 'label', 'event_seconds', 'dashcam', 'notes')
-SOURCES = ('own', 'badas-dca', 'nexar-negative')
+SOURCES = ('own', 'badas-dca', 'nexar-negative', 'nexar-heldout', 'nexar-train')
 LABELS = ('collision', 'near_miss', 'hard_brake', 'ordinary')
 EVENT_LABELS = ('collision', 'near_miss', 'hard_brake')
 VIDEO_EXTENSIONS = {'.mp4', '.mov', '.mkv', '.avi', '.webm'}
@@ -127,7 +128,7 @@ def read_manifest(data: Path) -> list[dict]:
                 fail(f'unknown label {row["label"]!r} (expected one of {", ".join(LABELS)})')
             if row['source'] == 'nexar-negative' and row['label'] != 'ordinary':
                 fail(f'a nexar-negative row must be labelled ordinary, not {row["label"]!r} '
-                     '(BADAS was trained on Nexar, so Nexar may only supply negatives)')
+                     '(a nexar-negative row is ordinary-only; draft Nexar positives with --nexar-split)')
             event_seconds = None
             if row['label'] in EVENT_LABELS:
                 if not row['event_seconds']:
@@ -214,6 +215,35 @@ def _nexar_rows(nexar_dir: Path, limit: int | None) -> list[dict]:
              'notes': ''} for c in clips]
 
 
+def _nexar_split_rows(nexar_dir: Path, split: str, limit: int | None) -> list[dict]:
+    """k Nexar positives (with their event time) and k negatives from one split,
+    k = min(limit, timed positives on disk, negatives on disk), each class in
+    read_labels order. Tagged nexar-train for the train split, else nexar-heldout."""
+    clips = [c for c in nexar.read_labels(nexar_dir, split) if Path(c['path']).exists()]
+    positives = [c for c in clips if c['label'] == 'positive']
+    timed = [c for c in positives
+             if c['time_of_event'] is not None and math.isfinite(c['time_of_event'])]
+    skipped = len(positives) - len(timed)
+    negatives = [c for c in clips if c['label'] == 'negative']
+    k = min(len(timed), len(negatives), len(timed) if limit is None else limit)
+    if k <= 0:
+        raise SystemExit(f'{nexar_dir / split}: no labelled Nexar clips on disk (need positives with a '
+                         'time_of_event under positive/ and negatives under negative/)')
+    source = 'nexar-train' if split == 'train' else 'nexar-heldout'
+
+    def row(clip, label, event_seconds, notes):
+        return {'clip_id': f'nexar-{split}-{clip["id"]}', 'path': str(Path(clip['path']).resolve()),
+                'source': source, 'label': label, 'event_seconds': event_seconds, 'dashcam': 'yes',
+                'notes': notes}
+
+    rows = [row(c, 'collision', str(c['time_of_event']), 'nexar positive (collision or near-miss)')
+            for c in timed[:k]]
+    rows += [row(c, 'ordinary', '', '') for c in negatives[:k]]
+    print(f'Nexar {split}: {k} positive and {k} negative clips as {source}; '
+          f'{skipped} positives without a time_of_event skipped')
+    return rows
+
+
 def _write_manifest(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('w', newline='', encoding='utf-8') as handle:
@@ -223,12 +253,15 @@ def _write_manifest(path: Path, rows: list[dict]) -> None:
 
 
 def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = None,
-          nexar_dir: Path | None = None, nexar_limit: int | None = None, force: bool = False) -> list[dict]:
+          nexar_dir: Path | None = None, nexar_limit: int | None = None, force: bool = False,
+          nexar_split: str | None = None) -> list[dict]:
     """Write data/manifest.csv for the owner to fill in, and return its rows.
 
     One own row per video in `videos` with label, event_seconds and dashcam
     empty; optionally pre-filled from an export_moment_labels CSV, with up to
-    `nexar_limit` Nexar negatives appended. Refuses to overwrite an existing
+    `nexar_limit` Nexar negatives appended. With `nexar_split`, the Nexar
+    rows are instead up to `nexar_limit` positives and as many negatives from
+    that split (see _nexar_split_rows). Refuses to overwrite an existing
     manifest unless `force`.
     """
     data = Path(data)
@@ -237,11 +270,16 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
         raise SystemExit(f'{path}: already exists; pass --force to overwrite it')
     if videos is None and nexar_dir is None:
         raise SystemExit('draft needs --videos VDIR or --nexar NDIR')
+    if nexar_split is not None and nexar_dir is None:
+        raise SystemExit('--nexar-split needs --nexar NDIR')
     rows = _video_rows(Path(videos)) if videos is not None else []
     if moment_labels is not None:
         _prefill_from_moment_labels(rows, Path(moment_labels))
     if nexar_dir is not None:
-        rows.extend(_nexar_rows(Path(nexar_dir), nexar_limit))
+        if nexar_split is not None:
+            rows.extend(_nexar_split_rows(Path(nexar_dir), nexar_split, nexar_limit))
+        else:
+            rows.extend(_nexar_rows(Path(nexar_dir), nexar_limit))
     _write_manifest(path, rows)
     print(f'{path}: {len(rows)} rows to fill in (label, event_seconds, dashcam)')
     return rows
@@ -1014,7 +1052,11 @@ def main(argv=None) -> None:
     parser.add_argument('--videos', type=Path, help='draft: folder of own clips, one row per video')
     parser.add_argument('--moment-labels', type=Path, help='draft: CSV from manage.py export_moment_labels')
     parser.add_argument('--nexar', type=Path, help='draft: Nexar data folder (as eval/nexar.py fetch writes it)')
-    parser.add_argument('--nexar-limit', type=int, help='draft: at most this many Nexar negatives')
+    parser.add_argument('--nexar-limit', type=int,
+                        help='draft: at most this many Nexar negatives (with --nexar-split: per class)')
+    parser.add_argument('--nexar-split',
+                        help='draft: Nexar split folder to take balanced positives and negatives from '
+                             '(train is tagged nexar-train, any other nexar-heldout)')
     parser.add_argument('--force', action='store_true', help='draft/freeze: overwrite the manifest or lock')
     parser.add_argument('--analyzer', type=Path,
                         help='measure: analyzer folder holding analyze.py (default: this checkout; '
@@ -1038,7 +1080,8 @@ def main(argv=None) -> None:
     elif args.command == 'score':
         score_set(args.data, args.window, args.results)
     elif args.command == 'draft':
-        draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force)
+        draft(args.data, args.videos, args.moment_labels, args.nexar, args.nexar_limit, args.force,
+              nexar_split=args.nexar_split)
     elif args.command == 'freeze':
         freeze(args.data, args.force)
     elif args.command == 'measure':
