@@ -307,6 +307,38 @@ class TrackClipTests(unittest.TestCase):
                     self.assertEqual(kwargs['device'], device)
                     self.assertIs(kwargs['half'], half)
 
+    def test_every_batch_predicts_at_the_models_imgsz(self):
+        _write_clip(self.path, [(255, 0, 0)] * 40)
+        model = _FakeModel()
+        model._analyzer_imgsz = 1280
+        plain = _FakeModel()
+        tracks = tracking.track_clip(self.path, self.META, model, 'cpu')
+        self.assertEqual(model.batches, [16, 4])
+        self.assertTrue(model.kwargs)
+        for kwargs in model.kwargs:
+            self.assertEqual(kwargs, {'conf': 0.35, 'device': 'cpu', 'half': False,
+                                      'verbose': False, 'imgsz': 1280})
+        self.assertEqual(tracks, tracking.track_clip(self.path, self.META, plain, 'cpu'))
+        self.assertTrue(plain.kwargs)
+        for kwargs in plain.kwargs:
+            self.assertNotIn('imgsz', kwargs)
+
+    def test_the_sampler_predicts_at_the_models_imgsz(self):
+        frame = np.zeros((120, 160, 3), dtype=np.uint8)
+        for imgsz, expected in ((1280, {'imgsz': 1280}), (None, {})):
+            with self.subTest(imgsz=imgsz):
+                model = _FakeModel()
+                if imgsz:
+                    model._analyzer_imgsz = imgsz
+                sampler = tracking.TrackSampler(10.0, 5.0, model, 'cpu')
+                for index in range(0, 40, 2):
+                    sampler.take(index, frame)
+                sampler.finish()
+                self.assertEqual(model.batches, [16, 4])
+                for kwargs in model.kwargs:
+                    self.assertEqual(kwargs, {'conf': 0.35, 'device': 'cpu', 'half': False,
+                                              'verbose': False, **expected})
+
     def test_batching_does_not_change_the_tracks(self):
         _write_clip(self.path, [(255, 0, 0)] * 20 + [(0, 0, 255)] * 20)
         batched_model = _ContentModel()

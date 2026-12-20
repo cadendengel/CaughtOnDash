@@ -546,6 +546,28 @@ class ClosestApproachBatchTests(unittest.TestCase):
         self.assertEqual(batched['observation'], single['observation'])
         self.assertTrue(np.array_equal(batched['crop'], single['crop']))
 
+    def test_every_call_predicts_at_the_models_imgsz(self):
+        import detection
+
+        model = _FakeModel()
+        model._analyzer_imgsz = 1280
+        sized = self._approach(model)
+        self.assertEqual([size for size, _ in model.calls], [16, 5])
+        for _, kwargs in model.calls:
+            self.assertEqual(kwargs, {'conf': detection.DEFAULT_CONFIDENCE, 'device': 'cpu',
+                                      'half': False, 'verbose': False, 'imgsz': 1280})
+        # The same vehicle and frame are picked as without it.
+        plain = self._approach(_FakeModel())
+        self.assertEqual(sized['observation'], plain['observation'])
+        self.assertTrue(np.array_equal(sized['crop'], plain['crop']))
+
+    def test_a_model_without_an_imgsz_gets_no_imgsz(self):
+        model = _FakeModel()
+        self._approach(model)
+        self.assertTrue(model.calls)
+        for _, kwargs in model.calls:
+            self.assertNotIn('imgsz', kwargs)
+
 
 class FindAudioSignalTests(unittest.TestCase):
     """find() on a small synthetic clip, with the audio patched in (no ffmpeg)."""

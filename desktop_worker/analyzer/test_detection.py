@@ -853,6 +853,30 @@ class BatchedDetectTests(unittest.TestCase):
                     self.assertIs(kwargs['half'], half)
                     self.assertEqual(kwargs['device'], device)
 
+    def test_every_batch_predicts_at_the_models_imgsz(self):
+        model = _FrameModel()
+        model._analyzer_imgsz = 1280
+        plain = _FrameModel()
+        result = self._detect(model)
+
+        self.assertEqual([size for size, _ in model.calls], [16, 16, 8])
+        for _, kwargs in model.calls:
+            self.assertEqual(kwargs['imgsz'], 1280)
+            self.assertEqual(kwargs['conf'], detection.DEFAULT_CONFIDENCE)
+            self.assertEqual(kwargs['device'], 'cpu')
+            self.assertIs(kwargs['half'], False)
+            self.assertIs(kwargs['verbose'], False)
+        # The size changes nothing else: same result as a model without it.
+        self.assertEqual(result['events'], self._detect(plain)['events'])
+
+    def test_a_model_without_an_imgsz_gets_no_imgsz(self):
+        model = _FrameModel()
+        self._detect(model)
+        self.assertTrue(model.calls)
+        for _, kwargs in model.calls:
+            self.assertNotIn('imgsz', kwargs)
+            self.assertEqual(set(kwargs), {'conf', 'device', 'half', 'verbose'})
+
     # AC-3
     def test_batching_does_not_change_the_result(self):
         batched = self._detect()

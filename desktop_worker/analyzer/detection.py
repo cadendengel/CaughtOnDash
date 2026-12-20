@@ -656,7 +656,7 @@ class DetectionSampler:
         batch, self._queue = self._queue, []
         results = list(self.model.predict(
             [frame for _, frame in batch], conf=self.confidence, device=self.device,
-            half=self.half, verbose=False))
+            half=self.half, verbose=False, **predict_imgsz(self.model)))
         if len(results) != len(batch):
             # Zipping a short list would shift every later label onto the wrong time.
             raise RuntimeError(
