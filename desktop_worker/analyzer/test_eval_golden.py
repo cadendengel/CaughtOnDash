@@ -605,5 +605,151 @@ class ResultParsingTests(unittest.TestCase):
             golden.parse_result('{"type": "progress"}\n')
 
 
+# A fake analyze.py: what it answers for a clip is set per clip stem in modes.json.
+FAKE_SUGGEST = r'''
+import json, sys
+from pathlib import Path
+
+here = Path(__file__).parent
+clip = Path(sys.argv[1])
+with open(here / 'calls.log', 'a') as log:
+    log.write(clip.name + '\n')
+mode = json.loads((here / 'modes.json').read_text()).get(clip.stem, 'full')
+if mode == 'fail':
+    sys.stderr.write('Traceback\nboom\n')
+    sys.exit(3)
+metadata = {'analyzer_version': 'detect-9', 'classification': {'looks_like_dashcam': mode != 'notdashcam'}}
+private = {}
+if mode in ('full', 'notdashcam'):
+    private['moments'] = {'available': True,
+                          'moments': [{'t_seconds': 41.53, 'score': 0.821}],
+                          'possible': [{'t_seconds': 12.0, 'score': 0.4}]}
+elif mode == 'empty':
+    private['moments'] = {'available': True, 'moments': [], 'possible': []}
+elif mode == 'unavailable':
+    private['moments'] = {'available': False}
+print('log line, not json')
+print(json.dumps({'type': 'result', 'metadata': metadata, 'private': private}))
+'''
+
+
+class SuggestTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.videos = self.root / 'videos'
+        self.data = self.root / 'set'
+        self.adir = self.root / 'fake'
+        _write(self.adir / 'analyze.py', FAKE_SUGGEST)
+        self.modes = {}
+        for name in ('a', 'b'):
+            _write(self.videos / f'{name}.mp4', f'clip {name}')
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _draft(self, **kwargs):
+        _write(self.adir / 'modes.json', json.dumps(self.modes))
+        kwargs.setdefault('force', True)
+        rows, out = _quiet(golden.draft, self.data, self.videos, suggest=True, adir=self.adir, **kwargs)
+        return rows, out
+
+    def _calls(self) -> list[str]:
+        log = self.adir / 'calls.log'
+        return log.read_text().split() if log.exists() else []
+
+    def test_suggestions_land_in_notes_only(self):
+        rows, _ = self._draft()
+
+        written = _rows(self.data / 'manifest.csv')
+        self.assertEqual(rows[0]['notes'], written[0]['notes'])
+        self.assertEqual(written[0]['notes'],
+                         'suggested: moments 41.5 s (0.82); possible 12.0 s (0.40); dashcam guess yes')
+        self.assertEqual({(r['label'], r['event_seconds'], r['dashcam']) for r in written}, {('', '', '')})
+
+    def test_a_clip_the_classifier_rejects_says_dashcam_guess_no(self):
+        self.modes = {'a': 'notdashcam'}
+        rows, _ = self._draft()
+        self.assertTrue(rows[0]['notes'].endswith('dashcam guess no'))
+
+    def test_missing_empty_and_failed_results_are_said_plainly(self):
+        _write(self.videos / 'c.mp4', 'clip c')
+        _write(self.videos / 'd.mp4', 'clip d')
+        self.modes = {'a': 'nomoments', 'b': 'empty', 'c': 'fail', 'd': 'unavailable'}
+        rows, out = self._draft()
+
+        notes = {r['clip_id']: r['notes'] for r in rows}
+        self.assertEqual(notes['a'], 'suggested: moments unavailable')
+        self.assertEqual(notes['b'], 'suggested: no moments')
+        self.assertEqual(notes['c'], 'suggested: analyzer failed: exit code 3: boom')
+        self.assertEqual(notes['d'], 'suggested: moments unavailable')
+        self.assertEqual(self._calls(), ['a.mp4', 'b.mp4', 'c.mp4', 'd.mp4'])
+
+    def test_a_failure_does_not_stop_the_next_video(self):
+        self.modes = {'a': 'fail'}
+        rows, _ = self._draft()
+        self.assertTrue(rows[0]['notes'].startswith('suggested: analyzer failed: exit code 3'))
+        self.assertTrue(rows[1]['notes'].startswith('suggested: moments 41.5 s'))
+
+    def test_moment_label_notes_are_kept(self):
+        labels = _write(self.root / 'labels.csv',
+                        'video_id,analyzer_version,t_seconds,listed_as,score,verdict,audio_rise_db,'
+                        'audio_strength,jolt_z,jolt_strength,labelled_at\n'
+                        'a,detect-4.6,22.9,likely,0.9,incident,,,,,2026-12-01T00:00:00+00:00\n'
+                        'a,detect-4.6,12.0,possible,0.5,incident,,,,,2026-12-01T00:00:00+00:00\n')
+        rows, _ = self._draft(moment_labels=labels)
+
+        self.assertTrue(rows[0]['notes'].startswith('incident moment labels at 12.0, 22.9 s; suggested: moments'))
+        self.assertTrue(rows[1]['notes'].startswith('suggested: '))
+
+    def test_redrafting_reuses_the_cache_and_reruns_only_a_changed_file(self):
+        first, _ = self._draft()
+        self.assertEqual(self._calls(), ['a.mp4', 'b.mp4'])
+        self.assertTrue((self.data / 'suggested').is_dir())
+        self.assertEqual(len(list((self.data / 'suggested').glob('*.json'))), 2)
+
+        again, _ = self._draft()
+        self.assertEqual(self._calls(), ['a.mp4', 'b.mp4'])
+        self.assertEqual([r['notes'] for r in again], [r['notes'] for r in first])
+
+        _write(self.videos / 'b.mp4', 'clip b, edited')
+        self._draft()
+        self.assertEqual(self._calls(), ['a.mp4', 'b.mp4', 'b.mp4'])
+
+    def test_a_failed_run_is_retried_next_time(self):
+        self.modes = {'a': 'fail'}
+        self._draft()
+        self.modes = {}
+        rows, _ = self._draft()
+        self.assertTrue(rows[0]['notes'].startswith('suggested: moments'))
+        self.assertEqual(self._calls(), ['a.mp4', 'b.mp4', 'a.mp4'])
+
+    def test_without_suggest_no_analyzer_runs_and_notes_stay_empty(self):
+        _write(self.adir / 'modes.json', '{}')
+        rows, out = _quiet(golden.draft, self.data, self.videos, adir=self.adir)
+        self.assertEqual(self._calls(), [])
+        self.assertEqual({r['notes'] for r in rows}, {''})
+        self.assertNotIn('Next:', out)
+        self.assertFalse((self.data / 'suggested').exists())
+
+    def test_the_summary_counts_unfilled_rows_and_names_the_next_step(self):
+        _, out = self._draft()
+        self.assertIn('2 rows still need label, event_seconds and dashcam', out)
+        self.assertIn('then run freeze', out)
+
+    def test_an_unconfirmed_suggested_row_cannot_be_frozen(self):
+        self._draft()
+        with self.assertRaises(SystemExit) as cm:
+            golden.freeze(self.data)
+        self.assertIn('unknown label', str(cm.exception))
+        self.assertIn('row 2', str(cm.exception))
+
+    def test_the_command_line_passes_the_flags_through(self):
+        _write(self.adir / 'modes.json', '{}')
+        _quiet(golden.main, ['draft', '--data', str(self.data), '--videos', str(self.videos), '--suggest',
+                             '--analyzer', str(self.adir), '--python', sys.executable])
+        self.assertTrue(_rows(self.data / 'manifest.csv')[0]['notes'].startswith('suggested: moments'))
+
+
 if __name__ == '__main__':
     unittest.main()
