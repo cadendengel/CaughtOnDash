@@ -1016,15 +1016,19 @@ def render_section(lock: dict | None, rows: list[dict], window: float, summaries
         lines += ['| ' + ' | '.join(TABLE_COLUMNS) + ' |', '|' + '---|' * len(TABLE_COLUMNS)]
         for version in sorted(summaries):
             lines.append('| ' + ' | '.join(_table_row(version, summaries[version])) + ' |')
-        lines += ['', '### By source', '']
-        if any(r['source'] == 'nexar-train' for r in rows):
-            lines += ['The table above leaves out nexar-train clips; they are scored here only.', '']
-        lines += ['| ' + ' | '.join(SOURCE_TABLE_COLUMNS) + ' |', '|' + '---|' * len(SOURCE_TABLE_COLUMNS)]
-        for version in sorted(summaries):
-            for source in SOURCES:
-                group = (groups.get(version) or {}).get(source) if groups is not None else None
-                if group is not None:
-                    lines.append('| ' + ' | '.join(_source_row(version, source, group)) + ' |')
+        # One ordinary source alone would repeat the headline row for row, so
+        # the By source table appears only when it says something new.
+        sources = {r['source'] for r in rows}
+        if len(sources) > 1 or 'nexar-train' in sources:
+            lines += ['', '### By source', '']
+            if 'nexar-train' in sources:
+                lines += ['The table above leaves out nexar-train clips; they are scored here only.', '']
+            lines += ['| ' + ' | '.join(SOURCE_TABLE_COLUMNS) + ' |', '|' + '---|' * len(SOURCE_TABLE_COLUMNS)]
+            for version in sorted(summaries):
+                for source in SOURCES:
+                    group = (groups.get(version) or {}).get(source) if groups is not None else None
+                    if group is not None:
+                        lines.append('| ' + ' | '.join(_source_row(version, source, group)) + ' |')
     else:
         lines.append('No analyzer version measured yet.')
     lines += ['', HELD_OUT]

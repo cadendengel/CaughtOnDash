@@ -82,8 +82,7 @@ class ScoreTestCase(unittest.TestCase):
         return text[text.index(golden.START):text.index(golden.END) + len(golden.END)]
 
     def data_rows(self) -> list[str]:
-        # The headline table only: the '### By source' table follows it.
-        return [line for line in self.section().split('### By source')[0].splitlines()
+        return [line for line in self.section().splitlines()
                 if line.startswith('| ') and not line.startswith('| version') and not line.startswith('| source')
                 and not line.startswith(('| own', '| badas-dca', '| nexar-negative'))]
 
@@ -438,6 +437,19 @@ class SourceGroupTests(ScoreTestCase):
         self.assertNotIn('nexar-train', section)
         self.assertEqual(list(result['groups']['v']), ['own'])
         self.assertEqual(result['groups']['v']['own'], result['versions']['v'])
+        self.assertNotIn('### By source', section)
+
+    def test_by_source_table_shows_for_two_ordinary_sources(self):
+        self.make([('c1', 'own', 'collision', '10', 'yes'),
+                   ('o1', 'nexar-negative', 'ordinary', '', 'yes')])
+        self.set.record('v', 'c1', full=[_moment(10)])
+        self.set.record('v', 'o1')
+        self.score()
+        lines = self.section().splitlines()
+        self.assertIn('### By source', lines)
+        self.assertTrue(any(l.startswith('| v | own |') for l in lines))
+        self.assertTrue(any(l.startswith('| v | nexar-negative |') for l in lines))
+        self.assertNotIn('The table above leaves out nexar-train clips; they are scored here only.', lines)
 
     def test_empty_state_is_unchanged(self):
         self.assertEqual(golden.render_section(None, [], 1.0, {}),
