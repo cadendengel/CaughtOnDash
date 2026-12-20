@@ -504,15 +504,21 @@ def load_model(model_name: str = DEFAULT_MODEL):
             'weights and are not downloaded automatically -- see the "Model '
             'weights" section of analyzer/README.md.')
     device = resolve_device()
+    weights = _tagged(YOLO(model_name), model_name)
+    # The size the checkpoint was trained at, read once: the .pt predicts at it
+    # through its overrides, but a TensorRT engine does not know it.
+    imgsz = _checkpoint_imgsz(weights)
+    model = weights
     if device == 'cuda' and os.environ.get('ANALYZER_TENSORRT') == '1':
         try:
-            return _tensorrt_model(YOLO, model_name), device
+            model = _tensorrt_model(YOLO, weights, model_name, imgsz)
         except Exception as error:
             # Never fail a job because the optional engine is unavailable.
             message = ' '.join(str(error).split())
             print(f'TensorRT engine unavailable: {message}; using '
                   f'{os.path.basename(model_name)}', file=sys.stderr)
-    return _tagged(YOLO(model_name), model_name), device
+    _set_imgsz(model, imgsz)
+    return model, device
 
 
 def _tagged(model, path: str):
@@ -524,7 +530,32 @@ def _tagged(model, path: str):
     return model
 
 
-def _tensorrt_model(YOLO, model_name: str):
+def _checkpoint_imgsz(weights):
+    """The training imgsz a loaded .pt records, or None."""
+    args = (getattr(weights, 'overrides', None)
+            or getattr(getattr(weights, 'model', None), 'args', None) or {})
+    return args.get('imgsz') if hasattr(args, 'get') else None
+
+
+def _set_imgsz(model, imgsz) -> None:
+    """Remember the size `model` should predict at, for predict_imgsz."""
+    try:
+        model._analyzer_imgsz = imgsz
+    except Exception:
+        pass
+
+
+def predict_imgsz(model) -> dict:
+    """{'imgsz': n} for model.predict when load_model recorded one, else {}.
+
+    A model not made by load_model (a test fake, a caller's own model) keeps
+    its current predict arguments.
+    """
+    imgsz = getattr(model, '_analyzer_imgsz', None)
+    return {'imgsz': imgsz} if imgsz else {}
+
+
+def _tensorrt_model(YOLO, weights, model_name: str, imgsz):
     """A fp16 TensorRT engine for this GPU, built beside the weights on first use.
 
     Engines belong to one GPU and one TensorRT version, so the name carries
@@ -540,11 +571,8 @@ def _tensorrt_model(YOLO, model_name: str):
     engine = f'{stem}.{slug}.trt{tensorrt.__version__}.engine'
 
     if not os.path.exists(engine):
-        weights = YOLO(model_name)
         # Build at the size the checkpoint was trained at: an engine at another
         # size would change what the model sees.
-        args = getattr(weights, 'overrides', None) or getattr(weights.model, 'args', None) or {}
-        imgsz = args.get('imgsz') if hasattr(args, 'get') else None
         if not imgsz:
             raise RuntimeError('the checkpoint does not record its training imgsz')
         built = weights.export(

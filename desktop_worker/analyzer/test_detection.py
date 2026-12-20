@@ -1022,6 +1022,7 @@ class LoadModelTensorRTTests(unittest.TestCase):
         self.assertEqual(_FakeYolo.exports, [])
         self.assertEqual((device, err), ('cuda', ''))
         self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(model._analyzer_imgsz, 1280)
 
     def test_a_value_other_than_1_is_off(self):
         self._load({'ANALYZER_TENSORRT': 'true'})
@@ -1042,6 +1043,7 @@ class LoadModelTensorRTTests(unittest.TestCase):
             'batch': 16, 'imgsz': 1280})
         self.assertEqual(model.path, self.engine)
         self.assertEqual(model.task, 'detect')
+        self.assertEqual(model._analyzer_imgsz, 1280)
         self.assertEqual((device, err), ('cuda', ''))
         self.assertTrue(os.path.exists(self.engine))
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'detect-2.0.engine')))
@@ -1049,7 +1051,10 @@ class LoadModelTensorRTTests(unittest.TestCase):
         _FakeYolo.built = []
         (model, device), err = self._load({'ANALYZER_TENSORRT': '1'})
         self.assertEqual(len(_FakeYolo.exports), 1)
-        self.assertEqual(_FakeYolo.built, [self.engine])
+        # The imgsz is read from the .pt checkpoint, not from the engine.
+        self.assertEqual(_FakeYolo.built, [self.weights, self.engine])
+        self.assertEqual(model.path, self.engine)
+        self.assertEqual(model._analyzer_imgsz, 1280)
         self.assertEqual(device, 'cuda')
 
     def test_another_tensorrt_version_builds_its_own_engine(self):
@@ -1068,6 +1073,8 @@ class LoadModelTensorRTTests(unittest.TestCase):
     def test_missing_tensorrt_falls_back_with_one_stderr_line(self):
         (model, device), err = self._load({'ANALYZER_TENSORRT': '1'}, tensorrt=None)
         self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(model._analyzer_imgsz, 1280)
+        self.assertEqual(_FakeYolo.built, [self.weights])
         self.assertEqual(device, 'cuda')
         lines = err.splitlines()
         self.assertEqual(len(lines), 1)
@@ -1080,6 +1087,7 @@ class LoadModelTensorRTTests(unittest.TestCase):
         with mock.patch.object(_FakeYolo, 'export', boom):
             (model, device), err = self._load({'ANALYZER_TENSORRT': '1'})
         self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(model._analyzer_imgsz, 1280)
         self.assertEqual(device, 'cuda')
         self.assertEqual(
             err, 'TensorRT engine unavailable: out of memory; using detect-2.0.pt\n')
@@ -1097,10 +1105,52 @@ class LoadModelTensorRTTests(unittest.TestCase):
         with mock.patch.object(_FakeYolo, '__init__', init):
             (model, _), err = self._load({'ANALYZER_TENSORRT': '1'})
         self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(model._analyzer_imgsz, 1280)
+        self.assertEqual(model._analyzer_weights, 'detect-2.0.pt')
         self.assertIn('bad engine', err)
+
+    def test_a_checkpoint_without_imgsz_falls_back_without_exporting(self):
+        real_init = _FakeYolo.__init__
+
+        def init(self, path, task=None):
+            real_init(self, path, task)
+            self.overrides = {}
+        with mock.patch.object(_FakeYolo, '__init__', init):
+            (model, device), err = self._load({'ANALYZER_TENSORRT': '1'})
+        self.assertTrue(model.path.endswith('detect-2.0.pt'))
+        self.assertEqual(_FakeYolo.exports, [])
+        self.assertFalse(model._analyzer_imgsz)
+        self.assertEqual(detection.predict_imgsz(model), {})
+        lines = err.splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('TensorRT engine unavailable: '))
+        self.assertTrue(lines[0].endswith('; using detect-2.0.pt'))
+
+    def test_the_imgsz_falls_back_to_the_model_args(self):
+        real_init = _FakeYolo.__init__
+
+        def init(self, path, task=None):
+            real_init(self, path, task)
+            self.overrides = {}
+            self.model = types.SimpleNamespace(args={'imgsz': 960})
+        with mock.patch.object(_FakeYolo, '__init__', init):
+            (model, _), _ = self._load()
+        self.assertEqual(model._analyzer_imgsz, 960)
 
     def test_missing_weights_still_raise(self):
         os.remove(self.weights)
         with self.assertRaises(RuntimeError):
             self._load({'ANALYZER_TENSORRT': '1'})
         self.assertEqual(_FakeYolo.exports, [])
+
+
+class PredictImgszTests(unittest.TestCase):
+    def test_a_recorded_imgsz_is_passed(self):
+        model = types.SimpleNamespace(_analyzer_imgsz=1280)
+        self.assertEqual(detection.predict_imgsz(model), {'imgsz': 1280})
+
+    def test_no_or_empty_imgsz_passes_nothing(self):
+        self.assertEqual(detection.predict_imgsz(types.SimpleNamespace()), {})
+        for empty in (None, 0):
+            model = types.SimpleNamespace(_analyzer_imgsz=empty)
+            self.assertEqual(detection.predict_imgsz(model), {})
