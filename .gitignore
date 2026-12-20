@@ -65,6 +65,7 @@ desktop_worker/analyzer/*.pt
 
 # TensorRT engines are built per GPU and TensorRT version on the worker host
 desktop_worker/analyzer/*.engine
+desktop_worker/analyzer/*.engine.failed
 desktop_worker/analyzer/*.onnx
 
 # Playwright MCP session artifacts

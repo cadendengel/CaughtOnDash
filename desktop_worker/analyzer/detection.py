@@ -571,17 +571,42 @@ def _tensorrt_model(YOLO, weights, model_name: str, imgsz):
     engine = f'{stem}.{slug}.trt{tensorrt.__version__}.engine'
 
     if not os.path.exists(engine):
-        # Build at the size the checkpoint was trained at: an engine at another
-        # size would change what the model sees.
-        if not imgsz:
-            raise RuntimeError('the checkpoint does not record its training imgsz')
-        built = weights.export(
-            format='engine', half=True, dynamic=True, batch=BATCH_SIZE, imgsz=imgsz)
-        if not isinstance(built, str):
-            built = f'{stem}.engine'
-        os.replace(built, engine)
+        # A build that failed once (it can take minutes to fail, e.g. out of
+        # memory) is not retried on every load: the marker records the reason
+        # and deleting it allows a new attempt.
+        marker = engine + '.failed'
+        if os.path.exists(marker):
+            try:
+                with open(marker, encoding='utf-8') as handle:
+                    reason = ' '.join(handle.read().split())
+            except (OSError, ValueError):
+                reason = ''
+            raise RuntimeError(
+                f'an earlier build failed ({reason or "unknown"}); '
+                f'delete {os.path.basename(marker)} to retry')
+        try:
+            _build_engine(weights, stem, engine, imgsz)
+        except Exception as error:
+            try:
+                with open(marker, 'w', encoding='utf-8') as handle:
+                    handle.write(' '.join(str(error).split()))
+            except OSError:
+                pass   # the marker is only an optimisation; never fail the job
+            raise
 
     return _tagged(YOLO(engine, task='detect'), engine)
+
+
+def _build_engine(weights, stem: str, engine: str, imgsz) -> None:
+    # Build at the size the checkpoint was trained at: an engine at another
+    # size would change what the model sees.
+    if not imgsz:
+        raise RuntimeError('the checkpoint does not record its training imgsz')
+    built = weights.export(
+        format='engine', half=True, dynamic=True, batch=BATCH_SIZE, imgsz=imgsz)
+    if not isinstance(built, str):
+        built = f'{stem}.engine'
+    os.replace(built, engine)
 
 
 # Frames handed to model.predict at once. Per-frame calls left the GPU about 18%
