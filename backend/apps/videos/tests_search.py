@@ -1,9 +1,11 @@
 import json
+import uuid
 from datetime import timedelta
 
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from apps.accounts.models import Profile
 from apps.videos.models import Video, VideoComment, VideoLike
@@ -132,6 +134,22 @@ class VideoSearchBatchLoadingTests(TestCase):
         items = self._search(caller=VIEWER, page=2, limit=1)['items']
 
         self.assertEqual([(item['id'], item['liked']) for item in items], [(str(older.id), True)])
+
+    def test_videos_created_at_the_same_time_page_by_descending_id(self):
+        # Inserted out of id order, so the order the rows were saved in cannot pass for it.
+        for number in (3, 1, 5, 2, 4):
+            Video.objects.create(
+                id=uuid.UUID(int=number), owner_clerk_user_id='user_alice', title='Lane change',
+                status='ready', visibility='public')
+        Video.objects.update(created_at=timezone.now())
+
+        paged = [
+            item['id']
+            for page in range(1, 6)
+            for item in self._search(page=page, limit=1)['items']
+        ]
+
+        self.assertEqual(paged, [str(uuid.UUID(int=number)) for number in (5, 4, 3, 2, 1)])
 
     def test_a_huge_page_answers_200_with_no_items(self):
         self._video('user_alice', 'hello road')

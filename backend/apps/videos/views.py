@@ -552,7 +552,7 @@ def search_videos(request):
             .annotate(search=vector)
             .filter(search=query)
             .annotate(rank=SearchRank(vector, query))
-            .order_by('-rank', '-created_at')
+            .order_by('-rank', '-created_at', '-id')
         )
         count = annotated.count()
         results = annotated[offset: offset + limit]
@@ -564,7 +564,7 @@ def search_videos(request):
             comments_count=Count('comments', distinct=True),
         ).filter(
             Q(title__icontains=q) | Q(description__icontains=q) | Q(tags__icontains=q)
-        ).order_by('-created_at')
+        ).order_by('-created_at', '-id')
         count = filtered.count()
         results = filtered[offset: offset + limit]
 
