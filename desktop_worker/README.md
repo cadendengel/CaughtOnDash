@@ -38,6 +38,46 @@ dotnet test src/CaughtOnDash.Worker.Core.Tests
 Analyzer setup — Python version, dependencies, and the optional CUDA upgrade —
 is in [`analyzer/README.md`](analyzer/README.md).
 
+## Test coverage
+
+CI's **Desktop worker (.NET)** job measures how much of
+`CaughtOnDash.Worker.Core` the tests run. Each run's **Summary** page on GitHub
+shows the line and branch percent, a table of every file and the ten riskiest
+untested methods. The WPF and Avalonia window projects are not measured,
+because no test project references them. Low coverage does not fail the job.
+
+To measure it locally, from `desktop_worker/src`:
+
+```bash
+dotnet test CaughtOnDash.Worker.Core.Tests --collect:"XPlat Code Coverage" --results-directory TestResults
+python ../../.github/scripts/worker_coverage.py TestResults
+```
+
+Windows Application Control can block the instrumented DLL. Every test then
+fails with `An Application Control policy has blocked this file` and the report
+shows 0%; read the numbers from the CI run instead.
+
+First measurement, 2026-12-22: **26.0% of lines** (576 of 2,216) and 30.2% of
+branches.
+
+The five riskiest untested parts on that date, none of which a test runs:
+
+1. `WorkerApiClient.DownloadVideo`: if it breaks, jobs fail at the download, or
+   a wrong SHA-256 gets the video flagged as not matching its upload and the
+   report photos skipped.
+2. `WorkerLoopService.HeartbeatLoop`: if it breaks, the worker stops showing as
+   online, and a job that reports no progress for two minutes looks stuck and
+   can be freed and run a second time while this worker is still analyzing it.
+3. `WorkerLoopService.JobProcessingLoop`: if it breaks, the worker can look
+   online while queued videos are never claimed, or take jobs on a host whose
+   risk model cannot run although `RequireRiskModel` is on.
+4. `PythonAnalyzer.AnalyzeAsync`: if it breaks, every analysis fails, or a hung
+   analyzer is not stopped at its timeout or on cancel and holds up the queue
+   and the GPU.
+5. `WorkerApiClient.UploadArtifact`: if it breaks, jobs still complete but their
+   reports are missing evidence images, which the worker then deletes, so the
+   video has to be analyzed again.
+
 ## Configuration
 
 `appsettings.json` beside the host project, gitignored because it holds the API
