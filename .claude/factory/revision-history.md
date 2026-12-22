@@ -1,5 +1,10 @@
 # Revision history
 
+## 2026-12-22 · FAC-505 · round 1
+**Found:** the test that should stop clip ids from being committed in the golden section recognised none of the 300 ids in the frozen set (AC-5).
+**Root cause:** the check looked for "nexar-" followed by a digit, the form of a plain --nexar draft; ids drafted with --nexar-split have the split name in between, and the test only tried one hand-written id.
+**Fix:** any "nexar-" word that is not one of golden.py's source names is refused, and the test tries ids made by golden.py's own draft code for both forms and several splits.
+
 ## 2026-12-18 · FAC-445 · round 2
 **Found:** on a host where the risk model cannot load (CPU, no CUDA, no badas), and with --no-detect, golden.py measure never got a cache hit and analyzed every clip again on every run (AC-2).
 **Root cause:** round 1 filed each record under the version the result reports (detect-4.7) but still looked the cache up only in the --version folder (detect-4.7+badas-open), so the two keys disagreed whenever the model did not run.

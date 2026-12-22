@@ -225,6 +225,8 @@ storage will not delete is kept and tried again on the next run.
 - Set `CORS_ALLOWED_ORIGINS` to the deployed frontend origin.
 - Migrations run from the start command (see Serving), so a deploy applies them
   before daphne binds the port. Nothing manual is needed on a normal deploy.
+- When a release breaks the site or the backend, follow
+  [docs/ROLLBACK.md](docs/ROLLBACK.md) to put the last good version back.
 - Vercel's Ignored Build Step (`frontend/vercel.json`, `frontend/scripts/vercel-ignore.mjs`)
   never skips a Production build: a release fast-forwards `main` over many
   commits, so the last commit alone says nothing about `frontend/`. A Preview

@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -550,11 +551,63 @@ class CommandLineTests(unittest.TestCase):
     def test_results_defaults_to_the_analyzer_eval_results_file(self):
         self.assertEqual(golden.DEFAULT_RESULTS, (ANALYZER / 'eval' / 'RESULTS.md').resolve())
 
-    def test_the_committed_results_file_ends_with_the_empty_golden_section(self):
+    def _committed_section_problems(self, text):
+        """What is wrong with a committed RESULTS.md; empty when nothing is."""
+        if text.count(golden.START) != 1 or text.count(golden.END) != 1:
+            return ['not exactly one golden start and one end marker']
+        start, end = text.index(golden.START), text.index(golden.END)
+        if start > end:
+            return ['the end marker comes before the start marker']
+        section = text[start:end]
+        problems = []
+        if golden.HELD_OUT not in section:
+            problems.append('no held-out warning')
+        if not re.search(r'^Set: manifest `[0-9a-f]{12}`, frozen \S+, \d+ clips\.', section, re.M):
+            problems.append('no frozen set')
+        if re.search(r'\.(?:mp4|mov|mkv|avi|webm)\b', section, re.I):
+            problems.append('a video name')
+        # Any nexar- word but a source name (nexar-train, nexar-heldout) is a clip id.
+        words = {word.rstrip('.-') for word in re.findall(r'nexar-[\w.-]+', section, re.I)}
+        if words - set(golden.SOURCES):
+            problems.append('a clip id')
+        if re.search(r'[A-Za-z]:[\\/]|(?:^|[\s`(])[~/][\w.-]*/', section, re.M):
+            problems.append('a local path')
+        return problems
+
+    def _drafted_nexar_ids(self):
+        """One clip id of every form golden.py drafts from Nexar, made by its own code."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ndir = Path(tmp.name)
+        ids = []
+        for split in ('train', 'test-private', 'test-public', 'heldout'):
+            for label, clip in (('positive', '00001'), ('negative', '00002')):
+                folder = ndir / split / label
+                folder.mkdir(parents=True)
+                (folder / 'metadata.csv').write_text(f'file_name,time_of_event\n{clip}.mp4,1.0\n',
+                                                     encoding='utf-8')
+                (folder / f'{clip}.mp4').write_bytes(b'')
+            ids += [row['clip_id'] for row in _quiet(golden._nexar_split_rows, ndir, split, None)[0]]
+        return ids + [row['clip_id'] for row in _quiet(golden._nexar_rows, ndir, None)[0]]
+
+    def test_the_committed_results_file_holds_a_frozen_set_and_only_numbers(self):
         text = (ANALYZER / 'eval' / 'RESULTS.md').read_bytes().decode('utf-8').replace('\r\n', '\n')
-        expected = '\n'.join([golden.START, *golden.render_section(None, [], 1.0, {}), golden.END]) + '\n'
-        self.assertTrue(text.endswith(expected), text[-600:])
-        self.assertIn('No analyzer version measured yet', expected)
+        self.assertEqual(self._committed_section_problems(text), [])
+        # The check itself catches each thing that must never be committed.
+        empty = '\n'.join([golden.START, *golden.render_section(None, [], 1.0, {}), golden.END])
+        self.assertEqual(self._committed_section_problems(empty), ['no frozen set'])
+        ids = self._drafted_nexar_ids()
+        for clip_id in ('nexar-00002', 'nexar-train-00001', 'nexar-test-private-00001'):
+            self.assertIn(clip_id, ids)
+        for clip_id in ids:
+            for leak in (clip_id, f'| {clip_id} | 1 |', f'`{clip_id}`.'):
+                leaked = text.replace(golden.END, f'{leak}\n{golden.END}')
+                self.assertEqual(self._committed_section_problems(leaked), ['a clip id'], leak)
+        for leak, problem in (('00001.mp4', 'a video name'),
+                              ('C:/Users/someone/clips', 'a local path'),
+                              ('~/datasets/golden', 'a local path')):
+            leaked = text.replace(golden.END, f'{leak}\n{golden.END}')
+            self.assertIn(problem, self._committed_section_problems(leaked), leak)
 
 
 if __name__ == '__main__':
