@@ -1,17 +1,21 @@
 """Tests for `golden.py score` on the frozen set (eval/golden.py score_set).
 
 Everything runs on hand-built manifests, locks and measured records in
-temporary folders: no video is decoded, the analyzer never runs, and the real
-eval/RESULTS.md is never written (every call passes results= a temp file).
+temporary folders: clips with an event are small made-up videos (their length
+is read), the analyzer never runs, and the real eval/RESULTS.md is never
+written (every call passes results= a temp file).
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+
+from clip_making import write_clip
 
 ANALYZER = Path(__file__).parent
 _spec = importlib.util.spec_from_file_location('golden', ANALYZER / 'eval' / 'golden.py')
@@ -42,7 +46,10 @@ class GoldenSet:
         clips.mkdir(parents=True)
         lines = []
         for clip_id, source, label, event, dashcam in rows:
-            (clips / f'{clip_id}.mp4').write_bytes(f'fake video {clip_id}'.encode())
+            if event:
+                write_clip(clips / f'{clip_id}.mp4', 60)
+            else:
+                (clips / f'{clip_id}.mp4').write_bytes(f'fake video {clip_id}'.encode())
             lines.append(f'{clip_id},clips/{clip_id}.mp4,{source},{label},{event},{dashcam},\n')
         (self.data / 'manifest.csv').write_text(HEADER + ''.join(lines), encoding='utf-8')
         self.lock, _ = _quiet(golden.freeze, self.data)
@@ -481,6 +488,33 @@ class RefusalTests(ScoreTestCase):
             self.score()
         self.assertIn('clip c1 changed since freeze', str(cm.exception))
         self._assert_nothing_written()
+
+    def _old_set(self, event: str):
+        """A 10 s collision clip under a lock written by hand, as an older
+        freeze left it: freeze itself now refuses a late event."""
+        self.make([('c1', 'own', 'ordinary', '', 'yes')])
+        clip = write_clip(self.set.data / 'clips' / 'c1.mp4', 10)
+        manifest = self.set.data / 'manifest.csv'
+        manifest.write_text(HEADER + f'c1,clips/c1.mp4,own,collision,{event},yes,\n', encoding='utf-8')
+        self.set.lock = {'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                         'frozen_at': '2026-12-01T00:00:00+00:00',
+                         'clips': {'c1': hashlib.sha256(clip.read_bytes()).hexdigest()}}
+        (self.set.data / 'manifest.lock.json').write_text(json.dumps(self.set.lock), encoding='utf-8')
+
+    def test_an_old_lock_with_an_event_after_its_clip_is_refused_writing_nothing(self):
+        self._old_set('25')
+        self.set.record('v', 'c1', full=[_moment(5)])
+        self.results.write_bytes(b'untouched\n')
+        with self.assertRaises(SystemExit) as cm:
+            self.score()
+        self.assertIn('1 of 1 labelled events are wrong: 1 after the clip ends', str(cm.exception))
+        self.assertIn('freeze --force', str(cm.exception))
+        self._assert_nothing_written()
+
+    def test_an_old_lock_with_its_event_inside_the_clip_scores(self):
+        self._old_set('5')
+        self.set.record('v', 'c1', full=[_moment(5)])
+        self.assertEqual(self.score()['versions']['v']['recall_collision']['hits'], 1)
 
     def test_a_negative_window_is_refused(self):
         self.make([('c1', 'own', 'collision', '10', 'yes')])

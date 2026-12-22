@@ -6,6 +6,7 @@ never touched.
 
 import contextlib
 import csv
+import hashlib
 import importlib.util
 import io
 import json
@@ -14,6 +15,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import cv2
+
+from clip_making import write_clip
 
 ANALYZER = Path(__file__).parent
 _spec = importlib.util.spec_from_file_location('golden', ANALYZER / 'eval' / 'golden.py')
@@ -203,7 +209,8 @@ class DraftTests(unittest.TestCase):
         self.assertFalse((self.data / 'manifest.csv').exists())
 
     def test_moment_labels_pre_fill_one_incident_and_list_several(self):
-        for name in ('41.mp4', '42.mp4', '43.mp4'):
+        write_clip(self.videos / '41.mp4', 60)
+        for name in ('42.mp4', '43.mp4'):
             _write(self.videos / name, '')
         labels = _write(self.root / 'labels.csv',
                         'video_id,analyzer_version,t_seconds,listed_as,score,verdict,audio_rise_db,'
@@ -264,14 +271,19 @@ class DraftTests(unittest.TestCase):
 
     def _nexar_split(self, split: str, positives: str, negatives: str, on_disk=None) -> Path:
         """A fake Nexar split: metadata bodies (file_name,time_of_event rows) per
-        class; every listed clip is written to disk unless `on_disk` names them."""
+        class; every listed clip is written to disk unless `on_disk` names them.
+        Positives are real 60 s videos, as their event times are checked."""
         nexar_dir = self.root / 'nexar'
         for label, body in (('positive', positives), ('negative', negatives)):
             folder = nexar_dir / split / label
             _write(folder / 'metadata.csv', 'file_name,time_of_event,time_of_alert\n' + body)
             for line in body.splitlines():
                 name = line.split(',')[0]
-                if on_disk is None or name in on_disk:
+                if on_disk is not None and name not in on_disk:
+                    continue
+                if label == 'positive':
+                    write_clip(folder / name, 60)
+                else:
                     _write(folder / name, name)
         return nexar_dir
 
@@ -371,7 +383,7 @@ class FreezeVerifyTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.data = Path(self._tmp.name)
-        _write(self.data / 'clips' / 'a.mp4', 'crash footage')
+        write_clip(self.data / 'clips' / 'a.mp4', 60)
         _write(self.data / 'clips' / 'b.mp4', 'ordinary footage')
         _write(self.data / 'manifest.csv', HEADER + 'a,clips/a.mp4,own,collision,22.9,yes,\n'
                                                   'b,clips/b.mp4,own,ordinary,,yes,\n')
@@ -459,6 +471,225 @@ class FreezeVerifyTests(unittest.TestCase):
             golden.verify(self.data)
         self.assertIn('not frozen: run freeze first', str(cm.exception))
         self.assertFalse(self.lock.exists())
+
+
+class ClipSecondsTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_the_length_is_frames_over_fps_unrounded(self):
+        self.assertEqual(golden.clip_seconds(write_clip(self.root / 'a.mp4', 10)), 10.0)
+        self.assertAlmostEqual(golden.clip_seconds(write_clip(self.root / 'b.mp4', 10 / 3, fps=3)), 10 / 3, places=6)
+
+    def test_a_file_that_is_not_a_video_or_is_missing_has_no_length(self):
+        self.assertIsNone(golden.clip_seconds(_write(self.root / 'a.mp4', 'text')))
+        self.assertIsNone(golden.clip_seconds(self.root / 'none.mp4'))
+
+    def test_unusable_container_values_give_none_and_the_capture_is_released(self):
+        nan, inf = float('nan'), float('inf')
+        for frames, fps in ((0, 30), (-1, 30), (nan, 30), (inf, 30), (300, 0), (300, -1), (300, nan), (300, inf)):
+            with self.subTest(frames=frames, fps=fps):
+                capture = mock.Mock()
+                capture.isOpened.return_value = True
+                capture.get.side_effect = {cv2.CAP_PROP_FRAME_COUNT: frames, cv2.CAP_PROP_FPS: fps}.get
+                with mock.patch('cv2.VideoCapture', return_value=capture):
+                    self.assertIsNone(golden.clip_seconds(self.root / 'a.mp4'))
+                capture.release.assert_called_once_with()
+
+    def test_a_capture_that_did_not_open_is_released(self):
+        capture = mock.Mock()
+        capture.isOpened.return_value = False
+        with mock.patch('cv2.VideoCapture', return_value=capture):
+            self.assertIsNone(golden.clip_seconds(self.root / 'a.mp4'))
+        capture.release.assert_called_once_with()
+
+    def test_without_opencv_it_says_opencv_is_needed(self):
+        with mock.patch.dict(sys.modules, {'cv2': None}), self.assertRaises(SystemExit) as cm:
+            golden.clip_seconds(self.root / 'a.mp4')
+        self.assertIn('OpenCV is needed to read clip lengths', str(cm.exception))
+
+
+class EventInsideClipTests(unittest.TestCase):
+    """draft, freeze and verify refuse an event that is not inside its clip."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.data = self.root / 'set'
+        self.lock = self.data / 'manifest.lock.json'
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _set(self, *events, label='collision'):
+        """A manifest with one 10 s clip per event time, named secret0, secret1..."""
+        body = ''
+        for index, event in enumerate(events):
+            write_clip(self.data / 'clips' / f'secret{index}.mp4', 10)
+            body += f'secret{index},clips/secret{index}.mp4,own,{label},{event},yes,\n'
+        _write(self.data / 'manifest.csv', HEADER + body)
+
+    def _old_lock(self) -> bytes:
+        """The lock an older freeze wrote, which never looked at the events."""
+        clips = {row['clip_id']: hashlib.sha256(row['path'].read_bytes()).hexdigest()
+                 for row in golden.read_manifest(self.data)}
+        manifest = hashlib.sha256((self.data / 'manifest.csv').read_bytes()).hexdigest()
+        _write(self.lock, json.dumps({'manifest_sha256': manifest, 'frozen_at': '2026-12-01T00:00:00+00:00',
+                                      'clips': clips}))
+        return self.lock.read_bytes()
+
+    def _refused(self, fn, *args, **kwargs) -> str:
+        with self.assertRaises(SystemExit) as cm:
+            _quiet(fn, *args, **kwargs)
+        message = str(cm.exception)
+        self.assertNotIn('secret', message)
+        self.assertNotIn('.mp4', message)
+        self.assertNotIn(self.root.name, message)
+        return message
+
+    def test_freeze_counts_and_lists_events_after_the_clip_ends(self):
+        self._set(5, 17, 36)
+
+        message = self._refused(golden.main, ['freeze', '--data', str(self.data)])
+
+        self.assertEqual(message.splitlines(), [
+            '2 of 3 labelled events are wrong: 2 after the clip ends.',
+            'An event time may have been counted from a longer original video.',
+            '  row 3: event at 17.0 s, clip is 10.0 s long',
+            '  row 4: event at 36.0 s, clip is 10.0 s long'])
+        self.assertFalse(self.lock.exists())
+
+    def test_a_forced_freeze_that_is_refused_keeps_the_existing_lock(self):
+        self._set(5, 17)
+        _write(self.lock, 'the old lock')
+        self._refused(golden.freeze, self.data, force=True)
+        self.assertEqual(self.lock.read_text(encoding='utf-8'), 'the old lock')
+
+    def test_the_edges_of_the_clip(self):
+        self._set(0, 9.9)
+        _quiet(golden.freeze, self.data)
+        self.assertTrue(self.lock.exists())
+        self.lock.unlink()
+
+        for event, reason in ((-1, 'before it starts or not a finite number'),
+                              ('nan', 'before it starts or not a finite number'),
+                              ('inf', 'before it starts or not a finite number'),
+                              (10, 'after the clip ends'), (10.5, 'after the clip ends')):
+            with self.subTest(event=event):
+                self._set(event)
+                message = self._refused(golden.freeze, self.data)
+                self.assertIn(f'1 of 1 labelled events are wrong: 1 {reason}.', message)
+                self.assertIn(f'row 2: event at {float(event)} s, clip is 10.0 s long', message)
+                self.assertFalse(self.lock.exists())
+
+    def test_every_event_label_is_checked(self):
+        for label in golden.EVENT_LABELS:
+            with self.subTest(label=label):
+                self._set(12, label=label)
+                self.assertIn('1 of 1', self._refused(golden.freeze, self.data))
+
+    def test_an_event_at_zero_is_an_event_as_text_and_as_a_number(self):
+        path = _write(self.root / 'secret.mp4', 'not a video')
+        for zero in ('0', 0.0):
+            with self.subTest(zero=zero):
+                rows = [{'label': 'collision', 'event_seconds': zero, 'path': path}]
+                self.assertIn('1 of 1', self._refused(golden._check_events, rows))
+
+    def test_a_clip_whose_length_cannot_be_read_is_refused_and_counted_once(self):
+        self._set(5, 17, -1)
+        for name in ('secret0.mp4', 'secret2.mp4'):
+            _write(self.data / 'clips' / name, 'not a video')
+        message = self._refused(golden.freeze, self.data)
+        self.assertIn('3 of 3 labelled events are wrong: 1 after the clip ends, 2 length could not be read.', message)
+        self.assertIn('  row 2: clip length could not be read\n', message)
+
+    def test_clips_without_an_event_are_never_opened(self):
+        _write(self.data / 'o.mp4', 'not a video')
+        _write(self.data / 'manifest.csv', HEADER + 'o,o.mp4,own,ordinary,,yes,\n')
+        with mock.patch.object(golden, 'clip_seconds') as clip_seconds:
+            _quiet(golden.freeze, self.data)
+            golden.verify(self.data)
+        clip_seconds.assert_not_called()
+
+    def test_a_long_list_is_cut_to_ten_rows(self):
+        self._set(*[20] * 12)
+        lines = self._refused(golden.freeze, self.data).splitlines()
+        self.assertTrue(lines[0].startswith('12 of 12 '))
+        self.assertEqual([line.split(':')[0] for line in lines[2:-1]], [f'  row {n}' for n in range(2, 12)])
+        self.assertEqual(lines[-1], '  and 2 more')
+
+    def test_exactly_ten_wrong_rows_are_all_listed(self):
+        self._set(*[20] * 10)
+        lines = self._refused(golden.freeze, self.data).splitlines()
+        self.assertEqual(lines[-1], '  row 11: event at 20.0 s, clip is 10.0 s long')
+
+    def test_verify_refuses_an_old_lock_with_an_event_outside_its_clip(self):
+        self._set(5, 25)
+        before = self._old_lock()
+        message = self._refused(golden.main, ['verify', '--data', str(self.data)])
+        self.assertIn('1 of 2 labelled events are wrong: 1 after the clip ends.', message)
+        self.assertIn('Correct manifest.csv, then run freeze --force.', message)
+        self.assertEqual(self.lock.read_bytes(), before)
+
+    def test_verify_passes_an_old_lock_whose_events_are_inside(self):
+        self._set(0, 5)
+        before = self._old_lock()
+        _, out = _quiet(golden.main, ['verify', '--data', str(self.data)])
+        self.assertIn('OK: 2 clips', out)
+        self.assertEqual(self.lock.read_bytes(), before)
+
+    def test_a_changed_unreadable_clip_is_reported_only_as_changed(self):
+        self._set(5)
+        self._old_lock()
+        _write(self.data / 'clips' / 'secret0.mp4', 'not a video')
+        with self.assertRaises(SystemExit) as cm:
+            golden.verify(self.data)
+        self.assertIn('clip secret0 changed since freeze', str(cm.exception))
+        self.assertNotIn('labelled events', str(cm.exception))
+
+    def _late_label(self) -> list[str]:
+        """draft arguments whose one moment label is at 22.9 s of a 10 s video."""
+        write_clip(self.root / 'videos' / 'secret.mp4', 10)
+        labels = _write(self.root / 'labels.csv', 'video_id,t_seconds,verdict\nsecret,22.9,incident\n')
+        return ['draft', '--data', str(self.data), '--videos', str(self.root / 'videos'),
+                '--moment-labels', str(labels)]
+
+    def test_draft_refuses_a_late_moment_label_before_the_analyzer_runs(self):
+        adir = self.root / 'fake'
+        _write(adir / 'analyze.py', FAKE_SUGGEST)
+        _write(adir / 'modes.json', '{}')
+
+        message = self._refused(golden.main, self._late_label() + ['--suggest', '--analyzer', str(adir)])
+
+        self.assertIn('1 of 1 labelled events are wrong: 1 after the clip ends.', message)
+        self.assertIn('row 2: event at 22.9 s, clip is 10.0 s long', message)
+        self.assertFalse((adir / 'calls.log').exists())
+        self.assertFalse(self.data.exists())
+
+    def test_a_forced_draft_that_is_refused_keeps_the_existing_manifest(self):
+        manifest = _write(self.data / 'manifest.csv', 'the old manifest')
+        self._refused(golden.main, self._late_label() + ['--force'])
+        self.assertEqual(manifest.read_text(encoding='utf-8'), 'the old manifest')
+
+    def test_draft_refuses_a_late_nexar_event_numbered_after_the_own_rows(self):
+        _write(self.root / 'videos' / 'own.mp4', 'not a video, and no event yet')
+        split = self.root / 'nexar' / 'heldout'
+        header = 'file_name,time_of_event,time_of_alert\n'
+        _write(split / 'positive' / 'metadata.csv', header + '00042.mp4,19.5,\n')
+        write_clip(split / 'positive' / '00042.mp4', 10)
+        _write(split / 'negative' / 'metadata.csv', header + '00050.mp4,,\n')
+        _write(split / 'negative' / '00050.mp4', 'x')
+
+        message = self._refused(golden.draft, self.data, self.root / 'videos', nexar_dir=self.root / 'nexar',
+                                nexar_split='heldout')
+
+        self.assertIn('row 3: event at 19.5 s, clip is 10.0 s long', message)
+        self.assertNotIn('00042', message)
+        self.assertFalse(self.data.exists())
 
 
 LABELS_HEADER = 'file,kind,event_seconds,source\n'

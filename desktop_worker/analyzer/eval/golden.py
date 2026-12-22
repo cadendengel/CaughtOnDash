@@ -10,6 +10,7 @@ clips), each labelled once by a person, then frozen.
                                  [--suggest [--analyzer ADIR] [--python EXE]]
     python eval/golden.py freeze [--force]   # SHA-256 of manifest.csv and every clip
     python eval/golden.py verify             # refuses a set that changed since freeze
+                                             # or has an event outside its clip
     python eval/golden.py measure [--analyzer ADIR] [--python EXE] [--no-detect]
                                              # run analyze.py on each clip, cache moments per version
     python eval/golden.py score  [--window 1.0] [--results PATH]
@@ -30,6 +31,9 @@ source is own, badas-dca, nexar-negative, nexar-heldout or nexar-train;
 label is collision, near_miss, hard_brake or ordinary; event_seconds (seconds
 into the clip) is required for the three event labels and empty for ordinary;
 dashcam is yes or no; path is relative to the data folder or absolute.
+event_seconds must be inside the clip (0 or later, and before the clip's
+length): draft, freeze, verify, measure and score refuse a set where it is not,
+or where the length of a clip with an event cannot be read.
 nexar-negative (what --nexar alone drafts: train negatives) must be ordinary.
 Nexar may supply positives only as nexar-heldout or nexar-train, which
 draft --nexar-split SPLIT writes: k collision rows at Nexar's time_of_event
@@ -174,6 +178,74 @@ def read_manifest(data: Path) -> list[dict]:
                 'dashcam': row['dashcam'] == 'yes',
             })
     return rows
+
+
+# --- Clip length ------------------------------------------------------------
+
+EVENTS_LISTED = 10
+
+
+def clip_seconds(path: Path) -> float | None:
+    """The clip's length as analyze.py works it out (frame count over fps, here
+    unrounded), or None when the file does not open or reports no usable length."""
+    try:
+        import cv2  # imported late: only a set with events needs it
+    except ImportError:
+        raise SystemExit('OpenCV is needed to read clip lengths: '
+                         "install the analyzer's requirements.txt") from None
+    capture = cv2.VideoCapture(str(path))
+    try:
+        if not capture.isOpened():
+            return None
+        frame_count = float(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+    finally:
+        capture.release()
+    if not (math.isfinite(frame_count) and math.isfinite(fps) and frame_count > 0 and fps > 0):
+        return None
+    return frame_count / fps
+
+
+def _check_events(rows: list[dict], advice: str = '') -> None:
+    """Raise SystemExit unless every labelled event is inside its clip, that is
+    0 <= event_seconds < length. Rows without an event are not opened.
+
+    Takes draft rows (strings) or read_manifest rows (typed). The message names
+    rows by spreadsheet number, never by clip id or path, so it can be pasted.
+    """
+    events = 0
+    counts = {'after the clip ends': 0, 'before it starts or not a finite number': 0,
+              'length could not be read': 0}
+    wrong = []
+    for number, row in enumerate(rows, start=2):
+        # Not a truth test: a typed event at 0.0 s is an event too.
+        if row['label'] not in EVENT_LABELS or row['event_seconds'] in (None, ''):
+            continue
+        events += 1
+        event = float(row['event_seconds'])
+        length = clip_seconds(row['path'])
+        if length is None:
+            counts['length could not be read'] += 1
+            wrong.append(f'row {number}: clip length could not be read')
+            continue
+        if not math.isfinite(event) or event < 0:
+            counts['before it starts or not a finite number'] += 1
+        elif event >= length:
+            counts['after the clip ends'] += 1
+        else:
+            continue
+        wrong.append(f'row {number}: event at {event} s, clip is {round(length, 3)} s long')
+    if not wrong:
+        return
+    reasons = ', '.join(f'{count} {reason}' for reason, count in counts.items() if count)
+    lines = [f'{len(wrong)} of {events} labelled events are wrong: {reasons}.',
+             'An event time may have been counted from a longer original video.']
+    if advice:
+        lines.append(advice)
+    lines += [f'  {line}' for line in wrong[:EVENTS_LISTED]]
+    if len(wrong) > EVENTS_LISTED:
+        lines.append(f'  and {len(wrong) - EVENTS_LISTED} more')
+    raise SystemExit('\n'.join(lines))
 
 
 # --- Draft ------------------------------------------------------------------
@@ -350,7 +422,8 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     rows are instead up to `nexar_limit` positives and as many negatives from
     that split (see _nexar_split_rows). With `suggest`, analyze.py runs once
     per own video and its moments go into notes (see _suggest). Refuses to
-    overwrite an existing manifest unless `force`.
+    overwrite an existing manifest unless `force`, and always refuses a
+    pre-filled event that is not inside its clip, before the analyzer runs.
     """
     data = Path(data)
     path = data / MANIFEST
@@ -363,13 +436,14 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     rows = _video_rows(Path(videos)) if videos is not None else []
     if moment_labels is not None:
         _prefill_from_moment_labels(rows, Path(moment_labels))
-    if suggest:
-        _suggest(data, rows, adir, python)
     if nexar_dir is not None:
         if nexar_split is not None:
             rows.extend(_nexar_split_rows(Path(nexar_dir), nexar_split, nexar_limit))
         else:
             rows.extend(_nexar_rows(Path(nexar_dir), nexar_limit))
+    _check_events(rows)
+    if suggest:
+        _suggest(data, rows, adir, python)
     _write_manifest(path, rows)
     print(f'{path}: {len(rows)} rows to fill in (label, event_seconds, dashcam)')
     if suggest:
@@ -389,7 +463,8 @@ def _sha256(path: Path) -> str:
 
 
 def freeze(data: Path, force: bool = False) -> dict:
-    """Validate the manifest and pin it and every clip by SHA-256 in the lock."""
+    """Validate the manifest, check every event is inside its clip, and pin the
+    manifest and every clip by SHA-256 in the lock."""
     data = Path(data)
     lock_path = data / LOCK
     if lock_path.exists() and not force:
@@ -398,6 +473,7 @@ def freeze(data: Path, force: bool = False) -> dict:
     missing = [f'{row["clip_id"]} ({row["path"]})' for row in rows if not row['path'].is_file()]
     if missing:
         raise SystemExit('missing clip file(s):\n  ' + '\n  '.join(missing))
+    _check_events(rows)
     lock = {
         'manifest_sha256': _sha256(data / MANIFEST),
         'frozen_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
@@ -410,7 +486,9 @@ def freeze(data: Path, force: bool = False) -> dict:
 
 def verify(data: Path) -> dict:
     """The lock, if manifest.csv and every clip still match it; else SystemExit
-    listing each difference. Never writes the lock."""
+    listing each difference. A matching set is still refused when an event is
+    not inside its clip: it may have been frozen before freeze checked that.
+    Never writes the lock."""
     data = Path(data)
     lock_path = data / LOCK
     if not lock_path.exists():
@@ -443,6 +521,7 @@ def verify(data: Path) -> dict:
         problems.append(f'clip {clip_id} missing from {MANIFEST}')
     if problems:
         raise SystemExit(f'{data}: the golden set does not match {LOCK}:\n  ' + '\n  '.join(problems))
+    _check_events(rows, f'Correct {MANIFEST}, then run freeze --force.')
     return lock
 
 

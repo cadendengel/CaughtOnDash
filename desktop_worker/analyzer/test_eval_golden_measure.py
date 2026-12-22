@@ -6,12 +6,15 @@ weights or real video is needed. Everything runs in temporary folders.
 """
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+
+from clip_making import write_clip
 
 ANALYZER = Path(__file__).parent
 _spec = importlib.util.spec_from_file_location('golden', ANALYZER / 'eval' / 'golden.py')
@@ -236,6 +239,31 @@ class MeasureTests(unittest.TestCase):
             self._measure(self.fake1)
         self.assertIn('clip b changed', str(cm.exception))
         self.assertEqual(self._calls(self.fake1), [])
+
+    def _old_set(self, event):
+        """One 10 s collision clip under a lock written by hand, as an older
+        freeze left it: freeze itself now refuses a late event."""
+        clip = write_clip(self.data / 'a.mp4', 10)
+        manifest = self.data / 'manifest.csv'
+        manifest.write_text(HEADER + f'a,a.mp4,own,collision,{event},yes,\n', encoding='utf-8')
+        lock = {'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                'frozen_at': '2026-12-01T00:00:00+00:00',
+                'clips': {'a': hashlib.sha256(clip.read_bytes()).hexdigest()}}
+        (self.data / 'manifest.lock.json').write_text(json.dumps(lock), encoding='utf-8')
+
+    def test_an_old_lock_with_an_event_after_its_clip_runs_nothing(self):
+        self._old_set(25)
+        with self.assertRaises(SystemExit) as cm:
+            self._measure(self.fake1)
+        self.assertIn('1 of 1 labelled events are wrong: 1 after the clip ends', str(cm.exception))
+        self.assertIn('freeze --force', str(cm.exception))
+        self.assertEqual(self._calls(self.fake1), [])
+        self.assertFalse((self.data / 'measured').exists())
+
+    def test_an_old_lock_with_its_event_inside_the_clip_is_measured(self):
+        self._old_set(5)
+        _, out = self._measure(self.fake1)
+        self.assertIn('1 measured, 0 cached, 0 failed', out)
 
     def test_a_changed_cached_clip_is_not_trusted(self):
         self._freeze()

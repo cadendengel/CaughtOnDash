@@ -548,13 +548,20 @@ moments and dashcam guess into that row's `notes` (cached per clip file in
 fill in, so `freeze` refuses an unconfirmed row. One event per clip: trim a drive with two
 events into two clips first.
 
+`event_seconds` must be inside the clip: 0 or later, and before the clip's length.
+`draft`, `freeze`, `verify`, `measure` and `score` refuse a set where it is not, or where the
+length of a clip with an event cannot be read (reading it needs OpenCV). The message counts
+the wrong rows and lists them by spreadsheet row number, never by clip id or path. A time
+that is too late was often counted from a longer original video. If a set frozen earlier is
+refused, correct `manifest.csv` and run `freeze --force`.
+
 ```bash
 python eval/golden.py draft --videos VDIR                        # one row per video, to fill in
 python eval/golden.py draft --videos VDIR --suggest [--analyzer ADIR] [--python EXE]   # also runs analyze.py per own clip, moments into notes
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
 python eval/golden.py draft --videos VDIR --nexar ~/datasets/nexar --nexar-split test --nexar-limit 100 --force
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
-python eval/golden.py verify                                     # fails if anything changed since freeze
+python eval/golden.py verify                                     # fails if anything changed since freeze or an event is outside its clip
 python eval/golden.py measure                                    # runs analyze.py on each clip, caches the moments
 python eval/golden.py score [--window 1.0] [--results PATH]      # per-version scores of measured/VERSION/CLIP_ID.json
 ```
