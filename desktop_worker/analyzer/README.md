@@ -559,7 +559,7 @@ refused, correct `manifest.csv` and run `freeze --force`.
 python eval/golden.py draft --videos VDIR                        # one row per video, to fill in
 python eval/golden.py draft --videos VDIR --suggest [--analyzer ADIR] [--python EXE]   # also runs analyze.py per own clip, moments into notes
 python eval/golden.py draft --videos VDIR --moment-labels labels.csv --nexar ~/datasets/nexar --nexar-limit 200 --force
-python eval/golden.py draft --videos VDIR --nexar ~/datasets/nexar --nexar-split test --nexar-limit 100 --force
+python eval/golden.py draft --videos VDIR --nexar ~/datasets/nexar --nexar-split test-private --nexar-limit 100 --force   # adds ordinary clips only
 python eval/golden.py freeze                                     # pins manifest.csv and every clip by SHA-256
 python eval/golden.py verify                                     # fails if anything changed since freeze or an event is outside its clip
 python eval/golden.py measure                                    # runs analyze.py on each clip, caches the moments
@@ -603,12 +603,19 @@ verdict pre-fills a collision at that time.
 source `nexar-negative` (a `nexar-negative` row must stay `ordinary`).
 `--nexar-split SPLIT` instead appends k positives and k negatives from one split
 (as `nexar.py fetch --split SPLIT` wrote it), k being the smallest of
-`--nexar-limit`, the positives on disk with a `time_of_event` and the negatives
-on disk. Positives become `collision` rows at their `time_of_event` (noted
-"nexar positive (collision or near-miss)"); positives without a time are
-skipped and counted. Rows from the train split get source `nexar-train`, any
-other split `nexar-heldout`. BADAS-Open and BADAS 3 were trained on Nexar's
-train split, so `nexar-train` numbers are not comparable for those models: use
-a held-out split (see `nexar.py splits`). A split with nothing to draft is
-refused with "no labelled Nexar clips on disk". `freeze` refuses an unfilled
-manifest; anything that measures or scores the set should call `verify` first.
+`--nexar-limit`, the positives on disk with a `time_of_event` and a readable
+length, and the negatives on disk. Positives become `collision` rows at their
+`time_of_event` (noted "nexar positive (collision or near-miss)"); positives
+without a time are skipped and counted, and positives whose length cannot be
+read are left out and counted. If even one positive on disk has its event
+outside its clip, the split's times do not fit its clips: all its positives are
+left out, whatever `--nexar-limit` says, and only up to `--nexar-limit`
+negatives are appended (all of them without a limit). `test-private` is such a
+split, as its crash clips end before the crash, so it gives no crash clips. Rows
+from the train split get source `nexar-train`, any other split `nexar-heldout`.
+BADAS-Open and BADAS 3 were trained on Nexar's train split, so `nexar-train`
+numbers are not comparable for those models: crash clips drafted from `train`
+are scored apart as not comparable. `nexar.py splits` lists the splits. A split
+with nothing to draft is refused with "no labelled Nexar clips on disk".
+`freeze` refuses an unfilled manifest; anything that measures or scores the set
+should call `verify` first.

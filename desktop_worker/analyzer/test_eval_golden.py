@@ -269,10 +269,10 @@ class DraftTests(unittest.TestCase):
         # A Nexar-only draft is already valid: every row is a labelled negative.
         self.assertEqual(len(golden.read_manifest(self.data)), 2)
 
-    def _nexar_split(self, split: str, positives: str, negatives: str, on_disk=None) -> Path:
+    def _nexar_split(self, split: str, positives: str, negatives: str, on_disk=None, seconds=60) -> Path:
         """A fake Nexar split: metadata bodies (file_name,time_of_event rows) per
         class; every listed clip is written to disk unless `on_disk` names them.
-        Positives are real 60 s videos, as their event times are checked."""
+        Positives are real videos of `seconds`, as their event times are checked."""
         nexar_dir = self.root / 'nexar'
         for label, body in (('positive', positives), ('negative', negatives)):
             folder = nexar_dir / split / label
@@ -282,7 +282,7 @@ class DraftTests(unittest.TestCase):
                 if on_disk is not None and name not in on_disk:
                     continue
                 if label == 'positive':
-                    write_clip(folder / name, 60)
+                    write_clip(folder / name, seconds)
                 else:
                     _write(folder / name, name)
         return nexar_dir
@@ -377,6 +377,83 @@ class DraftTests(unittest.TestCase):
             golden.draft(self.data, self.videos, nexar_split='heldout')
         self.assertIn('--nexar', str(cm.exception))
         self.assertFalse((self.data / 'manifest.csv').exists())
+
+    def _ten_second_split(self, *events, negatives=4) -> Path:
+        """A held-out split of 10 s positives, one per event time."""
+        return self._nexar_split('heldout', ''.join(f'{i:05}.mp4,{event},\n' for i, event in enumerate(events, 1)),
+                                 ''.join(f'{i:05}.mp4,,\n' for i in range(50, 50 + negatives)), seconds=10)
+
+    def _draft_split(self, nexar_dir: Path, *args) -> tuple[list[tuple], str]:
+        _, out = _quiet(golden.main, ['draft', '--data', str(self.data), '--nexar', str(nexar_dir),
+                                      '--nexar-split', 'heldout', *args])
+        rows = _rows(self.data / 'manifest.csv')
+        return [(r['clip_id'], r['label'], r['event_seconds']) for r in rows], out
+
+    def test_a_cut_split_gives_ordinary_clips_only_and_says_why(self):
+        nexar_dir = self._ten_second_split(17, 25, 36)
+
+        rows, out = self._draft_split(nexar_dir)
+
+        self.assertEqual(rows, [(f'nexar-heldout-{i:05}', 'ordinary', '') for i in range(50, 54)])
+        written = _rows(self.data / 'manifest.csv')
+        self.assertEqual({(r['source'], r['dashcam'], r['notes']) for r in written}, {('nexar-heldout', 'yes', '')})
+        line = out.splitlines()[0]
+        self.assertEqual(line, 'Nexar heldout: ordinary clips only, as 3 of 3 positives have an event outside '
+                               'their clip; 4 ordinary clips as nexar-heldout')
+
+    def test_one_event_outside_its_clip_rules_out_every_positive(self):
+        for late in (25, 10, -1):
+            with self.subTest(late=late):
+                rows, out = self._draft_split(self._ten_second_split(4, late), '--force')
+
+                self.assertEqual({label for _, label, _ in rows}, {'ordinary'})
+                self.assertIn('1 of 2 positives', out)
+
+    def test_an_event_at_zero_is_inside_and_does_not_cut_the_split(self):
+        rows, _ = self._draft_split(self._ten_second_split(0, negatives=1))
+
+        self.assertEqual([(label, event) for _, label, event in rows], [('collision', '0.0'), ('ordinary', '')])
+
+    def test_a_limit_does_not_hide_a_cut_split(self):
+        rows, out = self._draft_split(self._ten_second_split(4, 25), '--nexar-limit', '1')
+
+        self.assertEqual(rows, [('nexar-heldout-00050', 'ordinary', '')])
+        self.assertIn('1 of 2 positives', out)
+        self.assertIn('1 ordinary clips', out)
+
+    def test_an_unreadable_positive_is_left_out_and_counted(self):
+        nexar_dir = self._ten_second_split(25, 4, negatives=2)
+        _write(nexar_dir / 'heldout' / 'positive' / '00001.mp4', 'not a video')
+
+        rows, out = self._draft_split(nexar_dir)
+
+        self.assertEqual(rows, [('nexar-heldout-00002', 'collision', '4.0'), ('nexar-heldout-00050', 'ordinary', '')])
+        self.assertIn('1 positives left out because their length could not be read', out)
+        self.assertNotIn('ordinary clips only', out)
+
+    def test_a_split_with_no_readable_positive_is_refused(self):
+        nexar_dir = self._ten_second_split(4)
+        _write(nexar_dir / 'heldout' / 'positive' / '00001.mp4', 'not a video')
+
+        self.assertIn('no labelled Nexar clips on disk', self._refused_split(nexar_dir, 'heldout'))
+
+    def test_a_cut_split_with_nothing_to_draft_is_refused(self):
+        nexar_dir = self._ten_second_split(25, negatives=0)
+        self.assertIn('no labelled Nexar clips on disk', self._refused_split(nexar_dir, 'heldout'))
+
+        nexar_dir = self._ten_second_split(25)
+        for limit in (0, -1):
+            with self.subTest(limit=limit):
+                message = self._refused_split(nexar_dir, 'heldout', nexar_limit=limit)
+                self.assertIn('no labelled Nexar clips on disk', message)
+
+    def test_a_drafted_cut_split_can_be_frozen_and_verified(self):
+        self._draft_split(self._ten_second_split(17, 25))
+
+        _quiet(golden.main, ['freeze', '--data', str(self.data)])
+        _, out = _quiet(golden.main, ['verify', '--data', str(self.data)])
+
+        self.assertIn('OK: 4 clips', out)
 
 
 class FreezeVerifyTests(unittest.TestCase):
@@ -674,22 +751,6 @@ class EventInsideClipTests(unittest.TestCase):
         manifest = _write(self.data / 'manifest.csv', 'the old manifest')
         self._refused(golden.main, self._late_label() + ['--force'])
         self.assertEqual(manifest.read_text(encoding='utf-8'), 'the old manifest')
-
-    def test_draft_refuses_a_late_nexar_event_numbered_after_the_own_rows(self):
-        _write(self.root / 'videos' / 'own.mp4', 'not a video, and no event yet')
-        split = self.root / 'nexar' / 'heldout'
-        header = 'file_name,time_of_event,time_of_alert\n'
-        _write(split / 'positive' / 'metadata.csv', header + '00042.mp4,19.5,\n')
-        write_clip(split / 'positive' / '00042.mp4', 10)
-        _write(split / 'negative' / 'metadata.csv', header + '00050.mp4,,\n')
-        _write(split / 'negative' / '00050.mp4', 'x')
-
-        message = self._refused(golden.draft, self.data, self.root / 'videos', nexar_dir=self.root / 'nexar',
-                                nexar_split='heldout')
-
-        self.assertIn('row 3: event at 19.5 s, clip is 10.0 s long', message)
-        self.assertNotIn('00042', message)
-        self.assertFalse(self.data.exists())
 
 
 LABELS_HEADER = 'file,kind,event_seconds,source\n'
