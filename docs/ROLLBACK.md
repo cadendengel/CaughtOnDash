@@ -10,18 +10,18 @@ List the production deployments, newest first (commit, date, state). These comma
 
 ```sh
 git fetch origin
-gh api -X GET repos/cadendengel/CaughtOnDash/deployments -f environment=Production -f per_page=10 \
-  --jq '.[]|"\(.id) \(.sha) \(.created_at)"' | while read -r id sha at; do
-  echo "$sha $at $(gh api "repos/cadendengel/CaughtOnDash/deployments/$id/statuses" --jq '.[0].state')" &
-done | sort -rk2
+gh api graphql --jq '.data.repository.deployments.nodes[]|"\(.commitOid) \(.createdAt) \(.latestStatus.state)"' -f query='{
+  repository(owner: "cadendengel", name: "CaughtOnDash") {
+    deployments(environments: "Production", first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { commitOid createdAt latestStatus { state } } } } }'
 ```
 
-`GOOD` is the newest one before the bad release that says `success`. For the backend, find the same commit in Render's
+`GOOD` is the newest one before the bad release that says `SUCCESS`. For the backend, find the same commit in Render's
 **Deploys** list. Then look at what changed since, before any other step:
 
 ```sh
 GOOD=PASTE_THE_COMMIT_HERE
-git diff --name-only "$GOOD" origin/main -- 'backend/apps/*/migrations/'
+git diff --name-only "$GOOD" origin/main -- 'backend/apps/*/migrations/*'
 git diff --stat "$GOOD" origin/main -- frontend
 git diff --stat "$GOOD" origin/main -- backend
 ```
@@ -51,7 +51,7 @@ A free service's build is kept 7 days (Hobby plan: also only the last 5). If it 
    git diff --cached --stat
    ```
    No output: both folders are the same in both versions, so not the cause. Stop; look at host settings and data.
-   `git revert COMMIT` instead of `git restore` is enough when one commit caused the fault and added no migration.
+   Did one commit cause it, with no migration? `git revert COMMIT` is enough instead (it makes the commit itself).
 3. Open the pull request. Squash merge it when the four required checks are green (Backend, Frontend, Desktop worker,
    Analyzer). If the old code cannot pass today's checks, fix forward instead.
    ```sh
