@@ -25,9 +25,9 @@ namespace CaughtOnDash.Worker.Services
         /// <summary>Attempts per request when the backend is throttling, before giving up.</summary>
         private const int ThrottledAttempts = 4;
 
-        public WorkerApiClient()
+        public WorkerApiClient(HttpClient? httpClient = null)
         {
-            _httpClient = new HttpClient();
+            _httpClient = httpClient ?? new HttpClient();
         }
 
         public void Initialize(string backendUrl, string apiToken)
@@ -406,8 +406,9 @@ namespace CaughtOnDash.Worker.Services
         /// <remarks>
         /// The worker's SHA-256 travels with the file and the backend recomputes
         /// it, so an image damaged in transit is refused rather than stored as
-        /// evidence. Returns false on any failure: a missing image is reported,
-        /// not fatal to the job.
+        /// evidence. A throttled upload waits and is sent again, as SendRequest
+        /// does. Returns false on any failure: a missing image is reported, not
+        /// fatal to the job.
         /// </remarks>
         public async Task<bool> UploadArtifact(
             Guid jobId, string workerId, AnalysisArtifact artifact, string analyzerVersion,
@@ -418,52 +419,39 @@ namespace CaughtOnDash.Worker.Services
                 var bytes = await File.ReadAllBytesAsync(artifact.Path, cancellationToken);
                 var sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-                using var form = new MultipartFormDataContent();
-                form.Add(new StringContent(workerId), "worker_id");
-                form.Add(new StringContent(artifact.Kind), "kind");
-                form.Add(new StringContent(artifact.Label ?? ""), "label");
-                form.Add(new StringContent(sha256), "sha256");
-                form.Add(new StringContent(analyzerVersion ?? ""), "analyzer_version");
-                form.Add(new StringContent(artifact.Width.ToString(CultureInfo.InvariantCulture)), "width");
-                form.Add(new StringContent(artifact.Height.ToString(CultureInfo.InvariantCulture)), "height");
-                if (!string.IsNullOrEmpty(artifact.SourceArtifactId))
+                for (var attempt = 1; ; attempt++)
                 {
-                    form.Add(new StringContent(artifact.SourceArtifactId), "source_artifact_id");
-                }
-                if (artifact.Bbox is { Count: 4 } bbox)
-                {
-                    form.Add(new StringContent(JsonConvert.SerializeObject(bbox)), "bbox");
-                }
-                if (artifact.TSeconds is double seconds)
-                {
-                    form.Add(new StringContent(seconds.ToString(CultureInfo.InvariantCulture)), "t_seconds");
-                }
+                    await WaitOutBackoff(cancellationToken);
 
-                var file = new ByteArrayContent(bytes);
-                file.Headers.ContentType = new MediaTypeHeaderValue(ArtifactUploads.ContentTypeFor(artifact.Path));
-                form.Add(file, "file", Path.GetFileName(artifact.Path));
+                    // Built afresh each attempt: disposing a request disposes its body.
+                    using var request = new HttpRequestMessage(
+                        HttpMethod.Post, $"{_backendUrl}/api/videos/worker/jobs/{jobId}/artifacts/");
+                    request.Headers.Add("Authorization", GetAuthorizationHeader());
+                    request.Content = ArtifactForm(workerId, artifact, analyzerVersion, bytes, sha256);
 
-                await WaitOutBackoff(cancellationToken);
-                using var request = new HttpRequestMessage(
-                    HttpMethod.Post, $"{_backendUrl}/api/videos/worker/jobs/{jobId}/artifacts/");
-                request.Headers.Add("Authorization", GetAuthorizationHeader());
-                request.Content = form;
+                    using var response = await _httpClient.SendAsync(request, cancellationToken);
+                    if (Backoff.IsThrottle(response.StatusCode))
+                    {
+                        var delay = _backoff.OnThrottled(
+                            Backoff.ParseRetryAfter(response.Headers.RetryAfter, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow);
+                        if (attempt < ThrottledAttempts)
+                        {
+                            Logger.Log($"Backend throttling ({(int)response.StatusCode}); waiting {delay.TotalSeconds:0}s before sending {artifact.Kind} again",
+                                Logger.LogLevel.Warning);
+                            continue;
+                        }
+                    }
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        var error = await response.Content.ReadAsStringAsync(cancellationToken);
+                        Logger.Log($"Artifact {artifact.Kind} rejected ({(int)response.StatusCode}): {Backoff.Summarize(error)}", Logger.LogLevel.Warning);
+                        return false;
+                    }
+                    _backoff.OnSuccess();
 
-                using var response = await _httpClient.SendAsync(request, cancellationToken);
-                if (Backoff.IsThrottle(response.StatusCode))
-                {
-                    _backoff.OnThrottled(Backoff.ParseRetryAfter(response.Headers.RetryAfter, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow);
+                    Logger.Log($"Uploaded {artifact.Kind} ({bytes.Length:N0} bytes, sha256 {sha256})");
+                    return true;
                 }
-                if (!response.IsSuccessStatusCode)
-                {
-                    var error = await response.Content.ReadAsStringAsync(cancellationToken);
-                    Logger.Log($"Artifact {artifact.Kind} rejected ({(int)response.StatusCode}): {Backoff.Summarize(error)}", Logger.LogLevel.Warning);
-                    return false;
-                }
-                _backoff.OnSuccess();
-
-                Logger.Log($"Uploaded {artifact.Kind} ({bytes.Length:N0} bytes, sha256 {sha256})");
-                return true;
             }
             catch (OperationCanceledException)
             {
@@ -474,6 +462,36 @@ namespace CaughtOnDash.Worker.Services
                 Logger.Log($"Failed to upload artifact {artifact.Path}: {ex.Message}", Logger.LogLevel.Warning);
                 return false;
             }
+        }
+
+        private static MultipartFormDataContent ArtifactForm(
+            string workerId, AnalysisArtifact artifact, string analyzerVersion, byte[] bytes, string sha256)
+        {
+            var form = new MultipartFormDataContent();
+            form.Add(new StringContent(workerId), "worker_id");
+            form.Add(new StringContent(artifact.Kind), "kind");
+            form.Add(new StringContent(artifact.Label ?? ""), "label");
+            form.Add(new StringContent(sha256), "sha256");
+            form.Add(new StringContent(analyzerVersion ?? ""), "analyzer_version");
+            form.Add(new StringContent(artifact.Width.ToString(CultureInfo.InvariantCulture)), "width");
+            form.Add(new StringContent(artifact.Height.ToString(CultureInfo.InvariantCulture)), "height");
+            if (!string.IsNullOrEmpty(artifact.SourceArtifactId))
+            {
+                form.Add(new StringContent(artifact.SourceArtifactId), "source_artifact_id");
+            }
+            if (artifact.Bbox is { Count: 4 } bbox)
+            {
+                form.Add(new StringContent(JsonConvert.SerializeObject(bbox)), "bbox");
+            }
+            if (artifact.TSeconds is double seconds)
+            {
+                form.Add(new StringContent(seconds.ToString(CultureInfo.InvariantCulture)), "t_seconds");
+            }
+
+            var file = new ByteArrayContent(bytes);
+            file.Headers.ContentType = new MediaTypeHeaderValue(ArtifactUploads.ContentTypeFor(artifact.Path));
+            form.Add(file, "file", Path.GetFileName(artifact.Path));
+            return form;
         }
 
         public async Task<bool> FailJob(Guid jobId, string workerId, string error, string stage = "", CancellationToken cancellationToken = default)
