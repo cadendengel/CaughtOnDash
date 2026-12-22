@@ -7,12 +7,19 @@ this module exists, so they are covered explicitly.
 """
 
 import datetime
+import io
 import json
+import os
+import socket
+import urllib.request
 from unittest import mock
+from urllib.error import URLError
 
 import jwt
+import requests
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.test import TestCase, override_settings
+from jwt.exceptions import PyJWKClientConnectionError
 
 from apps.accounts import jwt_auth
 from apps.accounts.jwt_auth import ClerkTokenError, verify_token
@@ -145,6 +152,22 @@ class ClerkTokenVerificationTests(TestCase):
         with self.assertRaises(ClerkTokenError):
             verify_token(token)
 
+    def test_empty_token_is_rejected(self):
+        with self.assertRaisesMessage(ClerkTokenError, 'No token provided.'):
+            verify_token('')
+        self.fetch_data.assert_not_called()
+
+    def test_token_with_a_blank_subject_is_rejected(self):
+        token = _make_token(self.private_key, subject='   ')
+        with self.assertRaisesMessage(ClerkTokenError, 'Token has no subject.'):
+            verify_token(token)
+
+    def test_requests_error_from_the_key_fetch_is_rejected(self):
+        self.fetch_data.side_effect = requests.ConnectionError('sign-in server down')
+        with self.assertRaisesMessage(ClerkTokenError, 'Could not reach the Clerk JWKS endpoint') as ctx:
+            verify_token(_make_token(self.private_key))
+        self.assertIsInstance(ctx.exception.__cause__, requests.ConnectionError)
+
     def test_missing_issuer_setting_is_an_error(self):
         with override_settings(CLERK_ISSUER=''):
             with self.assertRaises(ClerkTokenError):
@@ -156,6 +179,44 @@ class ClerkTokenVerificationTests(TestCase):
         self.assertEqual(self.fetch_data.call_count, 1)
 
 
+class KeyFetchFailureTests(TestCase):
+    """The sign-in server is down. PyJWT's own fetch_data runs here, unmocked."""
+
+    def setUp(self):
+        jwt_auth.reset_jwks_cache()
+        self.addCleanup(jwt_auth.reset_jwks_cache)
+        self.private_key = _generate_keypair()
+
+    def test_unreachable_server_is_rejected(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        issuer = f'http://127.0.0.1:{port}'
+        token = _make_token(self.private_key, issuer=issuer)
+
+        # no_proxy keeps a proxy configured on this machine out of the way.
+        with mock.patch.dict(os.environ, {'no_proxy': '127.0.0.1'}), \
+                override_settings(CLERK_ISSUER=issuer):
+            with self.assertRaises(ClerkTokenError) as ctx:
+                verify_token(token)
+
+        self.assertIsInstance(ctx.exception.__cause__, PyJWKClientConnectionError)
+
+    @override_settings(CLERK_ISSUER=ISSUER)
+    def test_a_failed_key_fetch_is_not_remembered(self):
+        token = _make_token(self.private_key)
+        keys = io.BytesIO(json.dumps(_jwks_for(self.private_key)).encode())
+
+        with mock.patch.object(urllib.request.OpenerDirector, 'open',
+                               side_effect=[URLError('sign-in server down'), keys]):
+            with self.assertRaises(ClerkTokenError) as ctx:
+                verify_token(token)
+            claims = verify_token(token)
+
+        self.assertIsInstance(ctx.exception.__cause__, PyJWKClientConnectionError)
+        self.assertEqual(claims['sub'], 'user_abc123')
+
+
 @override_settings(CLERK_ISSUER=ISSUER)
 class IdentityResolutionTests(TestCase):
     """How get_identity()/current_clerk_user_id() treat tokens vs the header."""
@@ -165,7 +226,7 @@ class IdentityResolutionTests(TestCase):
         self.private_key = _generate_keypair()
         patcher = mock.patch.object(
             jwt.PyJWKClient, 'fetch_data', return_value=_jwks_for(self.private_key))
-        patcher.start()
+        self.fetch_data = patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(jwt_auth.reset_jwks_cache)
 
@@ -211,6 +272,26 @@ class IdentityResolutionTests(TestCase):
         response = self.client.get(
             f'/api/videos/{self.private_video.id}/', **self._auth('user_owner'))
         self.assertEqual(response.status_code, 200)
+
+    @override_settings(REQUIRE_CLERK_JWT=True)
+    def test_owner_token_is_refused_while_the_key_fetch_fails(self):
+        self.fetch_data.side_effect = PyJWKClientConnectionError('sign-in server down')
+        for header in ({}, {'HTTP_X_CLERK_USER_ID': 'user_owner'}):
+            with self.subTest(header=header):
+                response = self.client.get(
+                    f'/api/videos/{self.private_video.id}/',
+                    **self._auth('user_owner'), **header)
+                self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.fetch_data.call_count, 2)
+
+    @override_settings(REQUIRE_CLERK_JWT=True)
+    def test_invalid_token_does_not_open_a_private_video(self):
+        for header in ({}, {'HTTP_X_CLERK_USER_ID': 'user_owner'}):
+            with self.subTest(header=header):
+                response = self.client.get(
+                    f'/api/videos/{self.private_video.id}/',
+                    HTTP_AUTHORIZATION='Bearer junk', **header)
+                self.assertEqual(response.status_code, 404)
 
     @override_settings(REQUIRE_CLERK_JWT=True)
     def test_comment_attribution_cannot_be_forged_once_flag_is_on(self):
