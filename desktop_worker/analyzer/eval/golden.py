@@ -418,7 +418,8 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     rows are instead up to `nexar_limit` positives and as many negatives from
     that split (see _nexar_split_rows). With `suggest`, analyze.py runs once
     per own video and its moments go into notes (see _suggest). Refuses to
-    overwrite an existing manifest unless `force`.
+    overwrite an existing manifest unless `force`, and always refuses a
+    pre-filled event that is not inside its clip, before the analyzer runs.
     """
     data = Path(data)
     path = data / MANIFEST
@@ -431,13 +432,14 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     rows = _video_rows(Path(videos)) if videos is not None else []
     if moment_labels is not None:
         _prefill_from_moment_labels(rows, Path(moment_labels))
-    if suggest:
-        _suggest(data, rows, adir, python)
     if nexar_dir is not None:
         if nexar_split is not None:
             rows.extend(_nexar_split_rows(Path(nexar_dir), nexar_split, nexar_limit))
         else:
             rows.extend(_nexar_rows(Path(nexar_dir), nexar_limit))
+    _check_events(rows)
+    if suggest:
+        _suggest(data, rows, adir, python)
     _write_manifest(path, rows)
     print(f'{path}: {len(rows)} rows to fill in (label, event_seconds, dashcam)')
     if suggest:
@@ -457,7 +459,8 @@ def _sha256(path: Path) -> str:
 
 
 def freeze(data: Path, force: bool = False) -> dict:
-    """Validate the manifest and pin it and every clip by SHA-256 in the lock."""
+    """Validate the manifest, check every event is inside its clip, and pin the
+    manifest and every clip by SHA-256 in the lock."""
     data = Path(data)
     lock_path = data / LOCK
     if lock_path.exists() and not force:
@@ -466,6 +469,7 @@ def freeze(data: Path, force: bool = False) -> dict:
     missing = [f'{row["clip_id"]} ({row["path"]})' for row in rows if not row['path'].is_file()]
     if missing:
         raise SystemExit('missing clip file(s):\n  ' + '\n  '.join(missing))
+    _check_events(rows)
     lock = {
         'manifest_sha256': _sha256(data / MANIFEST),
         'frozen_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
@@ -478,7 +482,9 @@ def freeze(data: Path, force: bool = False) -> dict:
 
 def verify(data: Path) -> dict:
     """The lock, if manifest.csv and every clip still match it; else SystemExit
-    listing each difference. Never writes the lock."""
+    listing each difference. A matching set is still refused when an event is
+    not inside its clip: it may have been frozen before freeze checked that.
+    Never writes the lock."""
     data = Path(data)
     lock_path = data / LOCK
     if not lock_path.exists():
@@ -511,6 +517,7 @@ def verify(data: Path) -> dict:
         problems.append(f'clip {clip_id} missing from {MANIFEST}')
     if problems:
         raise SystemExit(f'{data}: the golden set does not match {LOCK}:\n  ' + '\n  '.join(problems))
+    _check_events(rows, f'Correct {MANIFEST}, then run freeze --force.')
     return lock
 
 

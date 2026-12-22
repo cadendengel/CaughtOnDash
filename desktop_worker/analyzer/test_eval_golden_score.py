@@ -1,8 +1,9 @@
 """Tests for `golden.py score` on the frozen set (eval/golden.py score_set).
 
 Everything runs on hand-built manifests, locks and measured records in
-temporary folders: no video is decoded, the analyzer never runs, and the real
-eval/RESULTS.md is never written (every call passes results= a temp file).
+temporary folders: clips with an event are small made-up videos (their length
+is read), the analyzer never runs, and the real eval/RESULTS.md is never
+written (every call passes results= a temp file).
 """
 
 import contextlib
@@ -12,6 +13,8 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+
+from clip_making import write_clip
 
 ANALYZER = Path(__file__).parent
 _spec = importlib.util.spec_from_file_location('golden', ANALYZER / 'eval' / 'golden.py')
@@ -42,7 +45,10 @@ class GoldenSet:
         clips.mkdir(parents=True)
         lines = []
         for clip_id, source, label, event, dashcam in rows:
-            (clips / f'{clip_id}.mp4').write_bytes(f'fake video {clip_id}'.encode())
+            if event:
+                write_clip(clips / f'{clip_id}.mp4', 60)
+            else:
+                (clips / f'{clip_id}.mp4').write_bytes(f'fake video {clip_id}'.encode())
             lines.append(f'{clip_id},clips/{clip_id}.mp4,{source},{label},{event},{dashcam},\n')
         (self.data / 'manifest.csv').write_text(HEADER + ''.join(lines), encoding='utf-8')
         self.lock, _ = _quiet(golden.freeze, self.data)

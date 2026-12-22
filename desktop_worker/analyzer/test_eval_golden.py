@@ -15,6 +15,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from clip_making import write_clip
+
 ANALYZER = Path(__file__).parent
 _spec = importlib.util.spec_from_file_location('golden', ANALYZER / 'eval' / 'golden.py')
 golden = importlib.util.module_from_spec(_spec)
@@ -203,7 +205,8 @@ class DraftTests(unittest.TestCase):
         self.assertFalse((self.data / 'manifest.csv').exists())
 
     def test_moment_labels_pre_fill_one_incident_and_list_several(self):
-        for name in ('41.mp4', '42.mp4', '43.mp4'):
+        write_clip(self.videos / '41.mp4', 60)
+        for name in ('42.mp4', '43.mp4'):
             _write(self.videos / name, '')
         labels = _write(self.root / 'labels.csv',
                         'video_id,analyzer_version,t_seconds,listed_as,score,verdict,audio_rise_db,'
@@ -264,14 +267,19 @@ class DraftTests(unittest.TestCase):
 
     def _nexar_split(self, split: str, positives: str, negatives: str, on_disk=None) -> Path:
         """A fake Nexar split: metadata bodies (file_name,time_of_event rows) per
-        class; every listed clip is written to disk unless `on_disk` names them."""
+        class; every listed clip is written to disk unless `on_disk` names them.
+        Positives are real 60 s videos, as their event times are checked."""
         nexar_dir = self.root / 'nexar'
         for label, body in (('positive', positives), ('negative', negatives)):
             folder = nexar_dir / split / label
             _write(folder / 'metadata.csv', 'file_name,time_of_event,time_of_alert\n' + body)
             for line in body.splitlines():
                 name = line.split(',')[0]
-                if on_disk is None or name in on_disk:
+                if on_disk is not None and name not in on_disk:
+                    continue
+                if label == 'positive':
+                    write_clip(folder / name, 60)
+                else:
                     _write(folder / name, name)
         return nexar_dir
 
@@ -371,7 +379,7 @@ class FreezeVerifyTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.data = Path(self._tmp.name)
-        _write(self.data / 'clips' / 'a.mp4', 'crash footage')
+        write_clip(self.data / 'clips' / 'a.mp4', 60)
         _write(self.data / 'clips' / 'b.mp4', 'ordinary footage')
         _write(self.data / 'manifest.csv', HEADER + 'a,clips/a.mp4,own,collision,22.9,yes,\n'
                                                   'b,clips/b.mp4,own,ordinary,,yes,\n')
