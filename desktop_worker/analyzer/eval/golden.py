@@ -10,6 +10,7 @@ clips), each labelled once by a person, then frozen.
                                  [--suggest [--analyzer ADIR] [--python EXE]]
     python eval/golden.py freeze [--force]   # SHA-256 of manifest.csv and every clip
     python eval/golden.py verify             # refuses a set that changed since freeze
+                                             # or has an event outside its clip
     python eval/golden.py measure [--analyzer ADIR] [--python EXE] [--no-detect]
                                              # run analyze.py on each clip, cache moments per version
     python eval/golden.py score  [--window 1.0] [--results PATH]
@@ -30,6 +31,9 @@ source is own, badas-dca, nexar-negative, nexar-heldout or nexar-train;
 label is collision, near_miss, hard_brake or ordinary; event_seconds (seconds
 into the clip) is required for the three event labels and empty for ordinary;
 dashcam is yes or no; path is relative to the data folder or absolute.
+event_seconds must be inside the clip (0 or later, and before the clip's
+length): draft, freeze, verify, measure and score refuse a set where it is not,
+or where the length of a clip with an event cannot be read.
 nexar-negative (what --nexar alone drafts: train negatives) must be ordinary.
 Nexar may supply positives only as nexar-heldout or nexar-train, which
 draft --nexar-split SPLIT writes: k collision rows at Nexar's time_of_event
