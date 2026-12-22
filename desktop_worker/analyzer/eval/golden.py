@@ -176,6 +176,74 @@ def read_manifest(data: Path) -> list[dict]:
     return rows
 
 
+# --- Clip length ------------------------------------------------------------
+
+EVENTS_LISTED = 10
+
+
+def clip_seconds(path: Path) -> float | None:
+    """The clip's length as analyze.py works it out (frame count over fps, here
+    unrounded), or None when the file does not open or reports no usable length."""
+    try:
+        import cv2  # imported late: only a set with events needs it
+    except ImportError:
+        raise SystemExit('OpenCV is needed to read clip lengths: '
+                         "install the analyzer's requirements.txt") from None
+    capture = cv2.VideoCapture(str(path))
+    try:
+        if not capture.isOpened():
+            return None
+        frame_count = float(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+    finally:
+        capture.release()
+    if not (math.isfinite(frame_count) and math.isfinite(fps) and frame_count > 0 and fps > 0):
+        return None
+    return frame_count / fps
+
+
+def _check_events(rows: list[dict], advice: str = '') -> None:
+    """Raise SystemExit unless every labelled event is inside its clip, that is
+    0 <= event_seconds < length. Rows without an event are not opened.
+
+    Takes draft rows (strings) or read_manifest rows (typed). The message names
+    rows by spreadsheet number, never by clip id or path, so it can be pasted.
+    """
+    events = 0
+    counts = {'after the clip ends': 0, 'before it starts or not a finite number': 0,
+              'length could not be read': 0}
+    wrong = []
+    for number, row in enumerate(rows, start=2):
+        # Not a truth test: a typed event at 0.0 s is an event too.
+        if row['label'] not in EVENT_LABELS or row['event_seconds'] in (None, ''):
+            continue
+        events += 1
+        event = float(row['event_seconds'])
+        length = clip_seconds(row['path'])
+        if length is None:
+            counts['length could not be read'] += 1
+            wrong.append(f'row {number}: clip length could not be read')
+            continue
+        if not math.isfinite(event) or event < 0:
+            counts['before it starts or not a finite number'] += 1
+        elif event >= length:
+            counts['after the clip ends'] += 1
+        else:
+            continue
+        wrong.append(f'row {number}: event at {event} s, clip is {round(length, 3)} s long')
+    if not wrong:
+        return
+    reasons = ', '.join(f'{count} {reason}' for reason, count in counts.items() if count)
+    lines = [f'{len(wrong)} of {events} labelled events are wrong: {reasons}.',
+             'An event time may have been counted from a longer original video.']
+    if advice:
+        lines.append(advice)
+    lines += [f'  {line}' for line in wrong[:EVENTS_LISTED]]
+    if len(wrong) > EVENTS_LISTED:
+        lines.append(f'  and {len(wrong) - EVENTS_LISTED} more')
+    raise SystemExit('\n'.join(lines))
+
+
 # --- Draft ------------------------------------------------------------------
 
 def _video_rows(videos: Path) -> list[dict]:
