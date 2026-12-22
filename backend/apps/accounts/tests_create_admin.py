@@ -31,18 +31,36 @@ class CreateAdminCommandTests(TestCase):
         self.assertIn('Admin already exists', output)
         self.assertEqual(AdminUser.objects.count(), 1)
 
-    def test_no_arguments_is_an_error_and_creates_nothing(self):
-        with self.assertRaisesMessage(CommandError, 'Provide --clerk-user-id or --email'):
-            self._run()
+    def test_without_a_clerk_user_id_is_an_error_and_creates_nothing(self):
+        cases = [
+            (),
+            ('--email', 'admin@example.com'),
+            ('--clerk-user-id', ''),
+            ('--clerk-user-id', '   ', '--email', 'admin@example.com'),
+        ]
+        for args in cases:
+            with self.subTest(args=args):
+                with self.assertRaisesMessage(CommandError, 'Provide --clerk-user-id'):
+                    self._run(*args)
 
-        self.assertFalse(AdminUser.objects.exists())
+                self.assertFalse(AdminUser.objects.exists())
 
-    def test_email_only_saves_the_email_with_a_blank_clerk_user_id(self):
-        output = self._run('--email', 'admin@example.com')
+    def test_email_is_saved_beside_the_clerk_user_id(self):
+        self._run('--clerk-user-id', 'user_made_up', '--email', 'admin@example.com')
 
         admin = AdminUser.objects.get()
         self.assertEqual(admin.email, 'admin@example.com')
-        self.assertEqual(admin.clerk_user_id, '')
-        # The blank id must not make an anonymous caller an admin.
+        self.assertTrue(AdminUser.is_admin_for('user_made_up'))
+
+    def test_spaces_around_the_clerk_user_id_are_dropped(self):
+        self._run('--clerk-user-id', ' user_made_up ')
+
+        self.assertTrue(AdminUser.is_admin_for('user_made_up'))
+
+    def test_an_old_blank_id_row_does_not_block_a_new_admin(self):
+        AdminUser.objects.create(clerk_user_id='', email='old@example.com')
+
+        self._run('--clerk-user-id', 'user_made_up')
+
+        self.assertTrue(AdminUser.is_admin_for('user_made_up'))
         self.assertFalse(AdminUser.is_admin_for(''))
-        self.assertIn('Created admin: admin@example.com', output)
