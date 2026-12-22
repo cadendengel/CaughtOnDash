@@ -586,7 +586,7 @@ class CommandLineTests(unittest.TestCase):
                 folder.mkdir(parents=True)
                 (folder / 'metadata.csv').write_text(f'file_name,time_of_event\n{clip}.mp4,1.0\n',
                                                      encoding='utf-8')
-                (folder / f'{clip}.mp4').write_bytes(b'')
+                write_clip(folder / f'{clip}.mp4', 10)
             ids += [row['clip_id'] for row in _quiet(golden._nexar_split_rows, ndir, split, None)[0]]
         return ids + [row['clip_id'] for row in _quiet(golden._nexar_rows, ndir, None)[0]]
 
