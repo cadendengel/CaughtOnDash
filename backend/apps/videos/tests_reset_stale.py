@@ -8,8 +8,10 @@ hand-authenticated admin call, which is why it sat stuck.
 """
 
 from datetime import timedelta
+from io import StringIO
 from unittest import mock
 
+from django.core.management import call_command
 from django.test import Client, TestCase
 from django.utils import timezone
 
@@ -126,6 +128,51 @@ class WorkerResetStaleTests(TestCase):
     def test_get_is_not_allowed(self):
         self.assertEqual(
             self.client.get(URL, HTTP_AUTHORIZATION=f'Bearer {WORKER_TOKEN}').status_code, 405)
+
+
+class CommandResetStaleTests(TestCase):
+    """manage.py reset_stale_jobs, as a person runs it."""
+
+    def _run(self, *args):
+        out = StringIO()
+        call_command('reset_stale_jobs', *args, stdout=out)
+        return out.getvalue()
+
+    def test_it_frees_the_quiet_job_and_not_the_live_one(self):
+        quiet = _processing('Quiet for an hour', 60)
+        live = _processing('Being worked on right now', 0)
+
+        output = self._run()
+
+        self.assertIn('Successfully reset 1 stale job(s)', output)
+        quiet.refresh_from_db()
+        self.assertEqual(quiet.analysis_status, 'pending')
+        self.assertEqual(quiet.analysis_stage, 'queued')
+        self.assertIsNone(quiet.worker_id)
+        live.refresh_from_db()
+        self.assertEqual(live.analysis_status, 'processing')
+        self.assertEqual(live.worker_id, 'dead-worker')
+
+    def test_it_says_when_there_is_nothing_to_free(self):
+        live = _processing('Being worked on right now', 0)
+
+        output = self._run()
+
+        self.assertIn('No stale jobs found.', output)
+        self.assertNotIn('Successfully reset', output)
+        live.refresh_from_db()
+        self.assertEqual(live.analysis_status, 'processing')
+
+    def test_a_custom_timeout_is_honoured(self):
+        video = _processing('Quiet for six minutes', 6)
+
+        self.assertIn('No stale jobs found.', self._run('--timeout-minutes', '10'))
+        video.refresh_from_db()
+        self.assertEqual(video.analysis_status, 'processing')
+
+        self.assertIn('Successfully reset 1 stale job(s)', self._run('--timeout-minutes', '5'))
+        video.refresh_from_db()
+        self.assertEqual(video.analysis_status, 'pending')
 
 
 class AdminResetStaleTests(TestCase):
