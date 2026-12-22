@@ -38,9 +38,10 @@ nexar-negative (what --nexar alone drafts: train negatives) must be ordinary.
 Nexar may supply positives only as nexar-heldout or nexar-train, which
 draft --nexar-split SPLIT writes: k collision rows at Nexar's time_of_event
 and k ordinary rows from that split, tagged nexar-train for the train split
-and nexar-heldout for any other. BADAS-Open and BADAS 3 were trained on
-Nexar's train split, so nexar-train numbers are not comparable for those
-models.
+and nexar-heldout for any other. If any positive's time_of_event is outside
+its clip (test-private's clips end before the crash), the split gives ordinary
+rows only. BADAS-Open and BADAS 3 were trained on Nexar's train split, so
+nexar-train numbers are not comparable for those models.
 
 Labelling your own drives: `draft --videos VDIR --suggest` runs analyze.py once
 per own video and writes its moments, possible moments and dashcam guess into
@@ -309,15 +310,27 @@ def _nexar_rows(nexar_dir: Path, limit: int | None) -> list[dict]:
 
 def _nexar_split_rows(nexar_dir: Path, split: str, limit: int | None) -> list[dict]:
     """k Nexar positives (with their event time) and k negatives from one split,
-    k = min(limit, timed positives on disk, negatives on disk), each class in
-    read_labels order. Tagged nexar-train for the train split, else nexar-heldout."""
+    k = min(limit, readable timed positives on disk, negatives on disk), each
+    class in read_labels order. A split is cut when any readable timed positive
+    has its event outside its clip: it gives up to `limit` negatives and no
+    positives. Tagged nexar-train for the train split, else nexar-heldout."""
     clips = [c for c in nexar.read_labels(nexar_dir, split) if Path(c['path']).exists()]
     positives = [c for c in clips if c['label'] == 'positive']
     timed = [c for c in positives
              if c['time_of_event'] is not None and math.isfinite(c['time_of_event'])]
     skipped = len(positives) - len(timed)
     negatives = [c for c in clips if c['label'] == 'negative']
-    k = min(len(timed), len(negatives), len(timed) if limit is None else limit)
+    # Every timed positive is checked, not only the first `limit`, so the limit cannot change the answer.
+    lengths = [(c, clip_seconds(c['path'])) for c in timed]
+    readable = [(c, length) for c, length in lengths if length is not None]
+    unread = len(timed) - len(readable)
+    if unread:
+        print(f'Nexar {split}: {unread} positives left out because their length could not be read')
+    outside = sum(1 for c, length in readable if not 0 <= c['time_of_event'] < length)
+    # One late time is enough: times counted from a longer video are wrong even where they fit.
+    usable = [c for c, _ in readable]
+    most = len(negatives) if outside else min(len(usable), len(negatives))
+    k = most if limit is None else min(most, limit)
     if k <= 0:
         raise SystemExit(f'{nexar_dir / split}: no labelled Nexar clips on disk (need positives with a '
                          'time_of_event under positive/ and negatives under negative/)')
@@ -328,12 +341,16 @@ def _nexar_split_rows(nexar_dir: Path, split: str, limit: int | None) -> list[di
                 'source': source, 'label': label, 'event_seconds': event_seconds, 'dashcam': 'yes',
                 'notes': notes}
 
+    ordinary = [row(c, 'ordinary', '', '') for c in negatives[:k]]
+    if outside:
+        print(f'Nexar {split}: ordinary clips only, as {outside} of {len(readable)} positives have an event '
+              f'outside their clip; {k} ordinary clips as {source}')
+        return ordinary
     rows = [row(c, 'collision', str(c['time_of_event']), 'nexar positive (collision or near-miss)')
-            for c in timed[:k]]
-    rows += [row(c, 'ordinary', '', '') for c in negatives[:k]]
+            for c in usable[:k]]
     print(f'Nexar {split}: {k} positive and {k} negative clips as {source}; '
           f'{skipped} positives without a time_of_event skipped')
-    return rows
+    return rows + ordinary
 
 
 def _write_manifest(path: Path, rows: list[dict]) -> None:
@@ -420,7 +437,7 @@ def draft(data: Path, videos: Path | None = None, moment_labels: Path | None = N
     empty; optionally pre-filled from an export_moment_labels CSV, with up to
     `nexar_limit` Nexar negatives appended. With `nexar_split`, the Nexar
     rows are instead up to `nexar_limit` positives and as many negatives from
-    that split (see _nexar_split_rows). With `suggest`, analyze.py runs once
+    that split, or negatives only (see _nexar_split_rows). With `suggest`, analyze.py runs once
     per own video and its moments go into notes (see _suggest). Refuses to
     overwrite an existing manifest unless `force`, and always refuses a
     pre-filled event that is not inside its clip, before the analyzer runs.
@@ -1267,9 +1284,11 @@ def main(argv=None) -> None:
     parser.add_argument('--moment-labels', type=Path, help='draft: CSV from manage.py export_moment_labels')
     parser.add_argument('--nexar', type=Path, help='draft: Nexar data folder (as eval/nexar.py fetch writes it)')
     parser.add_argument('--nexar-limit', type=int,
-                        help='draft: at most this many Nexar negatives (with --nexar-split: per class)')
+                        help='draft: at most this many Nexar negatives (with --nexar-split: per class, '
+                             'or of ordinary clips alone for a split whose events are outside its clips)')
     parser.add_argument('--nexar-split',
-                        help='draft: Nexar split folder to take balanced positives and negatives from '
+                        help='draft: Nexar split folder to take balanced positives and negatives from, '
+                             'or ordinary clips only if an event is outside its clip '
                              '(train is tagged nexar-train, any other nexar-heldout)')
     parser.add_argument('--force', action='store_true', help='draft/freeze: overwrite the manifest or lock')
     parser.add_argument('--suggest', action='store_true',
