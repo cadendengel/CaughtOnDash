@@ -15,6 +15,7 @@ frontend/dist/
 dist-ssr/
 bin/
 obj/
+TestResults/
 desktop_worker/src/worker/bin/
 desktop_worker/src/worker/obj/
 backend/staticfiles/

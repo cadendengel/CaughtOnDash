@@ -81,7 +81,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - run: dotnet test CaughtOnDash.Worker.Core.Tests
+      - run: dotnet test CaughtOnDash.Worker.Core.Tests --collect:"XPlat Code Coverage" --results-directory TestResults
+      # Percent, per-file table and riskiest untested methods on the run's
+      # summary page, also when a test failed. Low coverage does not fail the job.
+      - name: Coverage report
+        if: ${{ !cancelled() }}
+        run: python ../../.github/scripts/worker_coverage.py TestResults
+      - run: python ../../.github/scripts/test_worker_coverage.py
       - run: dotnet build worker
       - run: dotnet build CaughtOnDash.Worker.Mac
 
