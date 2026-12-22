@@ -517,3 +517,9 @@ Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS
 On the factory machine, `dotnet test` for desktop_worker builds (only .NET 10 is installed, so set DOTNET_ROLL_FORWARD=Major), but Smart App Control blocks loading the built DLLs (0x800711C7) wherever they are written. Building inside the checkout would also dirty it (bin/obj are not gitignored). Take .NET test evidence from the PR's CI 'Desktop worker (.NET)' job (`gh run view <run> --job <job> --log`).
 
 *2026-12-20, from FAC-493, approved in the Inbox.*
+
+## Symptom: an analyzer test that mocks <module>.subprocess.run fails with KeyError or odd...
+
+Symptom: an analyzer test that mocks <module>.subprocess.run fails with KeyError or odd output from platform.py. Cause: the mock replaces subprocess.run for the whole process, and on Windows with Python 3.11 a lazy `np.testing` import calls platform.machine(), which runs a program. Fix: import from numpy.testing at the top of the test file.
+
+*2026-12-22, from FAC-692, approved in the Inbox.*
