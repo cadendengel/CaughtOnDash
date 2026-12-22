@@ -328,8 +328,9 @@ def _nexar_split_rows(nexar_dir: Path, split: str, limit: int | None) -> list[di
         print(f'Nexar {split}: {unread} positives left out because their length could not be read')
     outside = sum(1 for c, length in readable if not 0 <= c['time_of_event'] < length)
     # One late time is enough: times counted from a longer video are wrong even where they fit.
-    usable = negatives if outside else [c for c, _ in readable]
-    k = min(len(usable), len(negatives), len(usable) if limit is None else limit)
+    usable = [c for c, _ in readable]
+    most = len(negatives) if outside else min(len(usable), len(negatives))
+    k = most if limit is None else min(most, limit)
     if k <= 0:
         raise SystemExit(f'{nexar_dir / split}: no labelled Nexar clips on disk (need positives with a '
                          'time_of_event under positive/ and negatives under negative/)')
