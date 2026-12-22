@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 
 from django.db import connection
 from django.test import TestCase
@@ -123,7 +124,9 @@ class VideoSearchBatchLoadingTests(TestCase):
 
     def test_liked_flag_is_right_on_a_later_page(self):
         older = self._video('user_alice', 'Lane older')
-        self._video('user_bob', 'Lane newer')
+        newer = self._video('user_bob', 'Lane newer')
+        # created_at is auto_now_add, so it can only be set by an update.
+        Video.objects.filter(id=older.id).update(created_at=newer.created_at - timedelta(minutes=1))
         VideoLike.objects.create(video=older, user_clerk_user_id=VIEWER)
 
         items = self._search(caller=VIEWER, page=2, limit=1)['items']
