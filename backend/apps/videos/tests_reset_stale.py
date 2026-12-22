@@ -11,7 +11,7 @@ from datetime import timedelta
 from io import StringIO
 from unittest import mock
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.test import Client, TestCase
 from django.utils import timezone
 
@@ -173,6 +173,24 @@ class CommandResetStaleTests(TestCase):
         self.assertIn('Successfully reset 1 stale job(s)', self._run('--timeout-minutes', '5'))
         video.refresh_from_db()
         self.assertEqual(video.analysis_status, 'pending')
+
+    def test_a_timeout_below_one_is_refused(self):
+        live = _processing('Being worked on right now', 0)
+        stale = _processing('Quiet for an hour', 60)
+
+        for value in ('0', '-5'):
+            with self.subTest(value=value):
+                with self.assertRaisesMessage(CommandError, 'timeout_minutes must be at least 1'):
+                    self._run(f'--timeout-minutes={value}')
+                for video in (live, stale):
+                    video.refresh_from_db()
+                    self.assertEqual(video.analysis_status, 'processing')
+                    self.assertEqual(video.worker_id, 'dead-worker')
+
+    def test_a_timeout_of_one_is_accepted(self):
+        _processing('Quiet for two minutes', 2)
+
+        self.assertIn('Successfully reset 1 stale job(s)', self._run('--timeout-minutes', '1'))
 
 
 class AdminResetStaleTests(TestCase):
