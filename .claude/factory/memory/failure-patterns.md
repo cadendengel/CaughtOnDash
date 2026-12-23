@@ -523,3 +523,63 @@ On the factory machine, `dotnet test` for desktop_worker builds (only .NET 10 is
 Symptom: an analyzer test that mocks <module>.subprocess.run fails with KeyError or odd output from platform.py. Cause: the mock replaces subprocess.run for the whole process, and on Windows with Python 3.11 a lazy `np.testing` import calls platform.machine(), which runs a program. Fix: import from numpy.testing at the top of the test file.
 
 *2026-12-22, from FAC-692, approved in the Inbox.*
+
+## Symptom: on main-pc, `dotnet test --collect:"XPlat Code Coverage"` fails all desktop wo...
+
+Symptom: on main-pc, `dotnet test --collect:"XPlat Code Coverage"` fails all desktop worker tests with 'An Application Control policy has blocked this file' (0x800711C7) and the coverage file shows 0%. Cause: Windows blocks the DLL that coverlet rewrites. Fix: do not work around the policy; run without the collector to check the tests and read coverage from the pull request's CI run.
+
+*2026-12-23, from FAC-657, approved in the Inbox.*
+
+## Symptom: the Vitest 5 coverage text table omits a file that is 100% covered (seen with...
+
+Symptom: the Vitest 5 coverage text table omits a file that is 100% covered (seen with src/upload/videoPreview.js), even with --coverage.skipFull=false, so a card criterion that expects every file in the table looks unmet. Likely cause (unconfirmed): the reporter skips full files when an agent runs it. Fix: add --coverage.reporter=json-summary and read coverage-summary.json in the reports directory.
+
+*2026-12-23, from FAC-689, approved in the Inbox.*
+
+## Symptom: apps.videos.tests_search test_liked_flag_is_right_on_a_later_page fails now an...
+
+Symptom: apps.videos.tests_search test_liked_flag_is_right_on_a_later_page fails now and then on the factory Windows machine (liked False, wrong video id on page 2), seen 2026-12-22 on a frontend-only branch; a rerun passes. Likely cause (unconfirmed): the two videos get the same created_at and search orders only by -created_at. Likely fix: give the test videos distinct created_at values or add an id tiebreak to the ordering.
+
+*2026-12-23, from FAC-689, approved in the Inbox.*
+
+## In Git Bash on Windows, `git cat-file -e origin/dev:.github/...` fails with 'Not a vali...
+
+In Git Bash on Windows, `git cat-file -e origin/dev:.github/...` fails with 'Not a valid object name' because MSYS rewrites the rev:path argument, which looks like the file is absent. Use `git ls-tree -r --name-only origin/dev -- <path>` or set MSYS_NO_PATHCONV=1.
+
+*2026-12-23, from FAC-657, approved in the Inbox.*
+
+## Symptom: git clone of the shared CaughtOnDash .git folder from a factory worktree fails...
+
+Symptom: git clone of the shared CaughtOnDash .git folder from a factory worktree fails with 'dubious ownership', and a rehearsal script without set -e then runs its git commands in the card's own worktree. Cause: the shared .git folder has another owner, and the failed cd is ignored. Fix: clone from the GitHub URL into a temp folder and start every rehearsal script with set -e.
+
+*2026-12-23, from FAC-786, approved in the Inbox.*
+
+## Symptom: backend test apps.videos.tests_search test_liked_flag_is_right_on_a_later_page...
+
+Symptom: backend test apps.videos.tests_search test_liked_flag_is_right_on_a_later_page fails intermittently on Windows (6 of 25 runs of its class). Likely cause: two videos created back to back get the same created_at because the Windows clock is coarse, and search orders only by rank and created_at. Fix: rerun to confirm it is this test; do not debug it as a regression of an unrelated card.
+
+*2026-12-23, from FAC-789, approved in the Inbox.*
+
+## Symptom: git diff --name-only A B -- 'backend/apps/*/migrations/' prints nothing althou...
+
+Symptom: git diff --name-only A B -- 'backend/apps/*/migrations/' prints nothing although migrations changed. Cause: a git pathspec with a wildcard and a trailing slash does not match the files inside the folder. Fix: end it with /*, as in 'backend/apps/*/migrations/*', and test the command on a range known to contain a migration (b8e2095~1 to origin/main).
+
+*2026-12-23, from FAC-786, approved in the Inbox.*
+
+## Symptom: on main-pc, C# worker tests either report 'No test is available' or all fail w...
+
+Symptom: on main-pc, C# worker tests either report 'No test is available' or all fail with 0 passed and FileLoadException 0x800711C7, in the worktree and also from a temp copy (seen 2026-12-22, card 718). Cause: Windows Application Control blocks the freshly built test or Core DLL; it is not a code failure. Fix: do not try to get round it; check the build succeeds and rely on CI's 'Desktop worker (.NET)' job.
+
+*2026-12-23, from FAC-718, approved in the Inbox.*
+
+## Symptom: a backend test that creates rows back to back and expects newest-first order f...
+
+Symptom: a backend test that creates rows back to back and expects newest-first order fails now and then on Windows. Cause: the rows can get equal created_at values, and ids are random UUIDs, so an id tie-breaker does not restore creation order. Fix: set distinct created_at values with queryset.update(), and prove it by running the test repeatedly with django.utils.timezone.now replaced by a fixed time.
+
+*2026-12-23, from FAC-817, approved in the Inbox.*
+
+## Symptom: a test that guards against committing private ids passes although real ids are...
+
+Symptom: a test that guards against committing private ids passes although real ids are in the file. Cause: its pattern and its sample were both written by hand from one id form (nexar-<digit>), while golden.py draft --nexar-split writes nexar-<split>-<id>. Fix: generate the guard's sample ids with the code that creates them, and refuse everything outside a list of allowed names.
+
+*2026-12-23, from FAC-505, approved in the Inbox.*
