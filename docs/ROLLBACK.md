@@ -7,7 +7,6 @@ For when a release broke CaughtOnDash. Run it from Git Bash in a clean clone, wi
 ## 1. Which version to go back to
 
 List the production deployments, newest first (commit, date, state). These commands only read:
-
 ```sh
 git fetch origin
 gh api graphql --jq '.data.repository.deployments.nodes[]|"\(.commitOid) \(.createdAt) \(.latestStatus.state)"' -f query='{
@@ -18,7 +17,6 @@ gh api graphql --jq '.data.repository.deployments.nodes[]|"\(.commitOid) \(.crea
 
 `GOOD` is the newest one before the bad release that says `SUCCESS`. For the backend, find the same commit in Render's
 **Deploys** list. Then look at what changed since, before any other step:
-
 ```sh
 GOOD=PASTE_THE_COMMIT_HERE
 git diff --name-only "$GOOD" origin/main -- 'backend/apps/*/migrations/*'
@@ -63,6 +61,8 @@ A free service's build is kept 7 days (Hobby plan: also only the last 5). If it 
    Deployment tile, choose the new deployment, **Confirm**; new pushes go live again. Render: **Manual Deploy**,
    **Deploy latest commit**, then **Settings**, **Auto-Deploy**, the choice it had before (not **Off**).
 5. Resume the factory. It merges `main` into `dev` by itself; if they conflict it files a card and releases wait.
+   That merge removes the undone changes from `dev` too, while their cards stay Live. A card on `dev` that runs
+   `git revert` on the rollback's commit, then fixes the bug, brings them back.
 
 ## 3. Check it worked
 
