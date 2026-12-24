@@ -122,7 +122,7 @@ def risk_curve(model, path: str) -> list[dict]:
     """The model's per-window collision probability over the clip, by time.
 
     Predictions without a usable timestamp or a probability in [0, 1] are
-    skipped. Errors from the model itself propagate; find() catches them.
+    skipped. Errors from the model itself propagate.
     """
     curve = []
     for row in model.predict_video(path, stride=_stride_frames(model), quiet=True) or []:
@@ -137,12 +137,13 @@ def risk_curve(model, path: str) -> list[dict]:
 
 
 def find(path: str, model) -> tuple[list[dict], list[dict]]:
-    """(curve, peaks) for the clip. Never raises: on any error, ([], [])."""
-    try:
-        curve = risk_curve(model, path)
-        return curve, risk_peaks(curve)
-    except Exception:  # the caller (analyze.py) logs that risk produced nothing
-        return [], []
+    """(curve, peaks) for the clip.
+
+    A scoring error propagates: empty lists mean the model ran and found
+    nothing, and analyze.risk_stage reports an error as 'unavailable'.
+    """
+    curve = risk_curve(model, path)
+    return curve, risk_peaks(curve)
 
 
 # --- Loading the model ------------------------------------------------------

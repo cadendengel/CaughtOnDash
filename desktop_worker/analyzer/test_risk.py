@@ -120,9 +120,10 @@ class RiskCurveTests(unittest.TestCase):
 
 
 class FindTests(unittest.TestCase):
-    def test_model_error_gives_empty_lists(self):
+    def test_model_error_reaches_the_caller(self):
         model = FakeModel(error=RuntimeError('CUDA out of memory'))
-        self.assertEqual(risk.find('clip.mp4', model), ([], []))
+        with self.assertRaisesRegex(RuntimeError, 'CUDA out of memory'):
+            risk.find('clip.mp4', model)
 
     def test_returns_curve_and_peaks(self):
         model = FakeModel(rows=[_row(1.0, 0.2), _row(2.0, 0.9), _row(3.0, 0.3)])

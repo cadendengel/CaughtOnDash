@@ -174,6 +174,20 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertIn('boom', result['private']['risk']['reason'])
         self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.8')
 
+    def test_a_scoring_error_in_the_real_find_is_not_reported_as_a_run(self):
+        model = mock.Mock(target_fps=8)
+        model.predict_video.side_effect = RuntimeError('boom')
+        # find=risk.find keeps the real function: only the model is fake.
+        code, lines = self._run(load=mock.Mock(return_value=(model, None)), find=risk.find)
+        self.assertEqual(code, 0)
+        model.predict_video.assert_called_once()
+        result = self._result(lines)
+        self.assertEqual(result['metadata']['analyzer_version'], 'detect-4.8')
+        self.assertEqual(result['private']['risk'], {'available': False, 'reason': 'boom'})
+        signals = result['private']['moments']['signals']
+        self.assertEqual(signals['vision'], 'unavailable')
+        self.assertEqual(signals['vision_reason'], 'boom')
+
 
 class RiskCheckTests(unittest.TestCase):
     def _check(self, load):
