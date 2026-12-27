@@ -33,6 +33,11 @@ describe('DashcamBadge and AiSummary', () => {
     expect(render(<AiSummary post={{}} />).container.firstChild).toBe(null)
   })
 
+  it.each([true, false])('keeps the badge at its text width in a grid (looks like dashcam: %s)', (looks) => {
+    const { container } = render(<DashcamBadge post={{ dashcam_classification: { looks_like_dashcam: looks } }} />)
+    expect(container.firstChild.classList.contains('justify-self-start')).toBe(true)
+  })
+
   it('render the verdict with its reason and the summary when present', () => {
     render(<DashcamBadge post={{ dashcam_classification: { looks_like_dashcam: true, reason: 'road objects' } }} />)
     expect(screen.getByText('Looks like dashcam footage')).toBeTruthy()
