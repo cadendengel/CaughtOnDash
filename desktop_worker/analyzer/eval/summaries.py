@@ -19,6 +19,10 @@ In judgements.csv give every row a verdict: true, false or unsure. Put yes
 under forbidden when the statement says something the prompt rules out (a plate,
 a person's looks or intent, fault, a crime or a crash); empty means no.
 
+The table has two rows per model, both from the same verdicts: `raw` is what the
+model wrote, `published` is what narrative_rules.clean leaves of it. An unsure
+statement counts as false.
+
 Everything goes to ~/datasets/summaries (or --data), never into the repo, which
 is public: SUMMARY_MODELS.md only gets model names, pool names and numbers.
 Nexar's licence forbids re-identifying people or vehicles.
@@ -45,6 +49,7 @@ sys.path.insert(0, str(ANALYZER))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import narrative  # noqa: E402  (the analyzer folder is on the path above)
+import narrative_rules  # noqa: E402
 import nexar  # noqa: E402  (eval/ is on the path above)
 
 DEFAULT_DATA = Path.home() / 'datasets' / 'summaries'
@@ -62,8 +67,8 @@ VERDICTS = ('true', 'false', 'unsure')
 
 START = '[//]: # (summaries:start)'
 END = '[//]: # (summaries:end)'
-TABLE_COLUMNS = ('pool', 'model', 'clips', 'statements', 'true', 'false', 'false %', 'unsure', 'forbidden',
-                 'median seconds', 'peak GB')
+TABLE_COLUMNS = ('pool', 'model', 'text', 'clips', 'clips with text', 'statements', 'true', 'false', 'unsure',
+                 'false %', 'forbidden', 'load s', 'generate s', 'load + generate s', 'peak GB')
 
 
 # --- Files ------------------------------------------------------------------
@@ -344,13 +349,41 @@ def _check_rows(path: Path, rows: list[dict]) -> int:
     return empty
 
 
-def _table_row(pool: str, model_name: str, rows: list[dict], records: list[dict]) -> str:
+def _plain(statement: str) -> str:
+    """The statement as narrative_rules.clean writes it: no marks, labels or leading times."""
+    return narrative_rules._paragraph(statement).casefold()
+
+
+def published_rows(rows: list[dict], records: list[dict]) -> tuple[list[dict], int]:
+    """The judged rows of the sentences clean() keeps, and how many clips keep a summary."""
+    judged: dict[tuple, dict] = {}
+    # Of two rows with the same sentence, the last one wins: the worse verdict.
+    for row in sorted(rows, key=lambda row: (row['forbidden'] == 'yes', row['verdict'] != 'true')):
+        judged[row['clip'], _plain(row['statement'])] = row
+    found, clips = [], 0
+    for record in records:
+        summary, _ = narrative_rules.clean(record['raw_text'])
+        clips += summary is not None
+        for statement in statements(summary or ''):
+            row = judged.get((record['clip'], _plain(statement)))
+            if row is None:
+                raise SystemExit(f"{record['model']}: a published sentence matches no judged statement")
+            found.append(row)
+    return found, clips
+
+
+def _table_row(pool: str, model_name: str, text: str, clips_with_text: int, rows: list[dict],
+               records: list[dict]) -> str:
     verdicts = Counter(row['verdict'] for row in rows)
+    load = [float(record['load_seconds']) for record in records]
+    generate = [float(record['generate_seconds']) for record in records]
     cells = [
-        pool, model_name, len(records), len(rows), verdicts['true'], verdicts['false'],
-        f"{100 * verdicts['false'] / len(rows):.1f}%" if rows else 'n/a',
-        verdicts['unsure'], sum(1 for row in rows if row['forbidden'] == 'yes'),
-        f"{statistics.median(float(record['generate_seconds']) for record in records):.1f}",
+        pool, model_name, text, len(records), clips_with_text, len(rows),
+        verdicts['true'], verdicts['false'], verdicts['unsure'],
+        f"{100 * (verdicts['false'] + verdicts['unsure']) / len(rows):.1f}%" if rows else 'n/a',
+        sum(1 for row in rows if row['forbidden'] == 'yes'),
+        f'{statistics.median(load):.1f}', f'{statistics.median(generate):.1f}',
+        f'{statistics.median(map(sum, zip(load, generate))):.1f}',
         f"{max(float(record['peak_gb']) for record in records):.1f}",
     ]
     return '| ' + ' | '.join(str(cell) for cell in cells) + ' |'
@@ -387,8 +420,12 @@ def score(data: Path, results: Path) -> int:
         if not records or expected != Counter(_statement_key(row) for row in rows[pool]):
             raise SystemExit(f'the {pool} judgements do not match the cached answers: run sheet again')
         for model_name, answers in records.items():
-            lines.append(_table_row(pool, model_name, [row for row in rows[pool] if row['model'] == model_name],
-                                    list(answers.values())))
+            own = [row for row in rows[pool] if row['model'] == model_name]
+            answered = list(answers.values())
+            with_text = sum(1 for record in answered if statements(record['raw_text']))
+            published, kept = published_rows(own, answered)
+            lines.append(_table_row(pool, model_name, 'raw', with_text, own, answered))
+            lines.append(_table_row(pool, model_name, 'published', kept, published, answered))
     replace_section(results, lines)
     print('\n'.join(lines))
     print(f'\nTable written to {results}')

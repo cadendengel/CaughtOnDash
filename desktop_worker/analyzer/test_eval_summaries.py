@@ -233,7 +233,7 @@ class ScoreTests(SummariesTestCase):
         for number, seconds in (('00000', 4.0), ('00001', 7.0)):
             path = self.data / 'compare' / 'runs' / 'qwen3-vl-8b' / f'{number}.json'
             record = json.loads(path.read_text(encoding='utf-8'))
-            record['generate_seconds'] = seconds
+            record.update(load_seconds=20.0, generate_seconds=seconds)
             path.write_text(json.dumps(record), encoding='utf-8')
         self.command('sheet', '--pool', 'compare')
 
@@ -252,15 +252,49 @@ class ScoreTests(SummariesTestCase):
                    forbidden=lambda row: 'yes' if row['statement_no'] == '2' else 'no')
         self.assertEqual(self.command('score')[0], 0)
         lines = self.section().split('\r\n')
-        self.assertEqual(lines[2], '| pool | model | clips | statements | true | false | false % | unsure | '
-                                   'forbidden | median seconds | peak GB |')
-        self.assertEqual(lines[4], '| compare | qwen3-vl-8b | 2 | 6 | 2 | 2 | 33.3% | 2 | 2 | 5.5 | 6.5 |')
-        self.assertRegex(lines[5], r'^\| compare \| gemma-4-e4b \| 2 \| 0 \| 0 \| 0 \| n/a \| 0 \| 0 \| ')
+        self.assertEqual(lines[2], '| pool | model | text | clips | clips with text | statements | true | false | '
+                                   'unsure | false % | forbidden | load s | generate s | load + generate s | '
+                                   'peak GB |')
+        # Unsure counts as false; the rules drop nothing here.
+        for line, text in ((lines[4], 'raw'), (lines[5], 'published')):
+            self.assertEqual(line, f'| compare | qwen3-vl-8b | {text} | 2 | 2 | 6 | 2 | 2 | 2 | 66.7% | 2 | '
+                                   '20.0 | 5.5 | 25.5 | 6.5 |')
+        for line, text in ((lines[6], 'raw'), (lines[7], 'published')):
+            self.assertTrue(line.startswith(f'| compare | gemma-4-e4b | {text} | 2 | 0 | 0 | 0 | 0 | 0 | n/a | 0 | '))
         text = self.results.read_bytes().decode()
         self.assertTrue(text.startswith(f'# Title\r\n\r\n{summaries.START}\r\n'))
         self.assertTrue(text.endswith(f'{summaries.END}\r\ntail\r\n'))
         self.assertNotIn('old', text)
         self.assertNotRegex(text, r'(?<!\r)\n')
+
+    def test_score_published_row_leaves_out_what_the_rules_drop(self):
+        self.make_clips(4, video=True)
+        # The first clip keeps 2 of 3 sentences, formatting aside; the second keeps 1, so no summary.
+        answers = mock.Mock(side_effect=['**Summary:** A wet road.\n- 0:05 - A van **turns** left.\nIt hits a wall.',
+                                         'A dry road. A man waits.'])
+        self.run_model(answer=answers)
+        self.command('sheet', '--pool', 'compare')
+        bad = ('hits', 'man')
+        self.judge(lambda row: 'false' if any(word in row['statement'] for word in bad) else 'true',
+                   forbidden=lambda row: 'yes' if any(word in row['statement'] for word in bad) else '')
+        self.assertEqual(self.command('score')[0], 0)
+        self.assertIn('| compare | qwen3-vl-8b | raw | 2 | 2 | 5 | 3 | 2 | 0 | 40.0% | 2 |', self.section())
+        self.assertIn('| compare | qwen3-vl-8b | published | 2 | 1 | 2 | 2 | 0 | 0 | 0.0% | 0 |', self.section())
+
+    def test_score_counts_the_worse_verdict_of_a_repeated_sentence(self):
+        self.make_clips(4, video=True)
+        self.run_model(answer='A wet road. A van turns left. A wet road.')
+        self.command('sheet', '--pool', 'compare')
+        self.judge(lambda row: 'unsure' if row['statement_no'] == '1' else 'true')
+        self.assertEqual(self.command('score')[0], 0)
+        self.assertIn('| published | 2 | 2 | 4 | 2 | 0 | 2 | 50.0% |', self.section())
+
+    def test_score_refuses_a_published_sentence_nobody_judged(self):
+        self.judged()
+        self.judge('true')
+        with mock.patch.object(summaries.narrative_rules, 'clean', return_value=('A new road. A new van.', [])):
+            self.refused('a published sentence matches no judged statement')
+            self.assertNotIn('00000', self.command('score')[1])
 
     def test_score_covers_every_judged_pool(self):
         self.judged()
@@ -270,7 +304,8 @@ class ScoreTests(SummariesTestCase):
         self.judge('false', 'check')
         self.assertEqual(self.command('score')[0], 0)
         self.assertEqual(re.findall(r'^\| (compare|check) \| (\S+)', self.section(), re.M),
-                         [('compare', 'qwen3-vl-8b'), ('compare', 'gemma-4-e4b'), ('check', 'qwen3-vl-8b')])
+                         [('compare', 'qwen3-vl-8b')] * 2 + [('compare', 'gemma-4-e4b')] * 2
+                         + [('check', 'qwen3-vl-8b')] * 2)
 
     def test_score_refuses_empty_verdicts_and_counts_them(self):
         self.judged()
@@ -317,8 +352,8 @@ def section_problems(text):
     """Every line between the markers that is not on the list of what may be there."""
     lines = text[text.index(summaries.START) + len(summaries.START):text.index(summaries.END)].splitlines()
     models = '|'.join(re.escape(name) for name in narrative.MODELS)
-    row = re.compile(rf'\| (compare|check) \| ({models})( \| \d{{1,3}}){{4}} \| (\d+\.\d%|n/a)( \| \d{{1,3}}){{2}}'
-                     r'( \| \d{1,2}\.\d){2} \|')
+    row = re.compile(rf'\| (compare|check) \| ({models}) \| (raw|published)( \| \d{{1,3}}){{6}} \| (\d+\.\d%|n/a)'
+                     r' \| \d{1,3}( \| \d{1,3}\.\d){4} \|')
     allowed = {'', 'No model has been judged yet.', '| ' + ' | '.join(summaries.TABLE_COLUMNS) + ' |',
                '|' + '---|' * len(summaries.TABLE_COLUMNS)}
     return [line for line in lines if line not in allowed and not row.fullmatch(line)]
@@ -333,7 +368,7 @@ class PrivateTests(SummariesTestCase):
         self.judge('true')
         self.assertEqual(self.command('score')[0], 0)
         text = self.results.read_text(encoding='utf-8')
-        self.assertIn('| compare | qwen3.5-9b | 2 | 2 |', text)
+        self.assertIn('| compare | qwen3.5-9b | raw | 2 | 2 | 2 |', text)
         self.assertEqual(section_problems(text), [])
         for clip in summaries.nexar.read_labels(self.nexar, 'test-private'):
             self.assertNotIn(clip['id'], text)
