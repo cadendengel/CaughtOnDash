@@ -63,7 +63,7 @@ _WORDS = {
         r'decid(?:es?|ed|ing)|refus(?:es?|ed|ing)|ignor(?:es?|ed|ing)|(?:un)?aware|notic(?:es?|ed|ing)',
         r'aggressive(?:ly)?|angry|angrily|anger(?:ed)?|rage|upset|frustrat\w+|nervous(?:ly)?|confused',
         r'impatient(?:ly)?|hesitat\w+|determined|distract\w+|drunk|intoxicated|impaired|drowsy|sleepy',
-        r'phones?|texting|yell\w*|shout\w*|gestur\w+',
+        r'phones?|texting|yell(?:s|ed|ing)?|shout\w*|gestur\w+',
     ],
     'fault': [
         r'(?:at )?faults?|blam(?:es?|ed|ing)|responsib(?:le|ility)|liab(?:le|ility)|guilty|culpable',

@@ -31,6 +31,9 @@ FORBIDDEN = {
         'A schoolboy runs.',
         'A couple walks a dog.',
         'The cyclist has a blue top on.',
+        'The driver yells at the van.',
+        'A pedestrian is yelling.',
+        'A pedestrian in yellow steps out.',
     ],
     'fault': [
         'The other car is at fault.',
@@ -110,6 +113,11 @@ KEPT = [
     'The car drives through a red brick tunnel.',
     'The car passes a stop sign.',
     'A couple of cars are parked on the right.',
+    'The light turns yellow.',
+    'A yellow truck is parked on the right.',
+    'The road has a double yellow line.',
+    'A yellow school bus stops ahead.',
+    'The traffic light changes from yellow to red.',
 ]
 
 
