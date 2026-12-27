@@ -548,6 +548,21 @@ def main(argv: list[str]) -> int:
             private['photo_text'][artifact_id] = findings
             artifacts.extend(crops)
 
+    # The written summary, last. The detection model goes first, so the two are
+    # never in memory together. Every guard goes with it: the traceback of a
+    # failed step's error can lead back to the pass, and so to the model.
+    model = sampler = made = tracker = sheet = meter = reader = guards = consumers = None
+    if story is not None:
+        progress('analyzing', 89)
+    text = summary_stage(story, metadata, started)
+    # Public, so only where the text came from: a reason such as a dropped
+    # crash sentence would give away what stays private.
+    if text:
+        summary = text
+        metadata['summary'] = {'source': 'model', 'model': narrative.CHOSEN_MODEL}
+    else:
+        metadata['summary'] = {'source': 'template'}
+
     progress('uploading_results', 90)
 
     metadata['analyzer_version'] = analyzer_version
