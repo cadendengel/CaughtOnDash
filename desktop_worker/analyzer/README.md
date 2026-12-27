@@ -43,13 +43,16 @@ speedup. Nothing else changes — the analyzer detects the device at runtime.
 
 ```bash
 # macOS / Linux
-./.venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
+./.venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0+cu130 torchvision==0.28.0+cu130
 ```
 
 ```powershell
 # Windows
-.\.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
+.\.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0+cu130 torchvision==0.28.0+cu130
 ```
+
+Keep the `+cu130`: without it pip finds the CPU build of the same version already
+installed and changes nothing.
 
 Keep the versions pinned to `requirements.txt`: an unpinned or older CUDA index
 (cu124 installs torch 2.6.0) silently replaces the pinned torch, and RTX
