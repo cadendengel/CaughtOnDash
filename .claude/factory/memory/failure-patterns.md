@@ -583,3 +583,9 @@ Symptom: a backend test that creates rows back to back and expects newest-first 
 Symptom: a test that guards against committing private ids passes although real ids are in the file. Cause: its pattern and its sample were both written by hand from one id form (nexar-<digit>), while golden.py draft --nexar-split writes nexar-<split>-<id>. Fix: generate the guard's sample ids with the code that creates them, and refuse everything outside a list of allowed names.
 
 *2026-12-23, from FAC-505, approved in the Inbox.*
+
+## Symptom: a word-list filter such as desktop_worker/analyzer/narrative_rules.py drops ha...
+
+Symptom: a word-list filter such as desktop_worker/analyzer/narrative_rules.py drops harmless sentences, for example every one with 'yellow'. Cause: an open-ended stem like yell\w* also matches unrelated words. Fix: list the endings, as in yell(?:s|ed|ing)?, and add a safe sentence with the look-alike word to KEPT in test_narrative_rules.py.
+
+*2026-12-26, from FAC-1370.*
