@@ -272,6 +272,7 @@ def main(argv: list[str]) -> int:
     import evidence
     import frames
     import moments
+    import narrative
     import overlay
     import tracking
 
@@ -332,7 +333,11 @@ def main(argv: list[str]) -> int:
     reader = None
     if duration > 0 and overlay.find_tesseract():
         reader = _Guarded.make(lambda: overlay.OverlaySampler(overlay.sample_times(duration), metadata))
-    guards = [guard for guard in (tracker, sheet, meter, reader) if guard is not None]
+    # The frames for the written summary, only when a model is chosen to read them.
+    story = None
+    if detecting and narrative.CHOSEN_MODEL:
+        story = _Guarded.make(lambda: narrative.FrameSampler(frame_count, fps, box))
+    guards = [guard for guard in (tracker, sheet, meter, reader, story) if guard is not None]
     consumers = ([sampler] if sampler is not None else []) + [guard for guard in guards if guard.error is None]
 
     # Detection dominates the runtime, so map the pass across most of the bar.
