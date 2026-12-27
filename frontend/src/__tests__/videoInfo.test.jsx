@@ -43,6 +43,27 @@ describe('DashcamBadge and AiSummary', () => {
   })
 })
 
+describe('AiSummary heading', () => {
+  const NOTE = 'Written automatically from the video. It can be wrong.'
+
+  it('adds the heading and the note only when asked', () => {
+    const plain = render(<AiSummary post={{ ai_summary: 'Two cars passed.' }} />)
+    expect(screen.queryByRole('heading')).toBe(null)
+    expect(screen.queryByText(NOTE)).toBe(null)
+    plain.unmount()
+
+    render(<AiSummary post={{ ai_summary: 'Two cars passed.' }} withHeading />)
+    expect(screen.getByRole('heading', { level: 3, name: 'What happened in this video' })).toBeTruthy()
+    expect(screen.getByText('Two cars passed.')).toBeTruthy()
+    expect(screen.getByText(NOTE)).toBeTruthy()
+  })
+
+  it.each([undefined, null, '', '   '])('renders nothing for a summary of %j, with or without the heading', (summary) => {
+    expect(render(<AiSummary post={{ ai_summary: summary }} />).container.firstChild).toBe(null)
+    expect(render(<AiSummary post={{ ai_summary: summary }} withHeading />).container.firstChild).toBe(null)
+  })
+})
+
 describe('DetectionTimeline', () => {
   it('lists a detection with an m:ss button that seeks to it', () => {
     const onSeek = vi.fn()

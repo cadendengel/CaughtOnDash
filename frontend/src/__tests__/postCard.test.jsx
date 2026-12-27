@@ -66,6 +66,19 @@ describe('PostCard', () => {
     expect(callbacks.onOpenDetail).toHaveBeenCalledTimes(2)
   })
 
+  it('shows the summary after the dashcam badge, without the heading or the note', () => {
+    renderCard({
+      ...fullPost,
+      ai_summary: 'A car ran the light.',
+      dashcam_classification: { looks_like_dashcam: true },
+    })
+    const summary = screen.getByText('A car ran the light.')
+    const badge = screen.getByText('Looks like dashcam footage').parentElement
+    expect(badge.nextElementSibling).toBe(summary)
+    expect(screen.queryByText('What happened in this video')).toBe(null)
+    expect(screen.queryByText('Written automatically from the video. It can be wrong.')).toBe(null)
+  })
+
   it('likes and unlikes', () => {
     const { callbacks, unmount } = renderCard(fullPost)
     const like = screen.getByRole('button', { name: 'Like · 2' })

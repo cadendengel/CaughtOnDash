@@ -119,8 +119,6 @@ export function VideoDetailPage({
         <h2>{video.title}</h2>
       </div>
 
-      <TagPills tags={video.tags || []} expanded={tagsExpanded} onToggle={() => onToggleTags(video.id)} />
-
       <AnalysisStatus post={video} />
 
       {video.playback_url ? (
@@ -132,8 +130,9 @@ export function VideoDetailPage({
         <div className={VIDEO_PLACEHOLDER}>Video not available yet.</div>
       )}
 
+      <AiSummary post={video} withHeading />
+      <TagPills tags={video.tags || []} expanded={tagsExpanded} onToggle={() => onToggleTags(video.id)} />
       <DashcamBadge post={video} />
-      <AiSummary post={video} />
       <DetectionTimeline video={video} onSeek={seek} />
 
       <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>
