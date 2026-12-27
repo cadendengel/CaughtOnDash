@@ -152,6 +152,11 @@ video's owner and admins. Anything that could identify a person or place goes
 there, never in `metadata`. Artifact paths are always inside `--out-dir`, and
 the worker refuses to upload any that are not.
 
+`metadata.summary` says where the `summary` text came from:
+`{"source":"model","model":"<name>"}` or `{"source":"template"}`. It never says
+why the template was used, because `metadata` is public; the reason goes to
+stderr. Results from before this key existed do not have it.
+
 Exactly one `result`, last. Anything human-readable goes to stderr and is
 surfaced in the worker's activity log. Non-JSON lines on stdout are ignored, so
 a chatty library cannot fail a job.
@@ -224,6 +229,11 @@ signal — they contain real cars — and did so before egomotion existed.
 It is a heuristic and reports itself as one. The signals behind the verdict are
 returned alongside it so a person can disagree. It is not turned into a tag,
 because it is a judgement about the upload rather than an observation of it.
+
+**Summary** — a template sentence that lists the detected objects, or, when a
+summary model is chosen and its text passes the checks, 2 to 4 sentences about
+the road, the light and the traffic. See
+[Summary model (optional)](#summary-model-optional).
 
 **Events** — one entry per detected tag, at the moment that tag was first seen
 in the sampled frames. Each has `timestamp_seconds` (the first sighting),
@@ -376,8 +386,29 @@ moment. The curve is private, never in the published metadata.
 
 A vision-language model that runs on this host and describes a clip in 2 to 4
 sentences, from up to 16 still frames (`narrative.py`). No model is chosen yet
-and `analyze.py` does not use it: published summaries are unchanged. It is not
-installed in CI.
+(`narrative.CHOSEN_MODEL` is `None`), so published summaries are unchanged. It
+is not installed in CI.
+
+**When a model is chosen**, `analyze.py` samples its frames in the one decode
+pass and asks it last, after it has let go of the detection model, so the two
+are never in memory together. `narrative_rules.py` drops every sentence about
+plates, people's looks, fault, crime or crashes, and guesses. What is left is
+published. The model is given only its prompt and the frames, nothing from
+`private`.
+
+**The template stands** in every other case, and none of them fails the job:
+
+- the model is missing, or loading it or generating fails (also out of memory);
+- fewer than 2 sentences pass the rules;
+- detection was off, or `metadata.detection.partial` is true;
+- `metadata.classification.looks_like_dashcam` is false;
+- the job has already run 600 s. This is checked once, before loading, and is
+  meant for the default `AnalyzerTimeoutSeconds` of 900. It does not move with
+  that setting, so a host with a lower limit is not protected by it.
+
+stderr then says `Summary model skipped: <reason>`, except when no model is
+chosen or detection was off. For dropped sentences it names the rules, never
+the sentences.
 
 **Install** (NVIDIA GPU only). After the requirements and the CUDA torch above,
 and after `eval/requirements-eval.txt` if you use it, because that file pins an

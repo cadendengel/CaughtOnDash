@@ -26,6 +26,7 @@ was first seen -- an observation, not an incident.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -37,6 +38,10 @@ import risk
 # not run BADAS-Open carry this, so "requeue outdated" re-runs them elsewhere.
 BASE_VERSION = 'detect-4.8'
 ANALYZER_VERSION = f'{BASE_VERSION}+{risk.RISK_MODEL_NAME}'
+
+# The summary model does not start once a job has run this long: the worker
+# stops a job at 900 s by default, and this one already has a result.
+SUMMARY_LATEST_START_SECONDS = 600
 
 
 def emit(payload: dict) -> None:
@@ -86,6 +91,56 @@ def risk_stage(video_path: str, enabled: bool, log=log) -> tuple[list[dict] | No
         reason = str(exc) or type(exc).__name__
     log(f'Video risk score skipped: {reason}')
     return None, reason, {'available': False, 'reason': reason}, BASE_VERSION
+
+
+def summary_stage(story: _Guarded | None, metadata: dict, started: float, log=log) -> str | None:
+    """The local model's checked sentences for the public summary, or None for the template.
+
+    story is the guarded narrative.FrameSampler, None when no model is chosen
+    or detection is off. The caller drops its detection model first, so the two
+    are never in memory together. It is given nothing private, and a dropped
+    sentence is logged by its rule only. Never raises.
+    """
+    if story is None:
+        return None
+    try:
+        reason = _summary_blocker(story, metadata, started)
+        if reason is None:
+            import narrative
+            import narrative_rules
+
+            gc.collect()
+            torch = sys.modules.get('torch')   # not imported: nothing to free
+            if torch is not None and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            model, reason = narrative.load_model()
+            if model is not None:
+                text, dropped = narrative_rules.clean(narrative.describe(model, story.consumer.frames))
+                if dropped:
+                    log('Summary sentences dropped by rule: ' + ', '.join(item['rule'] for item in dropped))
+                if text:
+                    return text
+                reason = 'too few sentences passed the rules'
+            reason = reason or 'model not available'
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+    log(f'Summary model skipped: {reason}')
+    return None
+
+
+def _summary_blocker(story: _Guarded, metadata: dict, started: float) -> str | None:
+    """Why the summary model should not run on this job, or None."""
+    if story.error is not None:
+        return str(story.error) or type(story.error).__name__
+    if (metadata.get('detection') or {}).get('partial'):
+        return 'the video was only partly decoded'
+    if (metadata.get('classification') or {}).get('looks_like_dashcam') is False:
+        return 'the clip does not look like dashcam footage'
+    if time.monotonic() - started >= SUMMARY_LATEST_START_SECONDS:
+        return f'the job has already run {SUMMARY_LATEST_START_SECONDS} s'
+    if not story.consumer.frames:
+        return 'no frames were sampled'
+    return None
 
 
 def probe_video(path: str) -> dict:
@@ -272,6 +327,7 @@ def main(argv: list[str]) -> int:
     import evidence
     import frames
     import moments
+    import narrative
     import overlay
     import tracking
 
@@ -332,7 +388,11 @@ def main(argv: list[str]) -> int:
     reader = None
     if duration > 0 and overlay.find_tesseract():
         reader = _Guarded.make(lambda: overlay.OverlaySampler(overlay.sample_times(duration), metadata))
-    guards = [guard for guard in (tracker, sheet, meter, reader) if guard is not None]
+    # The frames for the written summary, only when a model is chosen to read them.
+    story = None
+    if detecting and narrative.CHOSEN_MODEL:
+        story = _Guarded.make(lambda: narrative.FrameSampler(frame_count, fps, box))
+    guards = [guard for guard in (tracker, sheet, meter, reader, story) if guard is not None]
     consumers = ([sampler] if sampler is not None else []) + [guard for guard in guards if guard.error is None]
 
     # Detection dominates the runtime, so map the pass across most of the bar.
@@ -487,6 +547,21 @@ def main(argv: list[str]) -> int:
                 findings, crops = {'available': False, 'reason': str(exc)}, []
             private['photo_text'][artifact_id] = findings
             artifacts.extend(crops)
+
+    # The written summary, last. The detection model goes first, so the two are
+    # never in memory together. Every guard goes with it: the traceback of a
+    # failed step's error can lead back to the pass, and so to the model.
+    model = sampler = made = tracker = sheet = meter = reader = guards = consumers = None
+    if story is not None:
+        progress('analyzing', 89)
+    text = summary_stage(story, metadata, started)
+    # Public, so only where the text came from: a reason such as a dropped
+    # crash sentence would give away what stays private.
+    if text:
+        summary = text
+        metadata['summary'] = {'source': 'model', 'model': narrative.CHOSEN_MODEL}
+    else:
+        metadata['summary'] = {'source': 'template'}
 
     progress('uploading_results', 90)
 
