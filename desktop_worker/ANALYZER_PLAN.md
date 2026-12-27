@@ -27,9 +27,11 @@ supported — Windows with an NVIDIA GPU, and macOS on Apple Silicon.
   sampling is roughly one frame a second -- a run of appearances is a series of
   guesses about the gaps, while "a car was on screen at 0:14" was actually
   observed. `events` is `[]` only when nothing was detected.
-- **Natural-language summaries** beyond a template. A real narrative summary
-  needs a vision-language model; that is the hosted-API path, deliberately set
-  aside.
+- **Natural-language summaries from a hosted API.** A real narrative summary
+  needs a vision-language model. `analyze.py` can use one that runs on the
+  worker's own machine and publishes its sentences after a rule check; the
+  template stands when no model is chosen (as now) or anything goes wrong. See
+  "Summary model (optional)" in `analyzer/README.md`.
 - Re-architecting the job queue. Claim/progress/complete/fail/cancel all work
   and are verified on both platforms.
 
