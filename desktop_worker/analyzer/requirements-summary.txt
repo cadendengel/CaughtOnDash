@@ -1,0 +1,28 @@
+# Optional: the local vision-language model for the written summary
+# (narrative.py) and its comparison (eval/summaries.py). Not needed for the
+# rest of the analyzer, and not installed in CI.
+#
+# Needs an NVIDIA GPU with CUDA. There is no CPU fallback: narrative.py loads a
+# model only when torch.cuda.is_available() is true.
+#
+# Install after requirements.txt (and after the CUDA torch from README.md),
+# constrained by it:
+#
+#     python -m pip install -r requirements-summary.txt -c requirements.txt
+#
+# The -c keeps the torch, numpy and opencv-python pins.
+#
+# Install it after eval/requirements-eval.txt, never before: that file pins an
+# older huggingface_hub (2.0.0), and this transformers needs 2.4.0 or newer.
+#
+# No weights are fetched here or while a job runs. README.md, "Summary model
+# (optional)", has the one command that downloads them.
+
+transformers==5.27.1
+tokenizers==0.23.3
+huggingface_hub==2.8.0
+safetensors==0.8.0
+# Puts the model on the GPU (device_map).
+accelerate==1.16.0
+# 4-bit loading: at full precision the candidates need 16 to 19 GB.
+bitsandbytes==0.51.0

@@ -372,6 +372,46 @@ risk peak within 2 s of either (the model anticipates, so its peak can lead the
 impact). A risk peak with no sound or jolt is a `possible` candidate, never a
 moment. The curve is private, never in the published metadata.
 
+## Summary model (optional)
+
+A vision-language model that runs on this host and describes a clip in 2 to 4
+sentences, from up to 16 still frames (`narrative.py`). No model is chosen yet
+and `analyze.py` does not use it: published summaries are unchanged. It is not
+installed in CI.
+
+**Install** (NVIDIA GPU only). After the requirements and the CUDA torch above,
+and after `eval/requirements-eval.txt` if you use it, because that file pins an
+older `huggingface_hub`:
+
+```bash
+./.venv/bin/python -m pip install -r requirements-summary.txt -c requirements.txt
+```
+
+**Download the weights** once per host, about 53 GB for all three candidates,
+from this folder. Nothing else downloads them: a job only reads what is on disk.
+
+```bash
+./.venv/bin/python -c "import narrative; from huggingface_hub import snapshot_download as get; [get(m['repo'], revision=m['revision']) for m in narrative.MODELS.values()]"
+```
+
+**Compare the models** on 20 fixed Nexar `test-private` crash clips per pool
+(`python eval/nexar.py fetch --split test-private` gets them; they end before
+the crash). Choose on the `compare` pool, then confirm on `check`:
+
+```bash
+python eval/summaries.py run --model qwen3.5-9b --pool compare   # or qwen3-vl-8b, gemma-4-e4b; cached per clip
+python eval/summaries.py sheet --pool compare                    # a contact sheet per clip, and judgements.csv
+python eval/summaries.py score                                   # rewrites the table in eval/SUMMARY_MODELS.md
+```
+
+Between `sheet` and `score`, fill in `judgements.csv`: `verdict` is `true`,
+`false` or `unsure`, and `forbidden` is `yes` when a statement is about
+something the prompt rules out (a plate, a person's looks or intent, fault, a
+crime or a crash). Running `sheet` again keeps the verdicts of unchanged
+statements. Everything stays in `~/datasets/summaries` (or `--data DIR`, which
+must be outside the repo); `SUMMARY_MODELS.md` gets only counts per model, never
+a clip name, id or path.
+
 ## Tests
 
 ```bash
