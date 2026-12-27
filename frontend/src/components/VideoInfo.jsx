@@ -22,7 +22,9 @@ export function DashcamBadge({ post }) {
   return (
     <div
       className={[
-        'mt-2 inline-flex flex-wrap items-baseline gap-2 rounded-full border px-2.5 py-1 text-[0.82rem]',
+        // justify-self-start: the detail page is a grid, which would otherwise
+        // stretch the badge across the whole column.
+        'mt-2 inline-flex flex-wrap items-baseline gap-2 justify-self-start rounded-full border px-2.5 py-1 text-[0.82rem]',
         isDashcam
           ? 'border-[#cfe6d6] bg-[#eef7f0] text-[#1e5b34]'
           : 'border-[#eedfb4] bg-[#fdf6e7] text-[#7a5a12]',
