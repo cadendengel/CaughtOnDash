@@ -43,7 +43,7 @@ _WORDS = {
         r'middle[- ]aged|aged|years?[- ]old|in (?:his|her|their) (?:\d0s|twenties|thirties|forties|fifties)',
         r'old(?= ' + _PERSON_NOUN + r')|(?:tall|short|large|big|small|heavy)(?= ' + _PERSON_NOUN + r')',
         # Looks
-        r'tall|heavy[- ]?set|overweight|obese|skinny|slim|slender|stocky|muscular|bald|balding',
+        r'heavy[- ]?set|overweight|obese|skinny|slim|slender|stocky|muscular|bald|balding',
         r'beard(?:ed)?|mou?stache|hair|\w*[- ]?haired|blonde?|brunette|redhead(?:ed)?|tattoo(?:s|ed)?',
         r'(?:sun|eye)?glasses|faces?(?! (?:forward|ahead|towards?|the|away|oncoming))|faced|facial|skin(?:ned)?|complexion|attractive|disabled|wheelchairs?',
         # Clothing
