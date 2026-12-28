@@ -132,6 +132,8 @@ def load_model(name: str | None = None):
             quantization_config=transformers.BitsAndBytesConfig(**spec['load']),
             # The whole model on the first GPU: 'auto' could move a part to the CPU.
             device_map={'': 0},
+            # On by default, this fetches compiled layers from the Hub and runs them.
+            use_kernels=False,
             **source,
         )
         model.eval()
@@ -188,6 +190,7 @@ def describe(model: SummaryModel, sampled_frames: list) -> str:
         return ''
     import cv2
     from PIL import Image
+    from torch.nn.attention import SDPBackend, sdpa_kernel
 
     content = [{'type': 'text', 'text': PROMPT}]
     for seconds, image in sorted(sampled_frames, key=lambda pair: pair[0]):
@@ -199,8 +202,13 @@ def describe(model: SummaryModel, sampled_frames: list) -> str:
         tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors='pt',
         **MODELS[model.name]['chat'],
     ).to(model.model.device)
-    # do_sample must be given: two of the checkpoints turn sampling on themselves.
-    output = model.model.generate(**inputs, do_sample=False, max_new_tokens=MAX_NEW_TOKENS,
-                                  max_time=MAX_GENERATE_SECONDS)
+    # Windows builds of torch have no flash attention, and torch then prefers its
+    # plain (math) attention to cuDNN's: the same answer for gigabytes more memory.
+    backends = [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.CUDNN_ATTENTION,
+                SDPBackend.MATH]
+    with sdpa_kernel(backends, set_priority=True):
+        # do_sample must be given: two of the checkpoints turn sampling on themselves.
+        output = model.model.generate(**inputs, do_sample=False, max_new_tokens=MAX_NEW_TOKENS,
+                                      max_time=MAX_GENERATE_SECONDS)
     prompt_tokens = inputs['input_ids'].shape[1]
     return model.processor.decode(output[0][prompt_tokens:], skip_special_tokens=True)

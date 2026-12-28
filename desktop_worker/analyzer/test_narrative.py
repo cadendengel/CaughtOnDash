@@ -142,6 +142,7 @@ class LoadTests(unittest.TestCase):
                     self.assertIs(kwargs.get('trust_remote_code', False), False)
                     self.assertRegex(kwargs['revision'], r'^[0-9a-f]{40}$')
                 kwargs = transformers.calls[1][2]
+                self.assertIs(kwargs['use_kernels'], False)
                 self.assertEqual(kwargs['device_map'], {'': 0})
                 self.assertEqual(kwargs['quantization_config'], ('4bit', narrative.FOUR_BIT))
 
@@ -244,6 +245,18 @@ class FakeInputs(dict):
 
 
 class DescribeTests(unittest.TestCase):
+    def setUp(self):
+        attention = types.ModuleType('torch.nn.attention')
+        attention.SDPBackend = types.SimpleNamespace(FLASH_ATTENTION='flash', EFFICIENT_ATTENTION='efficient',
+                                                     CUDNN_ATTENTION='cudnn', MATH='math')
+        self.sdpa_kernel = attention.sdpa_kernel = mock.MagicMock()
+        self.sdpa_kernel.return_value.__exit__.return_value = False  # lets errors through
+        modules = mock.patch.dict(sys.modules, {'torch': types.ModuleType('torch'),
+                                                'torch.nn': types.ModuleType('torch.nn'),
+                                                'torch.nn.attention': attention})
+        modules.start()
+        self.addCleanup(modules.stop)
+
     def model(self, name='qwen3.5-9b'):
         self.inputs = FakeInputs(input_ids=np.array([[1, 2, 3]]))
         processor = mock.Mock()
@@ -277,6 +290,20 @@ class DescribeTests(unittest.TestCase):
         (tokens,), kwargs = model.processor.decode.call_args
         self.assertEqual(list(tokens), [7, 8])
         self.assertEqual(kwargs, {'skip_special_tokens': True})
+
+    def test_describe_uses_the_attention_that_needs_most_memory_last(self):
+        model = self.model()
+        answer = model.model.generate.return_value
+
+        def generate(**_):
+            self.sdpa_kernel.return_value.__enter__.assert_called_once_with()
+            self.sdpa_kernel.return_value.__exit__.assert_not_called()
+            return answer
+
+        model.model.generate.side_effect = generate
+        narrative.describe(model, [(0.0, np.zeros((4, 6, 3), np.uint8))])
+        self.sdpa_kernel.assert_called_once_with(['flash', 'efficient', 'cudnn', 'math'], set_priority=True)
+        self.sdpa_kernel.return_value.__exit__.assert_called_once()
 
     def test_describe_without_frames_does_not_call_the_model(self):
         model = self.model()
