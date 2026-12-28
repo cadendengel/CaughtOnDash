@@ -165,6 +165,31 @@ class SummarizeTests(unittest.TestCase):
         self.assertIn('2m 05s', summary)
 
 
+class ThroughoutTests(unittest.TestCase):
+    METADATA = {'width': 1280, 'height': 720, 'duration_seconds': 100}
+
+    def car(self, seen, sampled):
+        found = _detection({'car': seen}, sampled)
+        found['frames_requested'] = sampled
+        found['track_counts'] = {'car': 1}
+        return detection.summarize(self.METADATA, found), detection.in_view(found)
+
+    def test_missing_from_more_than_a_tenth_is_not_throughout(self):
+        for seen in (64, 89):
+            with self.subTest(seen=seen):
+                summary, sentence = self.car(seen, 100)
+                self.assertIn('sampled frames: car.', summary)
+                self.assertNotIn('throughout', summary)
+                self.assertEqual(sentence, 'There is a car in view.')
+
+    def test_seen_in_at_least_nine_tenths_is_throughout(self):
+        for seen, sampled in ((9, 10), (90, 100), (10, 10)):
+            with self.subTest(seen=seen, sampled=sampled):
+                summary, sentence = self.car(seen, sampled)
+                self.assertIn('car (throughout)', summary)
+                self.assertEqual(sentence, 'A car is in view throughout.')
+
+
 class IsPartialTests(unittest.TestCase):
     def test_fewer_than_half_decoded_is_partial(self):
         self.assertTrue(detection.is_partial(1, 19))

@@ -86,6 +86,10 @@ DEFAULT_MAX_FRAMES = 300
 # Filters out single-frame false positives without losing brief real events.
 MIN_FRAME_SHARE = 0.05
 
+# The share of sampled frames that earns a tag 'throughout': an object may be
+# missing from at most a tenth of them.
+THROUGHOUT_SHARE = 0.9
+
 # Classes that indicate a road scene. 'person' is deliberately excluded: people
 # appear in road footage and in everything else, so it carries no signal here.
 # 'rider' is excluded for the same reason, and 'train' because a train is rail,
@@ -1036,7 +1040,7 @@ def _leading(detection: dict) -> list[tuple[str, str]]:
         share = counts.get(label, 0) / max(1, detection.get('frames_sampled') or 0)
         # Shares of a partial result are measured against too few frames to
         # support "throughout".
-        leading.append((label, 'throughout' if share > 0.6 and not partial
+        leading.append((label, 'throughout' if share >= THROUGHOUT_SHARE and not partial
                         else 'briefly' if share < 0.2 else ''))
     return leading
 
