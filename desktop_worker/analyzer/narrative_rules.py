@@ -20,6 +20,13 @@ _AGE_WORD = r'(?:older|young|younger)'
 _COLOUR = r'(?:black|white|brown|yellow|red|blue|green|gr[ae]y|orange|pink|purple|tan|beige|dark|light|bright)'
 _VEHICLE = (r'(?:car|truck|van|suv|sedan|vehicle|pickup|hatchback|coupe|wagon|bus|taxi|lorry|minivan|jeep'
             r'|bike|bicycle|motorcycle|scooter)')
+# What may stand between the age word and the person: 'young motorcycle rider',
+# 'older bus driver', 'young, smiling person', 'young group of people'.
+_ROLE = (r'(?:' + _VEHICLE + r'|motorbike|motor|moped|e|tram|train|tractor|delivery|food|mail|postal|cargo'
+         r'|school|college|university|high|city|street|road|traffic|transit|construction|maintenance|police'
+         r'|security|shop|store|office|dog|local|lone|single|solo|(?!building)\w+ing)')
+_GROUP_OF = r'(?:groups?|crowds?|pairs?) of (?:(?:two|three|four|five|six|several|\d+) )?'
+_AGED_PERSON = r'(?:(?:,? |-)' + _ROLE + r'){0,3} (?:' + _GROUP_OF + r'(?:' + _ROLE + r' )?)?' + _AGED_NOUN
 
 # Running a light or a stop sign. 'red' must be a light or end the phrase, so
 # that 'drives through a red brick tunnel' stays.
@@ -44,7 +51,7 @@ _WORDS = {
         r'child|children|kids?|baby|babies|toddlers?|infants?|teens?|teenagers?|teenaged?',
         r'adults?|seniors?|elderly|youths?|juveniles?|minors|schoolchildren|schoolkids?',
         r'middle[- ]aged|aged|years?[- ]old|in (?:his|her|their) (?:\d0s|twenties|thirties|forties|fifties)',
-        _AGE_WORD + r'(?=(?:[- ]looking)? ' + _AGED_NOUN + r'\b)',
+        _AGE_WORD + r'(?=(?:[- ]looking)?' + _AGED_PERSON + r'\b)',
         _AGED_NOUN + r' (?:is|are|looks?|appears?) (?:(?:very|quite|fairly|rather|much) )?' + _AGE_WORD,
         r'old(?= ' + _PERSON_NOUN + r')|(?:tall|short|large|big|small|heavy)(?= ' + _PERSON_NOUN + r')',
         # Looks
