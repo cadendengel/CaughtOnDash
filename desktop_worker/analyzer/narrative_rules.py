@@ -15,7 +15,10 @@ _PERSON_NOUN = (r'(?:person|people|pedestrians?|cyclists?|drivers?|bicyclists?|b
                 r'|passengers?)')
 # 'older', 'young' and 'younger' also describe trees and buildings, so they count only with a person.
 _AGED_NOUN = (r'(?:' + _PERSON_NOUN + r'|individuals?|famil(?:y|ies)|students?|workers?|officers?|joggers?'
-              r'|runners?|walkers?|skateboarders?)')
+              r'|runners?|walkers?|skateboarders?|skaters?|hikers?|residents?|commuters?'
+              r'|motorists?|shoppers?|customers?|tourists?|visitors?'
+              r'|bystanders?|onlookers?|attendants?|operators?|couriers?|vendors?|guards?(?![- ]?rails?)|friends?|parents?'
+              r'|persons|folks?|(?:crowd|group|pair)s?(?! of\b))')
 _AGE_WORD = r'(?:older|young|younger)'
 _COLOUR = r'(?:black|white|brown|yellow|red|blue|green|gr[ae]y|orange|pink|purple|tan|beige|dark|light|bright)'
 _VEHICLE = (r'(?:car|truck|van|suv|sedan|vehicle|pickup|hatchback|coupe|wagon|bus|taxi|lorry|minivan|jeep'
@@ -52,7 +55,10 @@ _WORDS = {
         r'adults?|seniors?|elderly|youths?|juveniles?|minors|schoolchildren|schoolkids?',
         r'middle[- ]aged|aged|years?[- ]old|in (?:his|her|their) (?:\d0s|twenties|thirties|forties|fifties)',
         _AGE_WORD + r'(?=(?:[- ]looking)?' + _AGED_PERSON + r'\b)',
-        _AGED_NOUN + r' (?:is|are|looks?|appears?) (?:(?:very|quite|fairly|rather|much) )?' + _AGE_WORD,
+        # 'The person standing there is young', but not 'people walking past trees that are young'.
+        _AGED_NOUN + r'(?: (?:\w+ing|in|on|at|by|near|who)(?: (?!that\b|which\b)\w+){0,3})?'
+        r' (?:is|are|looks?|appears?) (?:(?:very|quite|fairly|rather|much|both|all|also|relatively) ){0,2}'
+        + _AGE_WORD,
         r'old(?= ' + _PERSON_NOUN + r')|(?:tall|short|large|big|small|heavy)(?= ' + _PERSON_NOUN + r')',
         # Looks
         r'tall|heavy[- ]?set|overweight|obese|skinny|slim|slender|stocky|muscular|bald|balding',
