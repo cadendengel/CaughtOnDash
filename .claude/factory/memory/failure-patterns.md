@@ -291,3 +291,15 @@ Symptom: on the factory machine (main-pc), `dotnet test` for the desktop worker 
 Symptom: backend test apps.videos.tests_search test_liked_flag_is_right_on_a_later_page fails now and then on the factory Windows machine (liked False, wrong video id on page 2; 6 of 25 runs of its class), also on a frontend-only branch (seen 2026-12-22); a rerun passes. Likely cause (unconfirmed): two videos created back to back get the same created_at because the Windows clock is coarse, and search orders only by rank and -created_at. Fix: rerun to confirm it is this test, and do not debug it as a regression of an unrelated card. Likely lasting fix: give the test videos distinct created_at values or add an id tiebreak to the ordering.
 
 *2026-12-23, from FAC-689, FAC-789, added to on 2026-12-27.*
+
+## Symptom: a weakref test in the analyzer says the detection model is still alive after a...
+
+Symptom: a weakref test in the analyzer says the detection model is still alive after analyze.main dropped it. Cause: a stored exception keeps its traceback, whose frames lead back to frames.feed and its consumers list; both a _Guarded.error in analyze.py and a mock.Mock(side_effect=RuntimeError(...)) instance hold one. Fix: clear every _Guarded in main before loading another model, and in the test raise a new error from a plain function instead of a Mock side_effect instance.
+
+*2026-12-27, from FAC-1373.*
+
+## Symptom: in a factory session on Windows a Python program (model load, large download)...
+
+Symptom: in a factory session on Windows a Python program (model load, large download) ends with exit code 1 and no traceback or event log entry. Cause: [machine] session_memory_gb (auto = 15% of the PC's memory, about 4.7 GB on main-pc) stops the largest program a session started, and Windows counts CUDA allocations as private memory one for one; torch with CUDA started already takes about 1.7 GB. Fix: do not work around it; a card that loads a model over about 2.5 GB needs a person to raise session_memory_gb on that PC first. Run large downloads one at a time with max_workers=1.
+
+*2026-12-27, from FAC-1372.*
