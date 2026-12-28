@@ -607,3 +607,19 @@ The factory's plan check rejects any angle-bracket placeholder such as '<engine 
 Archived on 2026-12-27 from model-notes.md: joined.
 
 *2026-12-20, from FAC-491, approved in the Inbox.*
+
+## Symptom: an eval cache keyed on `analyze.py --version` mixes versions. Cause: since FAC...
+
+Symptom: an eval cache keyed on `analyze.py --version` mixes versions. Cause: since FAC-449 analyze.py's --version prints detect-X+badas-open but results made without BADAS-Open (--no-detect, no CUDA, no badas package) report the base version detect-X in metadata.analyzer_version. Fix: key caches on the version each result reports, never on --version alone.
+
+Archived on 2026-12-28 from failure-patterns.md: joined.
+
+*2026-12-18, from FAC-445, approved in the Inbox.*
+
+## Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS risk m...
+
+Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS risk model. Cause: analyze.py --version prints detect-X+badas-open, but results made without the model (no CUDA or badas, or --no-detect) report the base version detect-X, so the folder written to and the folder looked up in differ. Fix: write and look up with the same key, the version the host will report, found from `analyze.py --risk-check` (base version when it prints unavailable) before any clip runs.
+
+Archived on 2026-12-28 from failure-patterns.md: joined.
+
+*2026-12-18, from FAC-445, approved in the Inbox.*
