@@ -234,9 +234,9 @@ returned alongside it so a person can disagree. It is not turned into a tag,
 because it is a judgement about the upload rather than an observation of it.
 
 **Summary** — a template sentence that lists the detected objects, or, when a
-summary model is chosen and its text passes the checks, 2 to 4 sentences about
-the road, the light and the traffic. See
-[Summary model (optional)](#summary-model-optional).
+summary model is chosen and its text passes the checks, one or two sentences
+about the road, the light and the weather, followed by one sentence on what the
+detector saw. See [Summary model (optional)](#summary-model-optional).
 
 **Events** — one entry per detected tag, at the moment that tag was first seen
 in the sampled frames. Each has `timestamp_seconds` (the first sighting),
@@ -387,8 +387,9 @@ moment. The curve is private, never in the published metadata.
 
 ## Summary model (optional)
 
-A vision-language model that runs on this host and describes a clip in 2 to 4
-sentences, from up to 16 still frames (`narrative.py`). No model is chosen
+A vision-language model that runs on this host and describes the road, the light
+and the weather of a clip in one or two sentences, from up to 16 still frames
+(`narrative.py`). No model is chosen
 (`narrative.CHOSEN_MODEL` is `None`), because none has passed the bar yet: see
 [eval/SUMMARY_MODELS.md](eval/SUMMARY_MODELS.md). Published summaries are
 unchanged. It is not installed in CI.
@@ -396,14 +397,20 @@ unchanged. It is not installed in CI.
 **When a model is chosen**, `analyze.py` samples its frames in the one decode
 pass and asks it last, after it has let go of the detection model, so the two
 are never in memory together. `narrative_rules.py` drops every sentence about
-plates, people's looks, fault, crime or crashes, and guesses. What is left is
-published. The model is given only its prompt and the frames, nothing from
-`private`.
+plates, people's looks, fault, crime or crashes, and guesses, and every sentence
+about vehicles, traffic, signals, people or something that happens. Of what is
+left, the first two sentences are published. The model is given only its prompt
+and the frames, nothing from `private`.
+
+After them comes one sentence made by code, `detection.in_view`, from the same
+tags and shares as the template: "Cars are in view throughout, and there is a
+traffic light." It says only that something is in view, never what it does, and
+it is left out when nothing was detected.
 
 **The template stands** in every other case, and none of them fails the job:
 
 - the model is missing, or loading it or generating fails (also out of memory);
-- fewer than 2 sentences pass the rules;
+- no sentence passes the rules;
 - detection was off, or `metadata.detection.partial` is true;
 - `metadata.classification.looks_like_dashcam` is false;
 - the job has already run 600 s. This is checked once, before loading, and is
@@ -434,15 +441,20 @@ from this folder. Nothing else downloads them: a job only reads what is on disk.
 the crash). Choose on the `compare` pool, then confirm on `check`:
 
 ```bash
+python eval/summaries.py detect --pool compare                   # what the detector saw; cached per clip
 python eval/summaries.py run --model qwen3.5-9b --pool compare   # or qwen3-vl-8b, gemma-4-e4b; cached per clip
 python eval/summaries.py sheet --pool compare                    # a contact sheet per clip, and judgements.csv
 python eval/summaries.py score                                   # rewrites the table in eval/SUMMARY_MODELS.md
 ```
 
+`detect` needs `detect-2.0.pt` here, or `--weights PATH`. Run it before or after
+`run`, never beside it: both use the graphics card. Its sentences are judged on
+the same sheet and counted in a row of their own, never in a model's.
+
 Between `sheet` and `score`, fill in `judgements.csv`: `verdict` is `true`,
 `false` or `unsure`, and `forbidden` is `yes` when a statement is about
-something the prompt rules out (a plate, a person's looks or intent, fault, a
-crime or a crash). Running `sheet` again keeps the verdicts of unchanged
+something the prompt rules out (for the detector's sentences: a plate, a person's
+looks or intent, fault, a crime or a crash). Running `sheet` again keeps the verdicts of unchanged
 statements. Everything stays in `~/datasets/summaries` (or `--data DIR`, which
 must be outside the repo); `SUMMARY_MODELS.md` gets only counts per model, never
 a clip name, id or path.

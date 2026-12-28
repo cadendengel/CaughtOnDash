@@ -84,6 +84,20 @@ class SummariesTestCase(unittest.TestCase):
                 mock.patch.dict(sys.modules, {'torch': torch}):
             return self.command('run', '--model', name, '--pool', pool)
 
+    def run_detector(self, pool='compare', labels=('car',), weights='detect-2.0.pt'):
+        """`detect` with a stand-in that sees one of each label in every frame."""
+        result = {'tags': list(labels), 'counts': {label: 5 for label in labels}, 'frames_sampled': 5,
+                  'frames_requested': 5, 'partial': False, 'model': weights, 'content_box': None, 'events': []}
+        self.detect = mock.Mock(side_effect=lambda *args, **kwargs: dict(result))
+        tracks = {'available': True, 'tracks': [
+            {'label': label, 'confirmed': True, 'observations': [{'t_seconds': 0.0, 'confidence': 0.9}]}
+            for label in labels]}
+        import tracking
+        with mock.patch.object(summaries.detection, 'load_model', return_value=(object(), 'cpu')), \
+                mock.patch.object(summaries.detection, 'detect', self.detect), \
+                mock.patch.object(tracking, 'track_clip', return_value=tracks):
+            return self.command('detect', '--pool', pool, '--weights', weights)
+
     def judgements(self, pool='compare'):
         return summaries.read_judgements(self.data / pool / 'judgements.csv')
 
@@ -185,6 +199,65 @@ class RunTests(SummariesTestCase):
         self.assertEqual(code, 1)
         self.assertIn('CUDA not available', out)
         self.assertFalse(self.data.exists())
+
+
+class DetectorTests(SummariesTestCase):
+    ROW = '| compare | detector | in view | 2 | 2 | 2 | 1 | 1 | 0 | 50.0% | 0 | n/a | n/a | n/a | n/a |'
+
+    def test_detector_run_is_cached_per_clip_and_weights(self):
+        self.make_clips(4, video=True)
+        self.assertEqual(self.run_detector()[0], 0)
+        self.assertEqual(self.detect.call_count, 2)
+        record = json.loads((self.data / 'compare' / 'detector' / '00000.json').read_text(encoding='utf-8'))
+        self.assertEqual((record['tags'], record['track_counts']), (['car'], {'car': 1}))
+        self.run_detector()
+        self.detect.assert_not_called()
+        self.run_detector(weights='detect-3.0.pt')
+        self.assertEqual(self.detect.call_count, 2)
+
+    def test_detector_goes_on_after_a_failed_clip_and_retries_it(self):
+        self.make_clips(4)   # empty files: the video cannot be opened
+        code, out = self.run_detector()
+        self.assertEqual(code, 1)
+        self.assertIn('2 of 2 clips failed', out)
+
+    def test_detector_sentences_get_their_own_score_row(self):
+        self.make_clips(4, video=True)
+        self.run_model(answer='A wet road.')
+        self.run_detector()
+        self.command('sheet', '--pool', 'compare')
+        own = [row for row in self.judgements() if row['model'] == 'detector']
+        self.assertEqual([row['statement'] for row in own], ['A car is in view throughout.'] * 2)
+        self.judge(lambda row: 'false' if row['model'] == 'detector' and row['clip'] == '00001.mp4' else 'true')
+        self.assertEqual(self.command('score')[0], 0)
+        self.assertIn(self.ROW, self.section())
+        # A wrong detector sentence is not held against the model.
+        self.assertIn('| published | 2 | 2 | 2 | 2 | 0 | 0 | 0.0% | 0 |', self.section())
+        self.assertEqual(section_problems(self.results.read_text(encoding='utf-8')), [])
+        before = self.results.read_bytes()
+        self.assertEqual(self.command('score')[0], 0)
+        self.assertEqual(self.results.read_bytes(), before)
+
+    def test_detector_sentence_in_new_words_asks_for_a_new_sheet(self):
+        self.make_clips(4, video=True)
+        self.run_model(answer='A wet road.')
+        self.run_detector()
+        self.command('sheet', '--pool', 'compare')
+        self.judge('true')
+        with mock.patch.object(summaries.detection, 'in_view', return_value='One car.'):
+            code, out = self.command('score')
+        self.assertEqual(code, 1)
+        self.assertIn('run sheet again', out)
+
+    def test_detector_that_saw_nothing_adds_no_statement(self):
+        self.make_clips(4, video=True)
+        self.run_model(answer='A wet road.')
+        self.run_detector(labels=())
+        self.command('sheet', '--pool', 'compare')
+        self.assertEqual({row['model'] for row in self.judgements()}, {'qwen3-vl-8b'})
+        self.judge('true')
+        self.assertEqual(self.command('score')[0], 0)
+        self.assertIn('| compare | detector | in view | 2 | 0 | 0 | 0 | 0 | 0 | n/a | 0 |', self.section())
 
 
 class SheetTests(SummariesTestCase):
@@ -354,9 +427,12 @@ def section_problems(text):
     models = '|'.join(re.escape(name) for name in narrative.MODELS)
     row = re.compile(rf'\| (compare|check) \| ({models}) \| (raw|published)( \| \d{{1,3}}){{6}} \| (\d+\.\d%|n/a)'
                      r' \| \d{1,3}( \| \d{1,3}\.\d){4} \|')
+    detector = re.compile(r'\| (compare|check) \| detector \| in view( \| \d{1,3}){6} \| (\d+\.\d%|n/a)'
+                          r' \| \d{1,3}( \| n/a){4} \|')
     allowed = {'', 'No model has been judged yet.', '| ' + ' | '.join(summaries.TABLE_COLUMNS) + ' |',
                '|' + '---|' * len(summaries.TABLE_COLUMNS)}
-    return [line for line in lines if line not in allowed and not row.fullmatch(line)]
+    return [line for line in lines if line not in allowed and not row.fullmatch(line)
+            and not detector.fullmatch(line)]
 
 
 class PrivateTests(SummariesTestCase):
@@ -364,6 +440,7 @@ class PrivateTests(SummariesTestCase):
         self.make_clips(4, video=True)
         for name in narrative.MODELS:
             self.run_model(name, answer='A van passes 00000.mp4.')
+        self.run_detector()
         self.command('sheet', '--pool', 'compare')
         self.judge('true')
         self.assertEqual(self.command('score')[0], 0)
@@ -391,7 +468,7 @@ class PrivateTests(SummariesTestCase):
         self.assertEqual(summaries.REPO, ANALYZER.parent.parent)
         for folder in (summaries.REPO, inside, ANALYZER / 'eval' / '..' / 'summaries-test-data'):
             self.data = folder
-            for args in (('run', '--model', 'qwen3-vl-8b', '--pool', 'compare'), ('sheet', '--pool', 'compare'),
+            for args in (('detect', '--pool', 'compare'), ('run', '--model', 'qwen3-vl-8b', '--pool', 'compare'), ('sheet', '--pool', 'compare'),
                          ('score',)):
                 with self.subTest(folder=folder, args=args):
                     code, out = self.command(*args)
