@@ -1,7 +1,8 @@
 """A short written summary from a vision-language model that runs on this host.
 
-The model is optional, and none is chosen (CHOSEN_MODEL is None): the one candidate
-of MODELS measured so far missed the bar in both rounds (eval/SUMMARY_MODELS.md).
+The model is optional, and none is chosen (CHOSEN_MODEL is None): of MODELS only
+qwen3-vl-8b could be measured, and it missed the bar; the other two needed more
+memory than they were allowed (eval/SUMMARY_MODELS.md).
 The model's part is the road, the light and the weather; what was in view comes
 from the detector (detection.in_view). `import
 narrative` needs only the standard library and detection.py (which imports no
