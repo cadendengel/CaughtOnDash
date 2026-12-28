@@ -18,6 +18,45 @@ _COLOUR = r'(?:black|white|brown|yellow|red|blue|green|gr[ae]y|orange|pink|purpl
 _VEHICLE = (r'(?:car|truck|van|suv|sedan|vehicle|pickup|hatchback|coupe|wagon|bus|taxi|lorry|minivan|jeep'
             r'|bike|bicycle|motorcycle|scooter)')
 
+# Older buildings and young trees are harmless. The age words are banned in the
+# person rule, and only the scenery phrases below are exempt: people can be
+# described in too many ways to list. 'young' is exempt for plants only.
+_PLANT = r'(?:tree|sapling|plant|hedge|bush|shrub|palm|oak|pine)'
+_STRUCTURE = (r'(?:building|house|home|block|shop|store|storefront|church|bridge|tunnel|wall|fence|garage|barn'
+              r'|warehouse|street|road|neighbou?rhood|district|area|guard[- ]?rail|' + _VEHICLE + r')')
+_SCENERY_KIND = (r'(?:' + _COLOUR + r'|brick|stone|wooden|wood|concrete|apartment|residential|commercial|industrial'
+                 r'|office|school|city|town|street|roadside|delivery|police|pickup|model|parked|small|large|low|tall'
+                 r'|(?:two|three|four|multi)[- ]stor(?:e?y|ied)|palm|oak|pine|fruit|leafy|bare)')
+_GROUP_OF = r'(?:(?:group|row|line|cluster|block)s? of )?'
+# A singular noun may start a person's title ('older truck driver'), so only
+# these words may follow it. After a plural a title is rare.
+_AFTER_ONE = (r'(?=[.,;:!?)]|$| (?:is|was|has|in|on|at|by|with|near|beside|behind|ahead|to|from|that|which|stands|sits'
+              r'|waits|passes|turns|stops|slows|moves|drives|travels|pulls|crosses|follows|merges|approaches|enters'
+              r'|appears|comes|goes|runs|parked)\b)')
+_AFTER_MANY = r"(?![-'\w])(?! of\b| \w+(?:er|or|ist|ent|ant)s?\b)"
+
+
+def _aged_scenery(age: str, noun: str) -> list[str]:
+    """Patterns whose first group ends right before a harmless age word."""
+    kinds = r'(?:' + _SCENERY_KIND + r' ){0,3}'
+    many = noun + r'e?s'
+    look = r'(?:is|are|looks?|appears?) (?:(?:very|quite|fairly|rather|much|both|all|also|relatively) ){0,2}'
+    return [
+        # 'older brick buildings'
+        r'(\b)' + age + r'(?= ' + _GROUP_OF + kinds + r'(?:' + many + _AFTER_MANY + r'|' + noun + _AFTER_ONE + r'))',
+        # 'The buildings are older.' The noun must open the sentence: in 'The
+        # driver of the red car is older' the person is the subject.
+        r'(^(?:(?:the|these|those|this|that|some|many|most|all|both|several) )?' + kinds + noun + r'(?:e?s)? ' + look
+        + r')' + age + r'(?=[.,;!?]|$)(?!.*\b(?:so|as|like|too)\b)',
+        # 'past trees that are young', but not 'people near the trees that are young'
+        r'((?:^|\b(?:past|pass|passes|passing|has|have|there are|lined with|lined by|(?:row|line|group)s? of) )'
+        r'(?:(?:the|some|many|several) )?' + kinds + many + r' (?:that|which) ' + look + r')' + age + r'\b(?!-)',
+    ]
+
+
+_AGED_SCENERY = [re.compile(pattern, re.IGNORECASE) for pattern in [
+    *_aged_scenery(r'(?:older|young|younger)', _PLANT), *_aged_scenery(r'older', _STRUCTURE)]]
+
 # Running a light or a stop sign. 'red' must be a light or end the phrase, so
 # that 'drives through a red brick tunnel' stays.
 _RUN = r'(?:ran|run|runs|running|blew|blows|blowing|jump(?:s|ed|ing)?)(?: straight| right)?(?: through| past)?'
@@ -254,6 +293,8 @@ def _broken_rule(sentence: str) -> str | None:
     tokens = re.findall(r'[A-Za-z0-9]+', plain) + _SPLIT_PLATE.findall(plain)
     if any(_is_plate_token(token) for token in tokens):
         return 'plate'
+    for pattern in _AGED_SCENERY:
+        plain = pattern.sub(r'\1new', plain)
     return next((rule for rule, pattern in _RULES.items() if pattern.search(plain)), None)
 
 
