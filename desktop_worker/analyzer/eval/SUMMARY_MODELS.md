@@ -9,8 +9,11 @@ Every model gets the same clips and the same frames.
   choice on other clips.
 - **text**: `raw` is what the model wrote; `published` is what
   `narrative_rules.clean` leaves of it, so what a visitor would read. `in view`
-  is the sentence code adds after it from the detector's results
-  (`detection.in_view`); it is counted on its own and never held against a model.
+  is what code adds after it from the detector's results (`detection.in_view`);
+  it is counted on its own and never held against a model. The `in view` row
+  below was judged when that was one sentence per clip. It is now one sentence
+  per group (throughout, briefly, the rest), so the next `score` asks for a new
+  `sheet`.
 - **clips with text**: clips with at least one statement (`raw`, `in view`), or
   that keep a summary (`published`).
 - **false %**: untrue statements as a share of all statements, unsure ones included.
@@ -44,7 +47,7 @@ detector. The table is of the third and last prompt.
 
 **Chosen: none.** Qwen3-VL-8B misses the bar again, closer this time: 13.9% of its
 published statements count as false and at most 10% may. `CHOSEN_MODEL` stays
-`None`, so the template sentence is still published.
+`None`, so the template text is still published.
 
 | the bar, on the model's published text | limit | qwen3-vl-8b | met |
 |---|---|---|---|

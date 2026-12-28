@@ -233,10 +233,15 @@ It is a heuristic and reports itself as one. The signals behind the verdict are
 returned alongside it so a person can disagree. It is not turned into a tag,
 because it is a judgement about the upload rather than an observation of it.
 
-**Summary** — a template sentence that lists the detected objects, or, when a
-summary model is chosen and its text passes the checks, one or two sentences
-about the road, the light and the weather, followed by one sentence on what the
-detector saw. See [Summary model (optional)](#summary-model-optional).
+**Summary** — plain sentences on what the detector saw (`detection.summarize`),
+for example "Cars and traffic signs are in view throughout. A traffic light and
+a bus are in view briefly." A sentence on low light or low contrast and one on a
+partly read file follow when they apply, and "No recognisable objects were seen
+in this video." stands in when nothing was detected. Size, length and frame
+counts stay in `metadata`. When a summary model is chosen and its text passes the
+checks, the summary is instead one or two sentences about the road, the light and
+the weather, followed by the sentences on what the detector saw. See
+[Summary model (optional)](#summary-model-optional).
 
 **Events** — one entry per detected tag, at the moment that tag was first seen
 in the sampled frames. Each has `timestamp_seconds` (the first sighting),
@@ -402,11 +407,11 @@ about vehicles, traffic, signals, people or something that happens. Of what is
 left, the first two sentences are published. The model is given only its prompt
 and the frames, nothing from `private`.
 
-After them comes one sentence made by code, `detection.in_view`, from the same
-tags and shares as the template: "Cars are in view throughout, and there is a
-traffic light." In both, "throughout" means at least 90% of the sampled frames.
-It says only that something is in view, never what it does, and it is left out
-when nothing was detected.
+After them come the sentences code makes with `detection.in_view`, the same ones
+the template starts with: "Cars are in view throughout. There is a traffic light
+in view." "Throughout" means at least 90% of the sampled frames. They say only
+that something is in view, never what it does, and are left out when nothing was
+detected.
 
 **The template stands** in every other case, and none of them fails the job:
 

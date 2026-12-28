@@ -278,7 +278,11 @@ LOW_LIGHT_BRIGHTNESS = 65.0
 # them. Fog, falling snow and a flat overcast sky all wash contrast out, and
 # the summary says so instead of choosing one.
 FOG_MAX_CONTRAST = 62.0
-LOW_CONTRAST_MEANING = 'low contrast (fog, snow or an overcast sky)'
+# The summary's sentence for each condition.
+CONDITION_SENTENCES = {
+    'low light': 'The video was shot in low light.',
+    'low contrast': 'The video has low contrast, which fog, snow or an overcast sky can cause.',
+}
 
 
 def frame_appearance(frame) -> tuple[float, float, float]:
@@ -1046,11 +1050,13 @@ def _leading(detection: dict) -> list[tuple[str, str]]:
 
 
 def in_view(detection: dict) -> str | None:
-    """One plain sentence on what the detector saw, or None when it saw nothing.
+    """Plain sentences on what the detector saw, or None when it saw nothing.
 
-    It follows the summary model's sentences, from the tags and shares summarize
-    uses. It says only that something is in view, never what it does. The plural
-    needs two confirmed tracks of the label; without track counts it is singular.
+    The template summary and a model's summary both use them: one sentence for
+    what was in view throughout, one for the rest and one for what was seen
+    briefly, from the first four tags. They say only that something is in view,
+    never what it does. The plural needs two confirmed tracks of the label;
+    without track counts it is singular.
     """
     tracks = detection.get('track_counts') or {}
     groups: dict[str, list[tuple[str, bool]]] = {'throughout': [], '': [], 'briefly': []}
@@ -1062,21 +1068,18 @@ def in_view(detection: dict) -> str | None:
             name = f"{'an' if label[0] in 'aeiou' else 'a'} {label}"
         groups[qualifier].append((name, many))
 
-    parts = []
+    sentences = []
     for qualifier, items in groups.items():
         if not items:
             continue
         names = _listed([name for name, _ in items])
         if qualifier:
             verb = 'are' if len(items) > 1 or items[0][1] else 'is'
-            parts.append(f'{names} {verb} in view {qualifier}')
+            sentence = f'{names} {verb} in view {qualifier}.'
         else:
-            there = f"there {'are' if items[0][1] else 'is'} {names}"
-            parts.append(there if parts else f'{there} in view')
-    if not parts:
-        return None
-    sentence = ', and '.join(parts) if len(parts) < 3 else f'{parts[0]}, {parts[1]}, and {parts[2]}'
-    return f'{sentence[0].upper()}{sentence[1:]}.'
+            sentence = f"there {'are' if items[0][1] else 'is'} {names} in view."
+        sentences.append(sentence[0].upper() + sentence[1:])
+    return ' '.join(sentences) or None
 
 
 def _listed(names: list[str]) -> str:
@@ -1085,39 +1088,21 @@ def _listed(names: list[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
-def summarize(metadata: dict, detection: dict) -> str:
-    """A factual sentence built only from what was actually detected.
+def summarize(detection: dict) -> str:
+    """The summary without a model: plain sentences built only from what was detected.
 
-    Deliberately says "clip", not "dashcam clip". Whether the footage is from a
-    dashcam is a conclusion, not an observation -- and calling a portrait video
-    of a teddy bear a dashcam clip is exactly the kind of unfounded claim this
-    analyzer exists to avoid. See classify_footage for the actual signal.
+    Never says "dashcam". Whether the footage is from a dashcam is a conclusion,
+    not an observation -- and calling a portrait video of a teddy bear a dashcam
+    clip is exactly the kind of unfounded claim this analyzer exists to avoid.
+    See classify_footage for the actual signal. The size, length and frame counts
+    are left to the metadata.
     """
-    size = f"{metadata['width']}x{metadata['height']}"
-    duration = metadata.get('duration_seconds') or 0
-    minutes, seconds = divmod(int(duration), 60)
-    length = f'{minutes}m {seconds:02d}s' if minutes else f'{seconds}s'
-
-    # Conditions lead when there are any: "shot in low light" is the first
-    # thing a person says about a night clip, and on a clip with nothing
-    # detectable it is the only thing the analyzer can honestly offer.
+    sentences = [in_view(detection) or 'No recognisable objects were seen in this video.']
+    # On a clip with nothing detectable, the conditions are the only other thing
+    # the analyzer can honestly offer.
     conditions = (detection.get('appearance') or {}).get('conditions') or []
-    described = [LOW_CONTRAST_MEANING if c == 'low contrast' else c for c in conditions]
-    shot_in = f' Shot in {" and ".join(described)}.' if conditions else ''
-
-    partial_note = (
-        f" Only {detection.get('frames_sampled') or 0} of "
-        f"{detection.get('frames_requested') or 0} requested frames could be "
-        'read, so the file may be truncated or damaged.'
-    ) if _partial(detection) else ''
-
-    counts = detection.get('counts') or {}
-    if not counts and not detection.get('tags'):
-        return (f'{size} clip, {length}. No recognisable objects were '
-                f'detected in the sampled frames.{shot_in}{partial_note}')
-
-    detected = ', '.join(f'{label} ({qualifier})' if qualifier else label
-                         for label, qualifier in _leading(detection))
-    return (f'{size} clip, {length}. Detected across '
-            f"{detection['frames_sampled']} sampled frames: {detected}.{shot_in}"
-            f'{partial_note}')
+    sentences += [CONDITION_SENTENCES[c] for c in conditions]
+    if _partial(detection):
+        sentences.append('Only part of the file could be read, '
+                         'so it may be damaged or cut short.')
+    return ' '.join(sentences)

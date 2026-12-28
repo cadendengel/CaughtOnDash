@@ -451,7 +451,7 @@ def main(argv: list[str]) -> int:
     if detecting:
         tags = result['tags']
         events = result.get('events') or []
-        summary = detection.summarize(metadata, result)
+        summary = detection.summarize(result)
         # tags and events are emitted as their own fields; copying them in
         # here as well would store each one twice.
         metadata['detection'] = {

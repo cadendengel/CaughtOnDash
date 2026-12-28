@@ -130,64 +130,75 @@ class ClassifyFootageTests(unittest.TestCase):
 
 
 class SummarizeTests(unittest.TestCase):
-    METADATA = {'width': 576, 'height': 1024, 'duration_seconds': 11}
+    NOTHING = 'No recognisable objects were seen in this video.'
+    LOW_LIGHT = 'The video was shot in low light.'
+    LOW_CONTRAST = 'The video has low contrast, which fog, snow or an overcast sky can cause.'
+
+    def test_the_facts_read_as_plain_sentences(self):
+        found = _detection({'car': 120, 'traffic sign': 119, 'traffic light': 6, 'bus': 3}, 120)
+        found['track_counts'] = {'car': 7, 'traffic sign': 4, 'traffic light': 1, 'bus': 1}
+
+        self.assertEqual(
+            detection.summarize(found),
+            'Cars and traffic signs are in view throughout. '
+            'A traffic light and a bus are in view briefly.')
 
     def test_does_not_call_everything_a_dashcam_clip(self):
         # It used to. A portrait video of a teddy bear was described as a
         # "576x1024 dashcam clip", which the analyzer had no basis to claim.
-        summary = detection.summarize(self.METADATA, _detection({'teddy bear': 12}, 12))
-        self.assertNotIn('dashcam', summary)
-        self.assertIn('576x1024 clip', summary)
+        summary = detection.summarize(_detection({'teddy bear': 12}, 12))
+        self.assertEqual(summary, 'A teddy bear is in view throughout.')
 
-    def test_low_contrast_is_described_as_what_it_could_be(self):
-        found = _detection({'car': 8}, 8)
-        found['appearance'] = {'conditions': ['low contrast']}
-        summary = detection.summarize(self.METADATA, found)
-        self.assertIn('Shot in low contrast (fog, snow or an overcast sky).', summary)
-        self.assertNotIn('Shot in fog', summary)
+    def test_names_only_the_four_leading_tags(self):
+        found = _detection({'car': 10, 'truck': 10, 'bus': 10, 'person': 10, 'bicycle': 10}, 10)
+        found['tags'] = ['car', 'truck', 'bus', 'person', 'bicycle']
+        self.assertEqual(detection.summarize(found),
+                         'A car, a truck, a bus and a person are in view throughout.')
+
+    def test_low_light_and_low_contrast_are_plain_sentences(self):
+        for condition, sentence in (('low light', self.LOW_LIGHT),
+                                    ('low contrast', self.LOW_CONTRAST)):
+            for counts, seen in (({'car': 8}, 'A car is in view throughout.'),
+                                 ({}, self.NOTHING)):
+                with self.subTest(condition=condition, counts=counts):
+                    found = _detection(counts, 8)
+                    found['appearance'] = {'conditions': [condition]}
+                    self.assertEqual(detection.summarize(found), f'{seen} {sentence}')
 
     def test_says_so_when_nothing_was_detected(self):
-        summary = detection.summarize(self.METADATA, _detection({}, 8))
-        self.assertIn('No recognisable objects', summary)
+        self.assertEqual(detection.summarize(_detection({}, 8)), self.NOTHING)
+
+    def test_counts_without_a_tag_read_as_nothing_recognised(self):
+        # No label had a confirmed track, so there are frame counts and no tags.
+        found = _detection({'car': 6}, 10)
+        found['tags'] = []
+        self.assertEqual(detection.summarize(found), self.NOTHING)
 
     def test_qualifies_by_how_often_a_class_appeared(self):
-        summary = detection.summarize(
-            {'width': 1920, 'height': 1080, 'duration_seconds': 9},
-            _detection({'car': 9, 'truck': 1}, 9))
-
-        self.assertIn('car (throughout)', summary)
-        self.assertIn('truck (briefly)', summary)
-
-    def test_formats_durations_over_a_minute(self):
-        summary = detection.summarize(
-            {'width': 640, 'height': 480, 'duration_seconds': 125},
-            _detection({'car': 5}, 5))
-        self.assertIn('2m 05s', summary)
+        summary = detection.summarize(_detection({'car': 9, 'truck': 1}, 9))
+        self.assertEqual(summary, 'A car is in view throughout. A truck is in view briefly.')
 
 
 class ThroughoutTests(unittest.TestCase):
-    METADATA = {'width': 1280, 'height': 720, 'duration_seconds': 100}
-
     def car(self, seen, sampled):
         found = _detection({'car': seen}, sampled)
         found['frames_requested'] = sampled
         found['track_counts'] = {'car': 1}
-        return detection.summarize(self.METADATA, found), detection.in_view(found)
+        return detection.summarize(found), detection.in_view(found)
 
     def test_missing_from_more_than_a_tenth_is_not_throughout(self):
         for seen in (64, 89):
             with self.subTest(seen=seen):
                 summary, sentence = self.car(seen, 100)
-                self.assertIn('sampled frames: car.', summary)
-                self.assertNotIn('throughout', summary)
-                self.assertEqual(sentence, 'There is a car in view.')
+                self.assertEqual(summary, 'There is a car in view.')
+                self.assertEqual(sentence, summary)
 
     def test_seen_in_at_least_nine_tenths_is_throughout(self):
         for seen, sampled in ((9, 10), (90, 100), (10, 10)):
             with self.subTest(seen=seen, sampled=sampled):
                 summary, sentence = self.car(seen, sampled)
-                self.assertIn('car (throughout)', summary)
-                self.assertEqual(sentence, 'A car is in view throughout.')
+                self.assertEqual(summary, 'A car is in view throughout.')
+                self.assertEqual(sentence, summary)
 
 
 class IsPartialTests(unittest.TestCase):
@@ -209,52 +220,39 @@ class IsPartialTests(unittest.TestCase):
 
 
 class PartialSummaryTests(unittest.TestCase):
-    METADATA = {'width': 1280, 'height': 720, 'duration_seconds': 18}
-    SENTENCE = ('Only 1 of 19 requested frames could be read, '
-                'so the file may be truncated or damaged.')
+    SENTENCE = 'Only part of the file could be read, so it may be damaged or cut short.'
 
     def test_partial_result_is_not_called_throughout(self):
         found = _detection({'bicycle': 1, 'bus': 1}, 1)
         found['frames_requested'] = 19
-        summary = detection.summarize(self.METADATA, found)
-
-        self.assertNotIn('throughout', summary)
-        self.assertIn('bicycle, bus', summary)
-        self.assertTrue(summary.endswith(self.SENTENCE), summary)
+        self.assertEqual(detection.summarize(found),
+                         f'There is a bicycle and a bus in view. {self.SENTENCE}')
 
     def test_partial_flag_is_used_when_present(self):
         found = _detection({'car': 1}, 1)
         found['frames_requested'] = 19
         found['partial'] = False
-        self.assertNotIn('Only', detection.summarize(self.METADATA, found))
+        self.assertNotIn(self.SENTENCE, detection.summarize(found))
 
     def test_partial_result_with_nothing_detected_says_so(self):
         found = _detection({}, 2)
         found['frames_requested'] = 19
-        summary = detection.summarize(self.METADATA, found)
-
-        self.assertIn('No recognisable objects', summary)
-        self.assertTrue(summary.endswith(
-            'Only 2 of 19 requested frames could be read, '
-            'so the file may be truncated or damaged.'), summary)
+        self.assertEqual(
+            detection.summarize(found),
+            f'No recognisable objects were seen in this video. {self.SENTENCE}')
 
     def test_full_result_keeps_throughout_and_has_no_sentence(self):
         found = _detection({'car': 9}, 9)
         found['frames_requested'] = 9
-        summary = detection.summarize(self.METADATA, found)
-
-        self.assertIn('car (throughout)', summary)
-        self.assertNotIn('Only', summary)
+        self.assertEqual(detection.summarize(found), 'A car is in view throughout.')
 
     def test_result_without_frames_requested_does_not_raise(self):
-        summary = detection.summarize(self.METADATA, _detection({'car': 9}, 9))
-
-        self.assertIn('car (throughout)', summary)
-        self.assertNotIn('Only', summary)
+        self.assertEqual(detection.summarize(_detection({'car': 9}, 9)),
+                         'A car is in view throughout.')
 
         found = _detection({'car': 9}, 9)
         found['frames_requested'] = None
-        self.assertNotIn('Only', detection.summarize(self.METADATA, found))
+        self.assertNotIn(self.SENTENCE, detection.summarize(found))
 
 
 class BuildEventsTests(unittest.TestCase):
@@ -680,8 +678,7 @@ class ApplyTrackTagsTests(unittest.TestCase):
     def test_summarize_handles_a_tag_missing_from_counts(self):
         found = _detection({}, 10)
         found['tags'] = ['bus']
-        summary = detection.summarize({'width': 1920, 'height': 1080, 'duration_seconds': 9}, found)
-        self.assertIn('bus (briefly)', summary)
+        self.assertEqual(detection.summarize(found), 'A bus is in view briefly.')
 
 
 # --- Batched detection through frames.scan (FAC-454) -------------------------

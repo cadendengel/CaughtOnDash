@@ -269,7 +269,11 @@ class SummaryRunTests(unittest.TestCase):
     def test_unchosen_model_gives_todays_template(self):
         run = self.run_main(chosen=None)
         self.assertEqual([run.result['summary']], self.templates)
+        # The synthetic clip is flat grey-on-grey, so it reads as low contrast.
+        self.assertEqual(run.result['summary'],
+                         f"{SEEN} {detection.CONDITION_SENTENCES['low contrast']}")
         self.assertEqual(run.result['metadata']['summary'], FROM_TEMPLATE)
+        self.assertEqual(run.result['metadata']['analyzer_version'], analyze.BASE_VERSION)
         self.assertNotIn('Summary', run.stderr)
         self.sampler.assert_not_called()
         self.load.assert_not_called()
@@ -285,7 +289,7 @@ class SummaryRunTests(unittest.TestCase):
 
 
 class InViewTests(unittest.TestCase):
-    """detection.in_view: the sentence the detector adds."""
+    """detection.in_view: the sentences on what the detector saw."""
 
     def sentence(self, shares, tracks=None, **extra):
         """`shares` is {label: sampled frames of 10 with it}, in tag order."""
@@ -300,14 +304,14 @@ class InViewTests(unittest.TestCase):
                 ({'car': 10}, {'car': 1}, 'A car is in view throughout.'),
                 ({'car': 10}, {'car': 5}, 'Cars are in view throughout.'),
                 ({'car': 10, 'traffic light': 4}, {'car': 5, 'traffic light': 1},
-                 'Cars are in view throughout, and there is a traffic light.'),
+                 'Cars are in view throughout. There is a traffic light in view.'),
                 ({'car': 4}, {'car': 1}, 'There is a car in view.'),
                 ({'car': 4, 'truck': 1}, {'car': 3, 'truck': 1},
-                 'There are cars in view, and a truck is in view briefly.'),
+                 'There are cars in view. A truck is in view briefly.'),
                 ({'person': 1}, {'person': 2}, 'People are in view briefly.'),
                 ({'person': 1}, {'person': 1}, 'A person is in view briefly.'),
                 ({'bus': 9, 'car': 4, 'person': 1}, {'bus': 2, 'car': 2, 'person': 1},
-                 'Buses are in view throughout, there are cars, and a person is in view briefly.'),
+                 'Buses are in view throughout. There are cars in view. A person is in view briefly.'),
                 ({'car': 9, 'truck': 9, 'traffic sign': 9}, {'car': 2, 'truck': 1, 'traffic sign': 2},
                  'Cars, a truck and traffic signs are in view throughout.')):
             with self.subTest(expected):
