@@ -23,14 +23,22 @@ names, ids and paths never go in this file.
 
 [//]: # (summaries:start)
 
+No model has been judged yet.
+
+[//]: # (summaries:end)
+
+## Round 1 (2026-12-28, FAC-1372): the model also describes the traffic
+
+The prompt asked for 2 to 4 sentences on the road, the light, the weather and what
+the traffic does, and a summary had to keep 2 to 4 of them. These rows are a fixed
+copy: `score` does not rewrite them.
+
 | pool | model | text | clips | clips with text | statements | true | false | unsure | false % | forbidden | load s | generate s | load + generate s | peak GB |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | compare | qwen3-vl-8b | raw | 20 | 20 | 59 | 40 | 10 | 9 | 32.2% | 0 | 16.9 | 3.4 | 20.3 | 8.2 |
 | compare | qwen3-vl-8b | published | 20 | 20 | 56 | 38 | 10 | 8 | 32.1% | 0 | 16.9 | 3.4 | 20.3 | 8.2 |
 
-[//]: # (summaries:end)
-
-## Decision
+### Decision
 
 **Chosen: none.** Judged 2026-12-28. The one model that could be measured,
 Qwen3-VL-8B, misses the bar: 32.1% of its published statements count as false
@@ -48,7 +56,7 @@ still published.
 The result does not hang on the unsure statements: counting all of them as true
 still leaves 10 of 56 (17.9%) false.
 
-## The candidates
+### The candidates
 
 All three load in 4-bit (`FOUR_BIT` in `narrative.py`). License, revision and
 download size were read from each model's Hugging Face page on 2026-12-28; none
@@ -78,7 +86,7 @@ model is, nor whether it would fit the bar's memory limit.
 - **gemma-4-e4b**: reached 25.6 GB while loading and was stopped. One of its
   tensors alone is 5.25 GB.
 
-## Kinds of mistakes
+### Kinds of mistakes
 
 Of the 59 raw statements of qwen3-vl-8b, 10 are false and 9 unsure. The road
 type, the light and the weather are mostly right; what the traffic does is not.
@@ -91,7 +99,7 @@ type, the light and the weather are mostly right; what the traffic does is not.
 
 No statement was about a plate, a person's looks, fault, a crime or a crash.
 
-## How it was measured, and its limits
+### How it was measured, and its limits
 
 - Card: NVIDIA GeForce RTX 5070 Ti, 16 GB, Windows 11, torch 2.13.0+cu130.
 - One reader (an AI agent) judged every statement from the contact sheets, some
