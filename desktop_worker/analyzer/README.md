@@ -43,13 +43,16 @@ speedup. Nothing else changes — the analyzer detects the device at runtime.
 
 ```bash
 # macOS / Linux
-./.venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
+./.venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0+cu130 torchvision==0.28.0+cu130
 ```
 
 ```powershell
 # Windows
-.\.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0 torchvision==0.28.0
+.\.venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.13.0+cu130 torchvision==0.28.0+cu130
 ```
+
+Keep the `+cu130`: without it pip finds the CPU build of the same version already
+installed and changes nothing.
 
 Keep the versions pinned to `requirements.txt`: an unpinned or older CUDA index
 (cu124 installs torch 2.6.0) silently replaces the pinned torch, and RTX
@@ -385,9 +388,10 @@ moment. The curve is private, never in the published metadata.
 ## Summary model (optional)
 
 A vision-language model that runs on this host and describes a clip in 2 to 4
-sentences, from up to 16 still frames (`narrative.py`). No model is chosen yet
-(`narrative.CHOSEN_MODEL` is `None`), so published summaries are unchanged. It
-is not installed in CI.
+sentences, from up to 16 still frames (`narrative.py`). No model is chosen
+(`narrative.CHOSEN_MODEL` is `None`), because none has passed the bar yet: see
+[eval/SUMMARY_MODELS.md](eval/SUMMARY_MODELS.md). Published summaries are
+unchanged. It is not installed in CI.
 
 **When a model is chosen**, `analyze.py` samples its frames in the one decode
 pass and asks it last, after it has let go of the detection model, so the two
