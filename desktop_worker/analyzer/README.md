@@ -404,8 +404,9 @@ and the frames, nothing from `private`.
 
 After them comes one sentence made by code, `detection.in_view`, from the same
 tags and shares as the template: "Cars are in view throughout, and there is a
-traffic light." It says only that something is in view, never what it does, and
-it is left out when nothing was detected.
+traffic light." In both, "throughout" means at least 90% of the sampled frames.
+It says only that something is in view, never what it does, and it is left out
+when nothing was detected.
 
 **The template stands** in every other case, and none of them fails the job:
 

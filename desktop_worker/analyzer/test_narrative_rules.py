@@ -21,6 +21,7 @@ FORBIDDEN = {
         'An elderly pedestrian waits at the kerb.',
         'A cyclist in a red jacket rides past.',
         'A tall person with a beard stands there.',
+        'A tall pedestrian waits.',
         'An Asian driver sits in the car.',
         'The driver is trying to merge.',
         'A pedestrian in black steps out.',
@@ -259,6 +260,7 @@ KEPT = [
     'The trees are young.',
     'The road is lined with trees that are young.',
     'The street has older houses and young palm trees.',
+    'The road is a city street with tall buildings on both sides.',
 ]
 
 

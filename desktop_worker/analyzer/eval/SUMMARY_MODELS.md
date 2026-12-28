@@ -85,7 +85,7 @@ sentence of any of the three attempts, so every number here stays the same.
   "buildings" where one is in view.
 - The rules dropped 3 sentences of the third attempt. 1 named traffic lights, the
   only raw statement on something the prompt rules out. The other 2 were true: a
-  rule on people's looks drops every sentence with "tall", so also "tall buildings".
+  rule on people's looks then dropped every sentence with "tall", so also "tall buildings".
 
 ### The detector's sentences
 
