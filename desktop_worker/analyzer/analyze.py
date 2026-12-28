@@ -558,7 +558,9 @@ def main(argv: list[str]) -> int:
     # Public, so only where the text came from: a reason such as a dropped
     # crash sentence would give away what stays private.
     if text:
-        summary = text
+        # The model writes about the road, light and weather only; what was in
+        # view is the detector's to say.
+        summary = ' '.join(filter(None, [text, detection.in_view(result)]))
         metadata['summary'] = {'source': 'model', 'model': narrative.CHOSEN_MODEL}
     else:
         metadata['summary'] = {'source': 'template'}
