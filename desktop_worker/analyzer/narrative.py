@@ -1,7 +1,9 @@
 """A short written summary from a vision-language model that runs on this host.
 
 The model is optional, and none is chosen (CHOSEN_MODEL is None): the one candidate
-of MODELS measured so far missed the bar (eval/SUMMARY_MODELS.md). `import
+of MODELS measured so far missed the bar in both rounds (eval/SUMMARY_MODELS.md).
+The model's part is the road, the light and the weather; what was in view comes
+from the detector (detection.in_view). `import
 narrative` needs only the standard library and detection.py (which imports no
 numpy, cv2 or torch at module level): torch and transformers are imported
 inside load_model only, so CI and hosts without requirements-summary.txt are
@@ -80,7 +82,10 @@ PROMPT = (
     'or the order of events.\n'
     'Do not read out number plates or any text shown on the screen.\n'
     'Say only what can be seen in the frames. When you are not sure of something, leave it out: '
-    'a shorter text is better than a guess. Call a road wet or elevated only when that is clearly visible.\n'
+    'a shorter text is better than a guess.\n'
+    'Do not say whether the road is wet, dry or elevated, and do not mention bridges or overpasses.\n'
+    'Of the light, say only whether it is day or night, and whether the sun is shining. Do not say how high the '
+    'sun is or how strong the light is. Call the sky clear only when there is no cloud or haze in it.\n'
     'Write only the sentences, with no heading and no list.'
 )
 FRAME_LABEL = 'Frame at {seconds:.1f} s:'
