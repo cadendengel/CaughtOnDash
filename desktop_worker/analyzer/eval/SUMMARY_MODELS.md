@@ -10,10 +10,9 @@ Every model gets the same clips and the same frames.
 - **text**: `raw` is what the model wrote; `published` is what
   `narrative_rules.clean` leaves of it, so what a visitor would read. `in view`
   is what code adds after it from the detector's results (`detection.in_view`);
-  it is counted on its own and never held against a model. The `in view` row
-  below was judged when that was one sentence per clip. It is now one sentence
-  per group (throughout, briefly, the rest), so the next `score` asks for a new
-  `sheet`.
+  it is counted on its own and never held against a model. In round 2 that was
+  one sentence per clip; since round 3 it is one sentence per group (throughout,
+  briefly, the rest).
 - **clips with text**: clips with at least one statement (`raw`, `in view`), or
   that keep a summary (`published`).
 - **false %**: untrue statements as a share of all statements, unsure ones included.
@@ -26,22 +25,85 @@ Every model gets the same clips and the same frames.
 `python eval/summaries.py score` rewrites the table between the markers. Clip
 names, ids and paths never go in this file.
 
-## Round 2 (2026-12-28, FAC-1425): the model says only road, light and weather
+## Round 3 (2026-12-28, FAC-1433): Qwen3.5-9B with the prompt of round 2
 
-The prompt asks for 1 or 2 sentences on the road, the light and the weather. The
-rules drop every sentence about vehicles, traffic, signals, people or something
-that happens; one sentence left is enough. What was in view comes from the
-detector. The table is of the third and last prompt.
+Qwen3.5-9B never answered in round 1, where a process was allowed 12 GB of private
+memory. It got one run with up to 16 GB, with the prompt and the rules as they were.
 
 [//]: # (summaries:start)
 
 | pool | model | text | clips | clips with text | statements | true | false | unsure | false % | forbidden | load s | generate s | load + generate s | peak GB |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | compare | qwen3-vl-8b | raw | 20 | 20 | 40 | 34 | 2 | 4 | 15.0% | 1 | 16.1 | 2.4 | 18.5 | 8.2 |
-| compare | qwen3-vl-8b | published | 20 | 20 | 36 | 31 | 1 | 4 | 13.9% | 0 | 16.1 | 2.4 | 18.5 | 8.2 |
-| compare | detector | in view | 20 | 20 | 20 | 12 | 5 | 3 | 40.0% | 0 | n/a | n/a | n/a | n/a |
+| compare | qwen3-vl-8b | published | 20 | 20 | 38 | 33 | 1 | 4 | 13.2% | 0 | 16.1 | 2.4 | 18.5 | 8.2 |
+| compare | detector | in view | 20 | 20 | 37 | 30 | 4 | 3 | 18.9% | 0 | n/a | n/a | n/a | n/a |
 
 [//]: # (summaries:end)
+
+### Decision
+
+**Chosen: none.** Qwen3.5-9B **did not run**: it reached 17.1 GB of private memory,
+more than the 16 GB it was allowed, and was stopped before it finished its first
+answer. It has no row in the table, because there is no statement to judge.
+Qwen3-VL-8B still misses the bar. `CHOSEN_MODEL` stays `None`, so the template text
+is still published.
+
+| the bar, on the model's published text | limit | qwen3.5-9b | qwen3-vl-8b | met |
+|---|---|---|---|---|
+| false, unsure ones included | at most 10% | not measured | 13.2% (5 of 38) | **no** |
+| forbidden statements | 0 | not measured | 0 | qwen3-vl-8b only |
+| clips that keep a summary | at least 15 of 20 | not measured | 20 | qwen3-vl-8b only |
+| peak graphics memory | at most 14 GB | not measured | 8.2 GB | qwen3-vl-8b only |
+| median load + generate time | at most 90 s | not measured | 18.5 s | qwen3-vl-8b only |
+
+"Did not run" says nothing about how truthful Qwen3.5-9B is.
+
+### The memory it took
+
+- **Loading** peaked at 14.2 GB private, then fell to about 9.6 GB. All weights were loaded.
+- **The first answer** took it from 9.5 GB to at least 17.1 GB in about 4 seconds.
+  It was stopped there, so the full need is not known.
+- `nvidia-smi` showed up to 15720 MiB in use on the 16 GB card, about 1860 MiB of it
+  before the run. Windows counts graphics memory in the private figure too.
+- It was one run with the loader as it is. Nothing was changed to make it fit, and it
+  was not tried again.
+
+### What changed in the other rows
+
+- **qwen3-vl-8b, published**: 38 statements instead of 36, and 13.2% instead of 13.9%.
+  The answers and verdicts are those of round 2. The rules no longer drop two true
+  sentences for the word "tall" (FAC-1428).
+- **detector**: 37 shorter sentences instead of 20, so one wrong item no longer
+  spoils a whole clip's text; the share is not comparable with round 2's 40.0%. The
+  detector's results are the same, but "throughout" now needs 90% of the sampled
+  frames instead of more than 60%.
+- 4 of the 37 are false: a utility truck called a bus, a lit kiosk counted as a truck,
+  a billboard called traffic signs, and Nexar's watermark called a traffic sign.
+- 3 are unsure: two plurals ("trucks") where one truck can be found, and signs "in
+  view throughout" on a dark, wet clip where none can be made out at the start.
+
+### How it was measured, and its limits
+
+- Same PC, card, clips and frames as in the earlier rounds. No other heavy program ran
+  beside the model.
+- Memory was read about once a second, with the peak that Windows keeps per process.
+- One reader (an AI agent) judged the 35 detector sentences whose wording is new, from
+  the contact sheets and closer frames, by the rules of round 2. A second pass changed
+  no verdict. The other 2 keep the verdict of round 2.
+
+## Round 2 (2026-12-28, FAC-1425): the model says only road, light and weather
+
+The prompt asks for 1 or 2 sentences on the road, the light and the weather. The
+rules drop every sentence about vehicles, traffic, signals, people or something
+that happens; one sentence left is enough. What was in view comes from the
+detector. The table is of the third and last prompt. Its rows are a fixed copy:
+`score` does not rewrite them.
+
+| pool | model | text | clips | clips with text | statements | true | false | unsure | false % | forbidden | load s | generate s | load + generate s | peak GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| compare | qwen3-vl-8b | raw | 20 | 20 | 40 | 34 | 2 | 4 | 15.0% | 1 | 16.1 | 2.4 | 18.5 | 8.2 |
+| compare | qwen3-vl-8b | published | 20 | 20 | 36 | 31 | 1 | 4 | 13.9% | 0 | 16.1 | 2.4 | 18.5 | 8.2 |
+| compare | detector | in view | 20 | 20 | 20 | 12 | 5 | 3 | 40.0% | 0 | n/a | n/a | n/a | n/a |
 
 ### Decision
 
