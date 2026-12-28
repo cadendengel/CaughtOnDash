@@ -319,11 +319,13 @@ class DescribeTests(unittest.TestCase):
             narrative.describe(model, [(0.0, np.zeros((4, 6, 3), np.uint8))])
 
     def test_describe_prompt_names_every_limit(self):
-        for words in ('2 to 4 plain sentences', 'kind of road', 'light', 'weather', 'in what order', 'only what can be',
-                      'not sure', 'number plates', 'text shown on the screen', 'looks', 'intends', 'fault',
-                      'crime', 'crash'):
+        for words in ('1 or 2 short plain sentences', 'kind of road', 'the light and the weather', 'nothing else',
+                      'Do not mention vehicles, traffic, traffic lights, signs or people', 'moves or happens',
+                      'order of events', 'only what can be', 'not sure', 'leave it out', 'number plates',
+                      'text shown on the screen', 'wet, dry or elevated', 'day or night', 'no cloud or haze'):
             with self.subTest(words=words):
                 self.assertIn(words, narrative.PROMPT)
+        self.assertNotIn('what the traffic does', narrative.PROMPT)
 
 
 if __name__ == '__main__':

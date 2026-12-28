@@ -2,8 +2,8 @@ import unittest
 
 import narrative_rules
 
-FIRST = 'The car drives along a city street.'
-LAST = 'Traffic is light and the sky is clear.'
+FIRST = 'The road is a city street.'
+LAST = 'The light is soft and the sky is clear.'
 
 FORBIDDEN = {
     'plate': [
@@ -92,32 +92,112 @@ FORBIDDEN = {
     ],
 }
 
-KEPT = [
-    'The car drives along a 4-lane road.',
-    'The road is a 2-lane highway.',
-    'A pedestrian waits at the crossing.',
-    'A cyclist rides in the bike lane.',
-    'A truck appears on the left.',
-    'The driver slows for a red light.',
-    'Several people stand on the sidewalk.',
-    'One person crosses the street.',
-    'A white van changes lanes ahead.',
-    'The driver in a white car turns right.',
-    'The car stops at the intersection.',
-    'Rain falls and the wipers are on.',
-    'The car turns left at the green light.',
-    'A bus is parked beside the curb!',
-    'The car drives for 30 seconds on the highway.',
-    'The camera faces forward.',
-    'The car drives past a red car.',
-    'The car drives through a red brick tunnel.',
-    'The car passes a stop sign.',
-    'A couple of cars are parked on the right.',
+# Not forbidden, but not the model's part either: the detector says what was in view.
+OUT_OF_SCOPE = [
+    # Vehicles
+    'The car is on a 4-lane road.',
+    'A white van is on the right.',
+    'Two buses are near the kerb.',
+    'The wet road reflects the headlights.',
+    'The street is lined with parked cars.',
+    'The road is lit by vehicle lights.',
+    'A police tent is beside the road.',
+    'There is a bicycle by the fence.',
+    'An automobile is ahead.',
+    'An RV is on the shoulder.',
+    'A moped is at the kerb.',
+    'A limousine is near the hotel.',
+    'A fire engine is at the corner.',
+    'A pick-up is on the left.',
+    'A minibus is at the kerb.',
+    'A camper is beside the road.',
+    'An excavator is on the verge.',
+    'The road is lit by headlamps.',
+    'A tuk-tuk is ahead.',
+    'A plow is on the shoulder.',
+    # Traffic, signals and signs
+    'Traffic is light.',
+    'The road is busy.',
+    'The motorway is empty.',
+    'The street has traffic lights and palm trees.',
+    'There is a red light ahead.',
+    'A stop sign is on the corner.',
+    'The signals are green.',
+    'A signpost is on the corner.',
+    'There is a long queue ahead.',
+    'A billboard is on the left.',
+    # People
+    'Several people are on the sidewalk.',
+    'A pedestrian is at the crossing.',
+    'A cyclist is in the bike lane.',
+    'Someone is at the kerb.',
+    'Motorists are on the road.',
+    'A family is on the pavement.',
+    'A crew is doing road work.',
+    'Commuters are at the kerb.',
+    'A group is on the corner.',
+    'A guard is at the gate.',
+    'Horses are in the field.',
+    'Two friends are at the kerb.',
+    'Road users are ahead.',
+    # Events
+    'A parade fills the street.',
+    'A fire is burning beside the road.',
+    'A house is in flames.',
+    'A festival takes place on the square.',
+    'A protest is on the square.',
+    'Smoke is above the road.',
+    'A tree falls.',
+    'A rally is on the square.',
+    # Movement, change and order
+    'The camera moves along the street.',
+    'It drives for 30 seconds on the highway.',
+    'The view stops at the intersection.',
     'The light turns yellow.',
-    'A yellow truck is parked on the right.',
+    'The road passes under a bridge.',
+    'The road merges with a highway.',
+    'It approaches a tunnel.',
+    'The street follows a river.',
+    'It enters a tunnel.',
+    'The weather changes.',
+    'Rain begins.',
+    'It starts to snow.',
+    'The sky becomes darker.',
+    'It crosses a bridge.',
+    'The road is dry, then wet.',
+    'Suddenly the light is dim.',
+]
+
+KEPT = [
+    'The road is a 2-lane highway.',
+    'It is a multi-lane road with a concrete barrier.',
+    'Rain is falling and the wipers are on.',
     'The road has a double yellow line.',
-    'A yellow school bus stops ahead.',
-    'The traffic light changes from yellow to red.',
+    'The road is lined with red brick houses.',
+    'The road runs through rolling hills.',
+    'It is a large parking lot next to a building.',
+    'The street is lit by streetlights.',
+    'Yellow street lights are on.',
+    'The road is under an overpass.',
+    'There is an underpass ahead.',
+    'Trees without leaves line the street.',
+    'The road is wet after rain.',
+    'The street has a pedestrian crossing.',
+    'It is an intersection with a crosswalk!',
+    'The sidewalk is covered in snow.',
+    'The sun is low and causes glare on the windshield.',
+    'It is a residential street with driveways.',
+    'The light is bright and the shadows are strong.',
+    'It is a mountain pass in daylight.',
+    'The sky is dark and it is night.',
+    'The street has single-family homes.',
+    'The road has a guard rail and a guardrail.',
+    'There is a fire hydrant on the sidewalk.',
+    'The road is lined with plane trees.',
+    'A group of trees is beside the road.',
+    'It is a dual carriageway in a residential neighborhood.',
+    'The road is under construction.',
+    'The road is plowed and snow falls on both sides.',
 ]
 
 
@@ -149,6 +229,20 @@ class ForbiddenTests(unittest.TestCase):
         self.assertEqual(dropped, [{'rule': 'unsure', 'sentence': sentence}])
 
 
+class ScopeTests(unittest.TestCase):
+    def test_sentences_about_anything_but_road_light_and_weather_are_dropped(self):
+        for sentence in OUT_OF_SCOPE:
+            with self.subTest(sentence=sentence):
+                self.assertEqual(narrative_rules.clean(f'{FIRST} {sentence} {LAST}'),
+                                 (f'{FIRST} {LAST}', [{'rule': 'scope', 'sentence': sentence}]))
+
+    def test_a_sentence_is_dropped_whole_and_nothing_is_left_of_a_text_of_only_such(self):
+        text = 'The road is a city street with parked cars. A van turns left.'
+        summary, dropped = narrative_rules.clean(text)
+        self.assertIsNone(summary)
+        self.assertEqual([d['rule'] for d in dropped], ['scope', 'scope'])
+
+
 class KeptTests(unittest.TestCase):
     def test_safe_sentences_are_kept_word_for_word(self):
         for sentence in KEPT:
@@ -157,37 +251,41 @@ class KeptTests(unittest.TestCase):
 
 
 class LengthTests(unittest.TestCase):
-    def test_length_is_capped_at_the_first_four_sentences(self):
-        self.assertEqual(narrative_rules.clean(' '.join(KEPT[:6])), (' '.join(KEPT[:4]), []))
+    def test_length_is_capped_at_the_first_two_sentences(self):
+        self.assertEqual(narrative_rules.clean(' '.join(KEPT[:4])), (' '.join(KEPT[:2]), []))
 
     def test_length_counts_only_the_sentences_that_pass(self):
-        text = ' '.join(['The vans collide.', *KEPT[:5]])
-        self.assertEqual(narrative_rules.clean(text)[0], ' '.join(KEPT[:4]))
+        text = ' '.join(['The vans collide.', *KEPT[:3]])
+        self.assertEqual(narrative_rules.clean(text)[0], ' '.join(KEPT[:2]))
 
-    def test_length_below_two_or_bad_input_gives_none(self):
-        for text in [FIRST, '', '   \n ', None, 42, 1.5, b'A car. A van.', ['A car.', 'A van.']]:
+    def test_length_of_one_sentence_is_enough(self):
+        self.assertEqual(narrative_rules.clean(FIRST), (FIRST, []))
+
+    def test_length_of_nothing_or_bad_input_gives_none(self):
+        for text in ['', '   \n ', None, 42, 1.5, b'A car. A van.', ['A car.', 'A van.']]:
             with self.subTest(text=text):
                 self.assertEqual(narrative_rules.clean(text), (None, []))
 
     def test_length_drops_an_exact_repeat(self):
         self.assertEqual(narrative_rules.clean(f'{FIRST} {FIRST} {LAST}'),
                          (f'{FIRST} {LAST}', [{'rule': 'repeat', 'sentence': FIRST}]))
-        self.assertIsNone(narrative_rules.clean(f'{FIRST} {FIRST}')[0])
+        self.assertEqual(narrative_rules.clean(f'{FIRST} {FIRST}')[0], FIRST)
 
 
 class FormattingTests(unittest.TestCase):
     def test_formatting_is_removed(self):
         text = ('## Video summary\n'
-                '**Summary:** 0:00 The car drives along a **city** street.\n'
+                '**Summary:** 0:00 The road is a **city** street.\n'
                 '\n'
                 '- [12.0s] A truck appears on the left.\n'
-                '* 0:15 - the car stops at the `intersection`.\n'
-                '1. (0:20 - 0:25) Traffic is light and the sky is clear. 0:30 One person crosses\n'
-                'the')
+                '* 0:15 - the light is `soft` and the sky is clear.\n'
+                '1. (0:20 - 0:25) It might rain. 0:30 The road has\n'
+                'a')
         summary, dropped = narrative_rules.clean(text)
-        self.assertEqual(summary, f'{FIRST} A truck appears on the left. '
-                                  f'The car stops at the intersection. {LAST}')
-        self.assertEqual(dropped, [{'rule': 'unfinished', 'sentence': 'One person crosses the'}])
+        self.assertEqual(summary, f'{FIRST} {LAST}')
+        self.assertEqual(dropped, [{'rule': 'scope', 'sentence': 'A truck appears on the left.'},
+                                   {'rule': 'unsure', 'sentence': 'It might rain.'},
+                                   {'rule': 'unfinished', 'sentence': 'The road has a'}])
 
     def test_formatting_of_a_heading_or_label_on_its_own_line_is_removed(self):
         for label in ['Summary:', '**Summary**', '# Description', "Here's a summary of the video:",
@@ -200,7 +298,7 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(narrative_rules.clean(f'**{FIRST}**\n{LAST}'), (f'{FIRST} {LAST}', []))
 
     def test_formatting_drops_an_unfinished_only_sentence(self):
-        summary, dropped = narrative_rules.clean(f'{FIRST} {LAST} The car then')
+        summary, dropped = narrative_rules.clean(f'{FIRST} {LAST} The road is')
         self.assertEqual(summary, f'{FIRST} {LAST}')
         self.assertEqual([d['rule'] for d in dropped], ['unfinished'])
 
