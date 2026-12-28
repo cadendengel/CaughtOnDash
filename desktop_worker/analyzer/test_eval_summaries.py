@@ -228,7 +228,7 @@ class DetectorTests(SummariesTestCase):
         self.command('sheet', '--pool', 'compare')
         own = [row for row in self.judgements() if row['model'] == 'detector']
         self.assertEqual([row['statement'] for row in own], ['A car is in view throughout.'] * 2)
-        self.judge(lambda row: 'false' if row['model'] == 'detector' and row['clip'] == '00001.mp4' else 'true')
+        self.judge(lambda row: 'false' if row['model'] == 'detector' and row['clip'] == own[1]['clip'] else 'true')
         self.assertEqual(self.command('score')[0], 0)
         self.assertIn(self.ROW, self.section())
         # A wrong detector sentence is not held against the model.
