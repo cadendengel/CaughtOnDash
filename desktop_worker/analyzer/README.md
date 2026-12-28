@@ -479,8 +479,8 @@ so these need no model, no weights and no video file.
 ```
 
 `--no-detect` is the fallback for a host without the ML dependencies installed:
-metadata still works and the summary says detection was not run, rather than
-implying nothing was there.
+metadata still works and the summary says the video was not checked for
+objects, rather than implying nothing was there.
 
 ### Model weights
 

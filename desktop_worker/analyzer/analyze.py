@@ -43,6 +43,9 @@ ANALYZER_VERSION = f'{BASE_VERSION}+{risk.RISK_MODEL_NAME}'
 # stops a job at 900 s by default, and this one already has a result.
 SUMMARY_LATEST_START_SECONDS = 600
 
+# The public summary of a --no-detect run.
+NOT_CHECKED_SUMMARY = 'This video was not checked for objects.'
+
 
 def emit(payload: dict) -> None:
     """Write one protocol line to stdout and flush.
@@ -182,21 +185,6 @@ def probe_video(path: str) -> dict:
     }
 
 
-def describe(metadata: dict) -> str:
-    """Metadata-only fallback, used when detection is unavailable."""
-    parts = [f"{metadata['width']}x{metadata['height']} video"]
-
-    duration = metadata['duration_seconds']
-    if duration:
-        minutes, seconds = divmod(int(duration), 60)
-        parts.append(f'{minutes}m {seconds:02d}s' if minutes else f'{seconds}s')
-
-    if metadata['fps']:
-        parts.append(f"{metadata['fps']:g} fps")
-
-    return ', '.join(parts) + '. Object detection was not run.'
-
-
 class _Guarded:
     """A frames.scan consumer wrapper that keeps one step's failure to itself.
 
@@ -320,7 +308,7 @@ def main(argv: list[str]) -> int:
     events: list[dict] = []
     model, device = None, 'cpu'
     tracks_result = None
-    summary = describe(metadata)
+    summary = NOT_CHECKED_SUMMARY
     detecting = not args.no_detect
 
     import detection

@@ -278,7 +278,7 @@ class SummaryRunTests(unittest.TestCase):
         for chosen in (None, NAME):
             with self.subTest(chosen=chosen):
                 run = self.run_main('--no-detect', chosen=chosen)
-                self.assertTrue(run.result['summary'].endswith('Object detection was not run.'))
+                self.assertEqual(run.result['summary'], 'This video was not checked for objects.')
                 self.assertEqual(run.result['metadata']['summary'], FROM_TEMPLATE)
                 self.sampler.assert_not_called()
                 self.load.assert_not_called()
