@@ -120,7 +120,7 @@ def summary_stage(story: _Guarded | None, metadata: dict, started: float, log=lo
                     log('Summary sentences dropped by rule: ' + ', '.join(item['rule'] for item in dropped))
                 if text:
                     return text
-                reason = 'too few sentences passed the rules'
+                reason = 'no sentence passed the rules'
             reason = reason or 'model not available'
     except Exception as exc:
         reason = str(exc) or type(exc).__name__

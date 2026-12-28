@@ -27,10 +27,9 @@ import risk
 from capture_recording import RecordingCapture
 from test_analyze import _Run, _smooth_clip
 
-SAFE = ('A wide road runs through open fields. The sky is clear and the light is bright. '
-        'Traffic moves steadily in both lanes.')
+SAFE = 'A wide road runs through open fields. The sky is clear and the light is bright.'
 CRASH = ('A wide road runs through open fields. The two cars collide. '
-         'The sky is clear and the light is bright. Traffic moves steadily in both lanes.')
+         'The sky is clear and the light is bright.')
 NAME = 'stand-in'
 FROM_MODEL = {'source': 'model', 'model': NAME}
 FROM_TEMPLATE = {'source': 'template'}
@@ -145,9 +144,9 @@ class SummaryRunTests(unittest.TestCase):
             'load error': (dict(load=mock.Mock(side_effect=OSError('dll blocked'))), 'dll blocked'),
             'generate error': (dict(describe=mock.Mock(side_effect=ValueError('bad shape'))), 'bad shape'),
             'out of memory': (dict(describe=mock.Mock(side_effect=out_of_memory)), 'CUDA out of memory'),
-            'one safe sentence': (dict(text='The sky is clear. The two cars collide.'),
-                                  'too few sentences passed the rules'),
-            'no text': (dict(text=''), 'too few sentences passed the rules'),
+            'no safe sentence': (dict(text='A van turns left. The two cars collide.'),
+                                 'no sentence passed the rules'),
+            'no text': (dict(text=''), 'no sentence passed the rules'),
         }
         for name, (options, reason) in cases.items():
             with self.subTest(name):

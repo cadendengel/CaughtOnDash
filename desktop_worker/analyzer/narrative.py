@@ -74,13 +74,13 @@ MAX_GENERATE_SECONDS = 60.0
 
 PROMPT = (
     'These are still frames from one dashcam video, in time order. The time of each frame is given before it.\n'
-    'Write 2 to 4 plain sentences that say what kind of road it is, what the light and the weather are like, '
-    'and what the traffic does and in what order.\n'
-    'Say only what can be seen in the frames. When you are not sure of something, leave it out: '
-    'a shorter text is better than a guess.\n'
+    'Write 1 or 2 short plain sentences that say what kind of road it is and what the light and the weather '
+    'are like, and nothing else.\n'
+    'Do not mention vehicles, traffic, traffic lights, signs or people, or anything that moves or happens, '
+    'or the order of events.\n'
     'Do not read out number plates or any text shown on the screen.\n'
-    "Do not describe a person's looks or what a person intends.\n"
-    'Do not say who is at fault, and do not say that a crime or a crash happened.\n'
+    'Say only what can be seen in the frames. When you are not sure of something, leave it out: '
+    'a shorter text is better than a guess. Call a road wet or elevated only when that is clearly visible.\n'
     'Write only the sentences, with no heading and no list.'
 )
 FRAME_LABEL = 'Frame at {seconds:.1f} s:'

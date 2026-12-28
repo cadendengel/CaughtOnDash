@@ -1,15 +1,16 @@
 """The last check on a model's free-text video summary before it is published.
 
-clean(text) strips the model's formatting and drops every sentence that breaks a
-rule below. A sentence is dropped whole, never edited to make it safe. The word
+The model may speak of the road, the light and the weather only; what else was in
+view comes from the detector (detection.in_view). clean(text) strips the model's
+formatting and drops every sentence that breaks a rule below. A sentence is dropped whole, never edited to make it safe. The word
 lists lean strict: losing a harmless sentence is fine, publishing a forbidden one
 is not. They cannot catch every paraphrase.
 """
 import re
 import unicodedata
 
-MIN_SENTENCES = 2
-MAX_SENTENCES = 4
+MIN_SENTENCES = 1
+MAX_SENTENCES = 2
 
 _PERSON_NOUN = (r'(?:person|people|pedestrians?|cyclists?|drivers?|bicyclists?|bikers?|motorcyclists?|riders?'
                 r'|passengers?)')
@@ -117,6 +118,34 @@ _WORDS = {
         r'thinks?|believ\w+|indicat(?:es?|ed) (?:that|a|an)',
         r'assum\w+|guess\w*|unclear|uncertain|not (?:sure|clear|certain)',
     ],
+    # Harmless, but not the model's part. Last, so the rules above keep naming
+    # the sentences they always did. Endings are listed: 'overpass', 'parking
+    # lot', 'streetlights', 'leaves' on a tree and 'next to' must stay.
+    'scope': [
+        # Vehicles
+        r'cars?(?! parks?\b)|trucks?|vans?|suvs?|sedans?|vehicles?|pickups?|hatchbacks?|coupes?|wagons?',
+        r'convertibles?|bus|buses|taxis?|cabs?|lorry|lorries|minivans?|jeeps?|semis?|trailers?|tractors?',
+        r'trams?|streetcars?|trains?|ambulances?|police|bikes?|bicycles?|motorbikes?|motorcycles?|scooters?',
+        r'(?:head|tail|brake)[- ]?lights?|parked',
+        # Traffic, signals and signs
+        r'traffic|congest(?:ed|ion)|busy|crowded|jam|jams|jammed|empty|deserted|oncoming',
+        r'signals?|signs?|signage|stop[- ]?lights?|(?:red|green|yellow|amber)[- ]lights?|flashing',
+        # People and animals
+        r'people|persons?|pedestrians?(?! (?:crossing|bridge|walkway)s?\b)|cyclists?|bicyclists?|bikers?',
+        r'motorcyclists?|drivers?|riders?|passengers?|someone|somebody|anyone|everyone|crowds?|workers?',
+        r'officers?|animals?|dogs?',
+        # Movement and change
+        r'mov(?:es?|ed|ing|ements?)|driv(?:es?|en|ing)|drove|travel(?:s|l?ed|l?ing)?|stop(?:s|ped|ping)?',
+        r'turn(?:s|ed|ing)?|(?<!mountain )pass|pass(?:es|ed|ing)|merg(?:es?|ed|ing)|approach(?:es|ed|ing)?',
+        r'follow(?:s|ed|ing)?|enter(?:s|ed|ing)?|exit(?:ed|ing)|wait(?:s|ed|ing)?|begin(?:s|ning)?|began|begun',
+        r'start(?:s|ed|ing)?|chang(?:es?|ed|ing)|cross(?:es|ed)|crossing (?:the|an?)|walk(?:s|ed|ing)',
+        r'accelerat(?:es?|ed|ing)|slow(?:s|ed|ing|ly)?|brak(?:es?|ed|ing)|overtak(?:es?|en|ing)|overtook',
+        r'arriv(?:es?|ed|ing)|leaving|leaves (?:the|an?)|continu(?:es?|ed|ing)|proceed(?:s|ed|ing)?',
+        r'pull(?:s|ed|ing)?|head(?:s|ed|ing)|goes|going|went|speeds|sped|revers(?:es?|ed|ing)',
+        r'emerg(?:es?|ed|ing)|happen(?:s|ed|ing)?|occur(?:s|red|ring)?|becom(?:es?|ing)|became|gets|getting',
+        # Order
+        r'then|suddenly|eventually|afterwards?|meanwhile|finally|later|progress(?:es|ed|ing)?',
+    ],
 }
 _RULES = {rule: re.compile(r'\b(?:' + '|'.join(words) + r')\b', re.IGNORECASE)
           for rule, words in _WORDS.items()}
@@ -206,8 +235,8 @@ def _broken_rule(sentence: str) -> str | None:
 def clean(text) -> tuple[str | None, list[dict]]:
     """Return (summary or None, dropped) for a model's raw text.
 
-    The summary is the first 2 to 4 sentences that pass, or None when fewer than
-    2 do. dropped lists {'rule', 'sentence'} for the local log only: it holds the
+    The summary is the first one or two sentences that pass, or None when none
+    does. dropped lists {'rule', 'sentence'} for the local log only: it holds the
     very text that must not be published.
     """
     if not isinstance(text, str):

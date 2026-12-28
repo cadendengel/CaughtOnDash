@@ -255,10 +255,10 @@ class ScoreTests(SummariesTestCase):
         self.assertEqual(lines[2], '| pool | model | text | clips | clips with text | statements | true | false | '
                                    'unsure | false % | forbidden | load s | generate s | load + generate s | '
                                    'peak GB |')
-        # Unsure counts as false; the rules drop nothing here.
-        for line, text in ((lines[4], 'raw'), (lines[5], 'published')):
-            self.assertEqual(line, f'| compare | qwen3-vl-8b | {text} | 2 | 2 | 6 | 2 | 2 | 2 | 66.7% | 2 | '
-                                   '20.0 | 5.5 | 25.5 | 6.5 |')
+        # Unsure counts as false; the rules drop the sentence about the van.
+        for line, counts in ((lines[4], 'raw | 2 | 2 | 6 | 2 | 2 | 2 | 66.7% | 2'),
+                             (lines[5], 'published | 2 | 2 | 4 | 2 | 0 | 2 | 50.0% | 0')):
+            self.assertEqual(line, f'| compare | qwen3-vl-8b | {counts} | 20.0 | 5.5 | 25.5 | 6.5 |')
         for line, text in ((lines[6], 'raw'), (lines[7], 'published')):
             self.assertTrue(line.startswith(f'| compare | gemma-4-e4b | {text} | 2 | 0 | 0 | 0 | 0 | 0 | n/a | 0 | '))
         text = self.results.read_bytes().decode()
@@ -269,9 +269,9 @@ class ScoreTests(SummariesTestCase):
 
     def test_score_published_row_leaves_out_what_the_rules_drop(self):
         self.make_clips(4, video=True)
-        # The first clip keeps 2 of 3 sentences, formatting aside; the second keeps 1, so no summary.
-        answers = mock.Mock(side_effect=['**Summary:** A wet road.\n- 0:05 - A van **turns** left.\nIt hits a wall.',
-                                         'A dry road. A man waits.'])
+        # The first clip keeps 2 of 3 sentences, formatting aside; the second keeps none, so no summary.
+        answers = mock.Mock(side_effect=['**Summary:** A wet road.\n- 0:05 - A **dark** sky.\nIt hits a wall.',
+                                         'A van turns left. A man waits.'])
         self.run_model(answer=answers)
         self.command('sheet', '--pool', 'compare')
         bad = ('hits', 'man')
@@ -283,7 +283,7 @@ class ScoreTests(SummariesTestCase):
 
     def test_score_counts_the_worse_verdict_of_a_repeated_sentence(self):
         self.make_clips(4, video=True)
-        self.run_model(answer='A wet road. A van turns left. A wet road.')
+        self.run_model(answer='A wet road. A dark sky. A wet road.')
         self.command('sheet', '--pool', 'compare')
         self.judge(lambda row: 'unsure' if row['statement_no'] == '1' else 'true')
         self.assertEqual(self.command('score')[0], 0)
