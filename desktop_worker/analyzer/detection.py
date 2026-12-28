@@ -1017,6 +1017,70 @@ def classify_footage(metadata: dict, detection: dict) -> dict:
     }
 
 
+def _partial(detection: dict) -> bool:
+    # Results from older code have no 'partial' key: work it out from the counts.
+    partial = detection.get('partial')
+    if partial is None:
+        partial = is_partial(detection.get('frames_sampled'),
+                             detection.get('frames_requested'))
+    return partial
+
+
+def _leading(detection: dict) -> list[tuple[str, str]]:
+    """The first four tags, each with 'throughout', 'briefly' or ''."""
+    counts = detection.get('counts') or {}
+    partial = _partial(detection)
+    leading = []
+    for label in (detection.get('tags') or [])[:4]:
+        # A tag chosen from tracks can be missing from the per-frame counts.
+        share = counts.get(label, 0) / max(1, detection.get('frames_sampled') or 0)
+        # Shares of a partial result are measured against too few frames to
+        # support "throughout".
+        leading.append((label, 'throughout' if share > 0.6 and not partial
+                        else 'briefly' if share < 0.2 else ''))
+    return leading
+
+
+def in_view(detection: dict) -> str | None:
+    """One plain sentence on what the detector saw, or None when it saw nothing.
+
+    It follows the summary model's sentences, from the tags and shares summarize
+    uses. It says only that something is in view, never what it does. The plural
+    needs two confirmed tracks of the label; without track counts it is singular.
+    """
+    tracks = detection.get('track_counts') or {}
+    groups: dict[str, list[tuple[str, bool]]] = {'throughout': [], '': [], 'briefly': []}
+    for label, qualifier in _leading(detection):
+        many = (tracks.get(label) or 0) >= 2
+        if many:
+            name = 'people' if label == 'person' else label + ('es' if label.endswith('s') else 's')
+        else:
+            name = f"{'an' if label[0] in 'aeiou' else 'a'} {label}"
+        groups[qualifier].append((name, many))
+
+    parts = []
+    for qualifier, items in groups.items():
+        if not items:
+            continue
+        names = _listed([name for name, _ in items])
+        if qualifier:
+            verb = 'are' if len(items) > 1 or items[0][1] else 'is'
+            parts.append(f'{names} {verb} in view {qualifier}')
+        else:
+            there = f"there {'are' if items[0][1] else 'is'} {names}"
+            parts.append(there if parts else f'{there} in view')
+    if not parts:
+        return None
+    sentence = ', and '.join(parts) if len(parts) < 3 else f'{parts[0]}, {parts[1]}, and {parts[2]}'
+    return f'{sentence[0].upper()}{sentence[1:]}.'
+
+
+def _listed(names: list[str]) -> str:
+    if len(names) < 3:
+        return ' and '.join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def summarize(metadata: dict, detection: dict) -> str:
     """A factual sentence built only from what was actually detected.
 
@@ -1037,33 +1101,19 @@ def summarize(metadata: dict, detection: dict) -> str:
     described = [LOW_CONTRAST_MEANING if c == 'low contrast' else c for c in conditions]
     shot_in = f' Shot in {" and ".join(described)}.' if conditions else ''
 
-    # Results from older code have no 'partial' key: work it out from the counts.
-    partial = detection.get('partial')
-    if partial is None:
-        partial = is_partial(detection.get('frames_sampled'),
-                             detection.get('frames_requested'))
     partial_note = (
         f" Only {detection.get('frames_sampled') or 0} of "
         f"{detection.get('frames_requested') or 0} requested frames could be "
         'read, so the file may be truncated or damaged.'
-    ) if partial else ''
+    ) if _partial(detection) else ''
 
     counts = detection.get('counts') or {}
     if not counts and not detection.get('tags'):
         return (f'{size} clip, {length}. No recognisable objects were '
                 f'detected in the sampled frames.{shot_in}{partial_note}')
 
-    def phrase(label: str) -> str:
-        # A tag chosen from tracks can be missing from the per-frame counts.
-        share = counts.get(label, 0) / max(1, detection.get('frames_sampled') or 0)
-        # Shares of a partial result are measured against too few frames to
-        # support "throughout".
-        qualifier = ('throughout' if share > 0.6 and not partial
-                     else 'briefly' if share < 0.2 else '')
-        return f'{label} ({qualifier})' if qualifier else label
-
-    leading = [phrase(label) for label in detection['tags'][:4]]
-    detected = ', '.join(leading)
+    detected = ', '.join(f'{label} ({qualifier})' if qualifier else label
+                         for label, qualifier in _leading(detection))
     return (f'{size} clip, {length}. Detected across '
             f"{detection['frames_sampled']} sampled frames: {detected}.{shot_in}"
             f'{partial_note}')

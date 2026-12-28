@@ -27,10 +27,11 @@ import risk
 from capture_recording import RecordingCapture
 from test_analyze import _Run, _smooth_clip
 
-SAFE = ('A wide road runs through open fields. The sky is clear and the light is bright. '
-        'Traffic moves steadily in both lanes.')
+SAFE = 'A wide road runs through open fields. The sky is clear and the light is bright.'
 CRASH = ('A wide road runs through open fields. The two cars collide. '
-         'The sky is clear and the light is bright. Traffic moves steadily in both lanes.')
+         'The sky is clear and the light is bright.')
+SEEN = 'A car is in view throughout.'   # CarModel's one car, from detection.in_view
+PUBLISHED = f'{SAFE} {SEEN}'
 NAME = 'stand-in'
 FROM_MODEL = {'source': 'model', 'model': NAME}
 FROM_TEMPLATE = {'source': 'template'}
@@ -106,7 +107,7 @@ class SummaryRunTests(unittest.TestCase):
     def test_published_sentences_come_from_the_model(self):
         run = self.run_main()
         result = run.result
-        self.assertEqual(result['summary'], SAFE)
+        self.assertEqual(result['summary'], PUBLISHED)
         self.assertEqual(result['metadata']['summary'], FROM_MODEL)
         self.assertEqual(set(result), {'type', 'summary', 'tags', 'events', 'metadata', 'private', 'artifacts'})
         stages = [line['progress'] for line in run.lines if line['type'] == 'progress']
@@ -121,6 +122,24 @@ class SummaryRunTests(unittest.TestCase):
         for seconds, image in sampled:
             self.assertIsInstance(seconds, float)
             self.assertIsInstance(image, np.ndarray)
+
+    def test_published_text_takes_the_vehicles_from_the_detector_not_the_model(self):
+        run = self.run_main(text='The road is wide. A white van turns left. The sky is clear.')
+        self.assertEqual(run.result['summary'], f'The road is wide. The sky is clear. {SEEN}')
+        self.assertIn('Summary sentences dropped by rule: scope', run.stderr)
+        self.assertNotIn('van', run.stderr)
+
+    def test_published_with_one_sentence_left(self):
+        run = self.run_main(text='A white van turns left. The sky is clear.')
+        self.assertEqual(run.result['summary'], f'The sky is clear. {SEEN}')
+        self.assertEqual(run.result['metadata']['summary'], FROM_MODEL)
+
+    def test_published_without_a_detector_sentence_when_nothing_was_detected(self):
+        nothing = mock.Mock(return_value=[SimpleNamespace(boxes=[], names={0: 'car'})])
+        predict = lambda self, source, **kwargs: nothing() * (len(source) if isinstance(source, list) else 1)
+        run = self.run_main(patches=((CarModel, 'predict', predict),))
+        self.assertEqual(run.result['tags'], [])
+        self.assertEqual(run.result['summary'], SAFE)
 
     # AC-2
     def assert_fallback(self, run, reason, normal=None):
@@ -145,9 +164,9 @@ class SummaryRunTests(unittest.TestCase):
             'load error': (dict(load=mock.Mock(side_effect=OSError('dll blocked'))), 'dll blocked'),
             'generate error': (dict(describe=mock.Mock(side_effect=ValueError('bad shape'))), 'bad shape'),
             'out of memory': (dict(describe=mock.Mock(side_effect=out_of_memory)), 'CUDA out of memory'),
-            'one safe sentence': (dict(text='The sky is clear. The two cars collide.'),
-                                  'too few sentences passed the rules'),
-            'no text': (dict(text=''), 'too few sentences passed the rules'),
+            'no safe sentence': (dict(text='A van turns left. The two cars collide.'),
+                                 'no sentence passed the rules'),
+            'no text': (dict(text=''), 'no sentence passed the rules'),
         }
         for name, (options, reason) in cases.items():
             with self.subTest(name):
@@ -199,7 +218,7 @@ class SummaryRunTests(unittest.TestCase):
         run = self.run_main(text=CRASH, patches=((moments, 'find', found),))
         result = run.result
         self.assertEqual(result['private']['moments']['moments'], [MOMENT])
-        self.assertEqual(result['summary'], SAFE)
+        self.assertEqual(result['summary'], PUBLISHED)
         self.assertEqual(result['metadata']['summary'], FROM_MODEL)
         public = json.dumps([result['summary'], result['metadata']]).lower()
         for word in ('collide', 'crash', 'moment', 'dropped', '7.3'):
@@ -263,6 +282,53 @@ class SummaryRunTests(unittest.TestCase):
                 self.assertEqual(run.result['metadata']['summary'], FROM_TEMPLATE)
                 self.sampler.assert_not_called()
                 self.load.assert_not_called()
+
+
+class InViewTests(unittest.TestCase):
+    """detection.in_view: the sentence the detector adds."""
+
+    def sentence(self, shares, tracks=None, **extra):
+        """`shares` is {label: sampled frames of 10 with it}, in tag order."""
+        found = {'tags': list(shares), 'counts': {k: v for k, v in shares.items() if v is not None},
+                 'frames_sampled': 10, 'frames_requested': 10, **extra}
+        if tracks is not None:
+            found['track_counts'] = tracks
+        return detection.in_view(found)
+
+    def test_in_view_names_each_tag_with_how_long_it_was_seen(self):
+        for shares, tracks, expected in (
+                ({'car': 10}, {'car': 1}, 'A car is in view throughout.'),
+                ({'car': 10}, {'car': 5}, 'Cars are in view throughout.'),
+                ({'car': 10, 'traffic light': 4}, {'car': 5, 'traffic light': 1},
+                 'Cars are in view throughout, and there is a traffic light.'),
+                ({'car': 4}, {'car': 1}, 'There is a car in view.'),
+                ({'car': 4, 'truck': 1}, {'car': 3, 'truck': 1},
+                 'There are cars in view, and a truck is in view briefly.'),
+                ({'person': 1}, {'person': 2}, 'People are in view briefly.'),
+                ({'person': 1}, {'person': 1}, 'A person is in view briefly.'),
+                ({'bus': 9, 'car': 4, 'person': 1}, {'bus': 2, 'car': 2, 'person': 1},
+                 'Buses are in view throughout, there are cars, and a person is in view briefly.'),
+                ({'car': 9, 'truck': 9, 'traffic sign': 9}, {'car': 2, 'truck': 1, 'traffic sign': 2},
+                 'Cars, a truck and traffic signs are in view throughout.')):
+            with self.subTest(expected):
+                self.assertEqual(self.sentence(shares, tracks), expected)
+
+    def test_in_view_is_none_when_nothing_was_detected(self):
+        self.assertIsNone(self.sentence({}))
+        self.assertIsNone(detection.in_view({}))
+        self.assertIsNone(detection.in_view(detection._empty_result('m.pt', 'cpu', 0.35, 0)))
+
+    def test_in_view_uses_the_four_tags_the_template_uses(self):
+        shares = {'car': 10, 'truck': 10, 'bus': 10, 'person': 10, 'bicycle': 10}
+        self.assertEqual(self.sentence(shares), 'A car, a truck, a bus and a person are in view throughout.')
+
+    def test_in_view_of_a_tag_without_a_frame_count_is_brief(self):
+        self.assertEqual(self.sentence({'car': None}, {'car': 1}), 'A car is in view briefly.')
+
+    def test_in_view_never_says_throughout_for_a_partial_result(self):
+        for extra in ({'partial': True}, {'frames_requested': 30}):
+            with self.subTest(extra):
+                self.assertEqual(self.sentence({'car': 10}, {'car': 2}, **extra), 'There are cars in view.')
 
 
 if __name__ == '__main__':

@@ -4,6 +4,7 @@ narrative.py can load three candidate models. This command runs a named one on
 20 fixed clips, lays the answers out for judging, and turns the filled-in
 judgements into the table in eval/SUMMARY_MODELS.md:
 
+    python eval/summaries.py detect --pool compare             # what the detector saw, cached per clip
     python eval/summaries.py run --model NAME --pool compare   # cached per clip
     python eval/summaries.py sheet --pool compare              # contact sheets, judgements.csv
     python eval/summaries.py score                             # rewrites the table
@@ -16,12 +17,17 @@ pool the same 20 clips are always picked, spread over Nexar's light, weather
 and scene labels.
 
 In judgements.csv give every row a verdict: true, false or unsure. Put yes
-under forbidden when the statement says something the prompt rules out (a plate,
-a person's looks or intent, fault, a crime or a crash); empty means no.
+under forbidden when the statement says something the prompt rules out (vehicles,
+traffic, signals or signs, people, anything that happens, a plate or other text);
+empty means no. The detector's sentences are about what was in view, so for them
+only a plate, a person's looks or intent, fault, a crime or a crash is forbidden.
 
 The table has two rows per model, both from the same verdicts: `raw` is what the
 model wrote, `published` is what narrative_rules.clean leaves of it. An unsure
-statement counts as false.
+statement counts as false. With `detect` done, one more row counts the sentences
+code adds from the detector's results (detection.in_view); they are never part of
+a model's rows. Run `detect` and `run` one after the other, not side by side: both
+use the graphics card.
 
 Everything goes to ~/datasets/summaries (or --data), never into the repo, which
 is public: SUMMARY_MODELS.md only gets model names, pool names and numbers.
@@ -48,7 +54,8 @@ REPO = ANALYZER.parent.parent
 sys.path.insert(0, str(ANALYZER))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import narrative  # noqa: E402  (the analyzer folder is on the path above)
+import detection  # noqa: E402  (the analyzer folder is on the path above)
+import narrative  # noqa: E402
 import narrative_rules  # noqa: E402
 import nexar  # noqa: E402  (eval/ is on the path above)
 
@@ -59,6 +66,11 @@ POOLS = ('compare', 'check')
 CLIPS_PER_POOL = 20
 # Our name for each label, and Nexar's column.
 LABELS = {'light': 'light_conditions', 'weather': 'weather', 'scene': 'scene'}
+
+# The name in the model column for the sentences made from the detector's results.
+DETECTOR = 'detector'
+# What detection.in_view reads, and so what `detect` keeps of a result.
+DETECTOR_FIELDS = ('tags', 'counts', 'track_counts', 'frames_sampled', 'frames_requested', 'partial', 'model')
 
 PICKED = 'clips.json'
 JUDGEMENTS = 'judgements.csv'
@@ -173,7 +185,6 @@ def sample(path: str) -> list:
     """The (seconds, image) pairs the model gets for a clip."""
     import cv2
 
-    import detection
     import frames
 
     capture = cv2.VideoCapture(path)
@@ -235,6 +246,57 @@ def run(data: Path, nexar_dir: Path, pool: str, model_name: str) -> int:
     return 1 if failed else 0
 
 
+# --- Running the detector ---------------------------------------------------
+
+def _detector_path(data: Path, pool: str, clip_name: str) -> Path:
+    return data / pool / DETECTOR / f'{Path(clip_name).stem}.json'
+
+
+def detector_records(data: Path, pool: str, clip_names: list[str]) -> dict[str, dict]:
+    """{clip name: {'clip', 'raw_text'}}; the text is made now, so it follows in_view's wording."""
+    found = {}
+    for name in clip_names:
+        result = _read_json(_detector_path(data, pool, name))
+        if isinstance(result, dict):
+            found[name] = {'clip': name, 'raw_text': detection.in_view(result) or ''}
+    return found
+
+
+def detect(data: Path, nexar_dir: Path, pool: str, weights: str) -> int:
+    """Detection and tracking per clip, as analyze.py runs them for the tags."""
+    clips = picked_clips(nexar_dir, pool)
+    todo = [clip for clip in clips
+            if (_read_json(_detector_path(data, pool, clip['name'])) or {}).get('weights') != Path(weights).name]
+    print(f'{DETECTOR}, {pool} pool: {len(clips) - len(todo)} of {len(clips)} clips done before, {len(todo)} to run')
+    if not todo:
+        return 0
+
+    import analyze
+    import tracking
+
+    try:
+        model, device = detection.load_model(weights)
+    except Exception as exc:
+        raise SystemExit(f'the detector cannot run here: {exc}') from None
+    failed = 0
+    for clip in todo:
+        try:
+            metadata = analyze.probe_video(clip['path'])
+            result = detection.detect(clip['path'], metadata, model=model, device=device, model_name=weights)
+            tracks = tracking.track_clip(clip['path'], metadata, model, device, result.get('content_box'))
+            result = detection.apply_track_tags(result, tracks)
+        except Exception as exc:
+            failed += 1
+            print(f"  {clip['name']}: failed: {exc}", flush=True)
+            continue
+        _write_json(_detector_path(data, pool, clip['name']),
+                    {**{key: result.get(key) for key in DETECTOR_FIELDS}, 'weights': Path(weights).name})
+        print(f"  {clip['name']}: done", flush=True)
+    if failed:
+        print(f'{failed} of {len(todo)} clips failed; run the same command again to retry them')
+    return 1 if failed else 0
+
+
 # --- The judging sheet ------------------------------------------------------
 
 def statements(text: str) -> list[str]:
@@ -282,6 +344,9 @@ def sheet(data: Path, nexar_dir: Path, pool: str) -> int:
     if not records:
         raise SystemExit(f'no answers for the {pool} pool yet, or only ones made with older settings: '
                          f'run `run --pool {pool}` first')
+    detector = detector_records(data, pool, [clip['name'] for clip in clips])
+    if detector:
+        records[DETECTOR] = detector
     for model_name, answers in records.items():
         print(f'{model_name}: {len(answers)} of {len(clips)} clips run')
 
@@ -339,7 +404,7 @@ def _check_rows(path: Path, rows: list[dict]) -> int:
     empty = 0
     for number, row in enumerate(rows, start=2):
         row['verdict'], row['forbidden'] = row['verdict'].lower(), row['forbidden'].lower()
-        if row['model'] not in narrative.MODELS:
+        if row['model'] not in (*narrative.MODELS, DETECTOR):
             raise SystemExit(f'{path}: row {number}: unknown model')
         if row['verdict'] and row['verdict'] not in VERDICTS:
             raise SystemExit(f'{path}: row {number}: verdict must be one of {", ".join(VERDICTS)}')
@@ -375,16 +440,19 @@ def published_rows(rows: list[dict], records: list[dict]) -> tuple[list[dict], i
 def _table_row(pool: str, model_name: str, text: str, clips_with_text: int, rows: list[dict],
                records: list[dict]) -> str:
     verdicts = Counter(row['verdict'] for row in rows)
-    load = [float(record['load_seconds']) for record in records]
-    generate = [float(record['generate_seconds']) for record in records]
+    costs = ['n/a'] * 4   # the detector runs in every job anyway
+    if model_name != DETECTOR:
+        load = [float(record['load_seconds']) for record in records]
+        generate = [float(record['generate_seconds']) for record in records]
+        costs = [f'{statistics.median(load):.1f}', f'{statistics.median(generate):.1f}',
+                 f'{statistics.median(map(sum, zip(load, generate))):.1f}',
+                 f"{max(float(record['peak_gb']) for record in records):.1f}"]
     cells = [
         pool, model_name, text, len(records), clips_with_text, len(rows),
         verdicts['true'], verdicts['false'], verdicts['unsure'],
         f"{100 * (verdicts['false'] + verdicts['unsure']) / len(rows):.1f}%" if rows else 'n/a',
         sum(1 for row in rows if row['forbidden'] == 'yes'),
-        f'{statistics.median(load):.1f}', f'{statistics.median(generate):.1f}',
-        f'{statistics.median(map(sum, zip(load, generate))):.1f}',
-        f"{max(float(record['peak_gb']) for record in records):.1f}",
+        *costs,
     ]
     return '| ' + ' | '.join(str(cell) for cell in cells) + ' |'
 
@@ -414,7 +482,11 @@ def score(data: Path, results: Path) -> int:
 
     lines = ['| ' + ' | '.join(TABLE_COLUMNS) + ' |', '|' + '---|' * len(TABLE_COLUMNS)]
     for pool in judged:
-        records = _records(data, pool, _read_json(data / pool / PICKED) or [])
+        names = _read_json(data / pool / PICKED) or []
+        records = _records(data, pool, names)
+        detector = detector_records(data, pool, names)
+        if records and detector:
+            records[DETECTOR] = detector
         expected = Counter((model_name, name, statement) for model_name, answers in records.items()
                            for name, record in answers.items() for statement in statements(record['raw_text']))
         if not records or expected != Counter(_statement_key(row) for row in rows[pool]):
@@ -423,6 +495,9 @@ def score(data: Path, results: Path) -> int:
             own = [row for row in rows[pool] if row['model'] == model_name]
             answered = list(answers.values())
             with_text = sum(1 for record in answered if statements(record['raw_text']))
+            if model_name == DETECTOR:
+                lines.append(_table_row(pool, model_name, 'in view', with_text, own, answered))
+                continue
             published, kept = published_rows(own, answered)
             lines.append(_table_row(pool, model_name, 'raw', with_text, own, answered))
             lines.append(_table_row(pool, model_name, 'published', kept, published, answered))
@@ -436,13 +511,15 @@ def score(data: Path, results: Path) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('run', 'sheet', 'score'))
+    parser.add_argument('command', choices=('detect', 'run', 'sheet', 'score'))
     parser.add_argument('--model', choices=tuple(narrative.MODELS), help='run: the model to run')
-    parser.add_argument('--pool', choices=POOLS, help='run/sheet: which half of the clips')
+    parser.add_argument('--weights', default=detection.DEFAULT_MODEL,
+                        help='detect: the detector weights (default: detect-2.0.pt in the analyzer folder)')
+    parser.add_argument('--pool', choices=POOLS, help='detect/run/sheet: which half of the clips')
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA,
                         help=f'working folder, outside the repo (default {DEFAULT_DATA})')
     parser.add_argument('--nexar', type=Path, default=nexar.DEFAULT_DATA,
-                        help=f'run/sheet: Nexar data folder (default {nexar.DEFAULT_DATA})')
+                        help=f'detect/run/sheet: Nexar data folder (default {nexar.DEFAULT_DATA})')
     parser.add_argument('--results', type=Path, default=DEFAULT_RESULTS,
                         help=f'score: file whose table is rewritten (default {DEFAULT_RESULTS})')
     args = parser.parse_args(argv)
@@ -452,6 +529,8 @@ def main(argv=None) -> int:
         parser.error('run needs --model')
 
     data = check_data(args.data)
+    if args.command == 'detect':
+        return detect(data, args.nexar, args.pool, args.weights)
     if args.command == 'run':
         return run(data, args.nexar, args.pool, args.model)
     if args.command == 'sheet':

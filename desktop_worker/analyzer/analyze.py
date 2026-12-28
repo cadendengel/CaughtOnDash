@@ -120,7 +120,7 @@ def summary_stage(story: _Guarded | None, metadata: dict, started: float, log=lo
                     log('Summary sentences dropped by rule: ' + ', '.join(item['rule'] for item in dropped))
                 if text:
                     return text
-                reason = 'too few sentences passed the rules'
+                reason = 'no sentence passed the rules'
             reason = reason or 'model not available'
     except Exception as exc:
         reason = str(exc) or type(exc).__name__
@@ -558,7 +558,9 @@ def main(argv: list[str]) -> int:
     # Public, so only where the text came from: a reason such as a dropped
     # crash sentence would give away what stays private.
     if text:
-        summary = text
+        # The model writes about the road, light and weather only; what was in
+        # view is the detector's to say.
+        summary = ' '.join(filter(None, [text, detection.in_view(result)]))
         metadata['summary'] = {'source': 'model', 'model': narrative.CHOSEN_MODEL}
     else:
         metadata['summary'] = {'source': 'template'}
