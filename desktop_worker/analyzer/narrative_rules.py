@@ -13,6 +13,10 @@ MAX_SENTENCES = 4
 
 _PERSON_NOUN = (r'(?:person|people|pedestrians?|cyclists?|drivers?|bicyclists?|bikers?|motorcyclists?|riders?'
                 r'|passengers?)')
+# 'older', 'young' and 'younger' also describe trees and buildings, so they count only with a person.
+_AGED_NOUN = (r'(?:' + _PERSON_NOUN + r'|individuals?|famil(?:y|ies)|students?|workers?|officers?|joggers?'
+              r'|runners?|walkers?|skateboarders?)')
+_AGE_WORD = r'(?:older|young|younger)'
 _COLOUR = r'(?:black|white|brown|yellow|red|blue|green|gr[ae]y|orange|pink|purple|tan|beige|dark|light|bright)'
 _VEHICLE = (r'(?:car|truck|van|suv|sedan|vehicle|pickup|hatchback|coupe|wagon|bus|taxi|lorry|minivan|jeep'
             r'|bike|bicycle|motorcycle|scooter)')
@@ -38,8 +42,10 @@ _WORDS = {
         r'\w+(?:man|men|woman|women)(?<!human)(?<!german)(?<!roman)',
         # Age
         r'child|children|kids?|baby|babies|toddlers?|infants?|teens?|teenagers?|teenaged?',
-        r'adults?|seniors?|elderly|older|young|younger|youths?|juveniles?|minors|schoolchildren|schoolkids?',
+        r'adults?|seniors?|elderly|youths?|juveniles?|minors|schoolchildren|schoolkids?',
         r'middle[- ]aged|aged|years?[- ]old|in (?:his|her|their) (?:\d0s|twenties|thirties|forties|fifties)',
+        _AGE_WORD + r'(?=(?:[- ]looking)? ' + _AGED_NOUN + r'\b)',
+        _AGED_NOUN + r' (?:is|are|looks?|appears?) (?:(?:very|quite|fairly|rather|much) )?' + _AGE_WORD,
         r'old(?= ' + _PERSON_NOUN + r')|(?:tall|short|large|big|small|heavy)(?= ' + _PERSON_NOUN + r')',
         # Looks
         r'tall|heavy[- ]?set|overweight|obese|skinny|slim|slender|stocky|muscular|bald|balding',

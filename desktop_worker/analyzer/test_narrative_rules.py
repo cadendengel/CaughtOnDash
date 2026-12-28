@@ -34,6 +34,13 @@ FORBIDDEN = {
         'The driver yells at the van.',
         'A pedestrian is yelling.',
         'A pedestrian in yellow steps out.',
+        'A younger person waits.',
+        'An older driver sits in the car.',
+        'Young people stand on the sidewalk.',
+        'A young-looking cyclist rides past.',
+        'A young jogger passes the car.',
+        'The driver is young.',
+        'The riders look quite young.',
     ],
     'fault': [
         'The other car is at fault.',
@@ -118,6 +125,10 @@ KEPT = [
     'The road has a double yellow line.',
     'A yellow school bus stops ahead.',
     'The traffic light changes from yellow to red.',
+    'Older brick buildings line the street.',
+    'Young trees grow along the kerb.',
+    'A row of younger trees stands behind the fence.',
+    'People walk past the young trees.',
 ]
 
 
