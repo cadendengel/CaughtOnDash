@@ -122,18 +122,6 @@ Analyzer CI runs an older Python than the local analyzer venv: Path.read_text(ne
 
 *2026-12-18, from FAC-446, approved in the Inbox.*
 
-## Symptom: an eval cache keyed on `analyze.py --version` mixes versions. Cause: since FAC...
-
-Symptom: an eval cache keyed on `analyze.py --version` mixes versions. Cause: since FAC-449 analyze.py's --version prints detect-X+badas-open but results made without BADAS-Open (--no-detect, no CUDA, no badas package) report the base version detect-X in metadata.analyzer_version. Fix: key caches on the version each result reports, never on --version alone.
-
-*2026-12-18, from FAC-445, approved in the Inbox.*
-
-## Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS risk m...
-
-Symptom: a cache keyed by analyzer version never hits on hosts without the BADAS risk model. Cause: analyze.py --version prints detect-X+badas-open, but results made without the model (no CUDA or badas, or --no-detect) report the base version detect-X, so the folder written to and the folder looked up in differ. Fix: write and look up with the same key, the version the host will report, found from `analyze.py --risk-check` (base version when it prints unavailable) before any clip runs.
-
-*2026-12-18, from FAC-445, approved in the Inbox.*
-
 ## Symptom: an analyzer test that mocks <module>.subprocess.run fails with KeyError or odd...
 
 Symptom: an analyzer test that mocks <module>.subprocess.run fails with KeyError or odd output from platform.py. Cause: the mock replaces subprocess.run for the whole process, and on Windows with Python 3.11 a lazy `np.testing` import calls platform.machine(), which runs a program. Fix: import from numpy.testing at the top of the test file.
@@ -303,3 +291,9 @@ Symptom: a weakref test in the analyzer says the detection model is still alive 
 Symptom: in a factory session on Windows a Python program (model load, large download) ends with exit code 1 and no traceback or event log entry. Cause: [machine] session_memory_gb (auto = 15% of the PC's memory, about 4.7 GB on main-pc) stops the largest program a session started, and Windows counts CUDA allocations as private memory one for one; torch with CUDA started already takes about 1.7 GB. Fix: do not work around it; a card that loads a model over about 2.5 GB needs a person to raise session_memory_gb on that PC first. Run large downloads one at a time with max_workers=1.
 
 *2026-12-27, from FAC-1372.*
+
+## Symptom: an eval cache keyed on `analyze.py --version` mixes versions, or never hits on...
+
+Symptom: an eval cache keyed on `analyze.py --version` mixes versions, or never hits on hosts without the BADAS risk model. Cause: since FAC-449 analyze.py's --version prints detect-X+badas-open, but results made without BADAS-Open (--no-detect, no CUDA, no badas package) report the base version detect-X in metadata.analyzer_version, so the folder written to and the folder looked up in differ. Fix: key caches on the version each result reports, never on --version alone. Write and look up with the same key, the version the host will report, found from `analyze.py --risk-check` (base version when it prints unavailable) before any clip runs.
+
+*2026-12-18, from FAC-445, added to on 2026-12-28.*
