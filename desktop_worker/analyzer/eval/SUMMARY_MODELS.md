@@ -69,7 +69,10 @@ were run and judged before the next change.
 | 2 | 33 | 3 | 2 | 15.2% | 20 | never say wet, dry or elevated |
 | 3 | 36 | 1 | 4 | 13.9% | 20 | no bridges or overpasses, nothing on the sun's height or the strength of the light, "clear" only for a sky without cloud or haze |
 
-The word list was written before the first answer was read and not changed after.
+The word list was written before the first answer was read. After the third attempt
+it was extended with more words for vehicles, people and events that a review found
+missing, none of them taken from the answers. The longer list drops no further
+sentence of any of the three attempts, so every number here stays the same.
 
 ### Kinds of mistakes
 
