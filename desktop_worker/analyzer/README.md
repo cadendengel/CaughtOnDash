@@ -388,9 +388,10 @@ moment. The curve is private, never in the published metadata.
 ## Summary model (optional)
 
 A vision-language model that runs on this host and describes a clip in 2 to 4
-sentences, from up to 16 still frames (`narrative.py`). No model is chosen yet
-(`narrative.CHOSEN_MODEL` is `None`), so published summaries are unchanged. It
-is not installed in CI.
+sentences, from up to 16 still frames (`narrative.py`). No model is chosen
+(`narrative.CHOSEN_MODEL` is `None`), because none has passed the bar yet: see
+[eval/SUMMARY_MODELS.md](eval/SUMMARY_MODELS.md). Published summaries are
+unchanged. It is not installed in CI.
 
 **When a model is chosen**, `analyze.py` samples its frames in the one decode
 pass and asks it last, after it has let go of the detection model, so the two

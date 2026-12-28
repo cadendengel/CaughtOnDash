@@ -1,7 +1,7 @@
 """A short written summary from a vision-language model that runs on this host.
 
-The model is optional, and none is chosen yet (CHOSEN_MODEL is None): the three
-candidates in MODELS are compared with eval/summaries.py first. `import
+The model is optional, and none is chosen (CHOSEN_MODEL is None): the one candidate
+of MODELS measured so far missed the bar (eval/SUMMARY_MODELS.md). `import
 narrative` needs only the standard library and detection.py (which imports no
 numpy, cv2 or torch at module level): torch and transformers are imported
 inside load_model only, so CI and hosts without requirements-summary.txt are

@@ -62,9 +62,11 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_load_without_a_chosen_model(self):
-        self.assertIsNone(narrative.CHOSEN_MODEL)
-        with _modules(None, None):
+        with mock.patch.object(narrative, 'CHOSEN_MODEL', None), _modules(None, None):
             self.assertEqual(narrative.load_model(), (None, 'no summary model chosen'))
+
+    def test_chosen_model_is_none_or_a_candidate(self):
+        self.assertIn(narrative.CHOSEN_MODEL, (None, *narrative.MODELS))
 
     def test_load_uses_the_chosen_model(self):
         with mock.patch.object(narrative, 'CHOSEN_MODEL', 'gemma-4-e4b'), \
