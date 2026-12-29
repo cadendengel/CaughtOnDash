@@ -6,6 +6,7 @@ to the fields that matter.
 """
 
 import unittest
+from unittest import mock
 
 import evidence
 
@@ -80,6 +81,23 @@ class ProvenanceTests(unittest.TestCase):
             self.assertEqual(evidence.provenance('x.mp4')['available'], False)
         finally:
             evidence.run_ffprobe = original
+
+
+class StoredRouteTests(unittest.TestCase):
+    def collect(self, **route_read):
+        with mock.patch.object(evidence, 'run_ffprobe', return_value=None), \
+                mock.patch.object(evidence.route, 'read', **route_read):
+            return evidence.collect('x.mp4', {}, None)[0]['provenance']
+
+    def test_the_route_is_kept_when_ffprobe_is_missing(self):
+        provenance = self.collect(return_value={'status': 'none'})
+        self.assertFalse(provenance['available'])
+        self.assertEqual(provenance['route'], {'status': 'none'})
+
+    def test_a_crash_leaves_the_rest_of_the_provenance(self):
+        provenance = self.collect(side_effect=RuntimeError('boom'))
+        self.assertFalse(provenance['available'])
+        self.assertNotIn('route', provenance)
 
 
 class ContactSheetLayoutTests(unittest.TestCase):
