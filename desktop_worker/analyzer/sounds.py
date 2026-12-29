@@ -42,6 +42,10 @@ CLASSES = {
 }
 
 
+# The sounds that passed the trial; the others are never reported.
+NAMED = ('siren',)
+
+
 # --- Pure naming ------------------------------------------------------------
 
 def named_runs(windows: list, sound: str) -> list[list[tuple[float, float]]]:
@@ -123,3 +127,17 @@ def scores(model, samples) -> list[list]:
             windows.append([start, {sound: round(max(row[i] for i in numbers), 4)
                                     for sound, numbers in CLASSES.items()}])
     return windows
+
+
+def find(path: str) -> dict:
+    """The private result: {'available': True, 'items': [...]}, or why there is none.
+
+    An error in the model propagates; analyze.sounds_stage reports it.
+    """
+    model, reason = load_model()
+    if model is None:
+        return {'available': False, 'reason': reason}
+    samples = moments.read_audio(path, RATE)
+    if samples is None or not len(samples):
+        return {'available': False, 'reason': 'no sound could be read'}
+    return {'available': True, 'items': name_sounds(scores(model, samples), NAMED)}

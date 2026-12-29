@@ -66,6 +66,18 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent).returncode, 0)
 
 
+class FindTests(unittest.TestCase):
+    def test_only_sounds_that_passed_the_trial_are_reported(self):
+        scored = [[0, dict.fromkeys(sounds.CLASSES, 0.9)]]
+        with mock.patch.object(sounds, 'load_model', return_value=(object(), None)), \
+                mock.patch.object(moments, 'read_audio', return_value=[0.0]) as read, \
+                mock.patch.object(sounds, 'scores', return_value=scored):
+            found = sounds.find('clip.mp4')
+        read.assert_called_once_with('clip.mp4', sounds.RATE)
+        self.assertTrue(found['available'])
+        self.assertEqual({item['sound'] for item in found['items']}, set(sounds.NAMED))
+
+
 class ReadAudioTests(unittest.TestCase):
     def test_the_rate_is_16_khz_unless_asked_for(self):
         done = mock.Mock(returncode=0, stdout=b'\0' * 8)
