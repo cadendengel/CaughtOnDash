@@ -297,3 +297,39 @@ Symptom: in a factory session on Windows a Python program (model load, large dow
 Symptom: an eval cache keyed on `analyze.py --version` mixes versions, or never hits on hosts without the BADAS risk model. Cause: since FAC-449 analyze.py's --version prints detect-X+badas-open, but results made without BADAS-Open (--no-detect, no CUDA, no badas package) report the base version detect-X in metadata.analyzer_version, so the folder written to and the folder looked up in differ. Fix: key caches on the version each result reports, never on --version alone. Write and look up with the same key, the version the host will report, found from `analyze.py --risk-check` (base version when it prints unavailable) before any clip runs.
 
 *2026-12-18, from FAC-445, added to on 2026-12-28.*
+
+## Symptom: a vision-language model loads in 4-bit on Windows, but its first generate call...
+
+Symptom: a vision-language model loads in 4-bit on Windows, but its first generate call takes 8 GB or more extra and is stopped or runs out of memory. Cause: Windows torch builds have no flash attention, transformers passes enable_gqa=True when there is no attention mask, the memory-efficient backend refuses that, and torch's default order tries the math backend before cuDNN. Fix: wrap generate in torch.nn.attention.sdpa_kernel([FLASH_ATTENTION, EFFICIENT_ATTENTION, CUDNN_ATTENTION, MATH], set_priority=True). To diagnose it safely, call torch.cuda.set_per_process_memory_fraction first, so torch raises a readable error instead of the session limit stopping the program.
+
+*2026-12-28, from FAC-1372.*
+
+## Symptom: a 4-bit model load with transformers 5.27.1 on Windows goes over the session m...
+
+Symptom: a 4-bit model load with transformers 5.27.1 on Windows goes over the session memory limit at the first tensors, although the finished model would fit. Cause: weights quantized on load are already read one after the other (HF_DEACTIVATE_ASYNC_LOAD changes nothing), but caching_allocator_warmup first reserves the whole model size on the card, and the read buffers of the largest tensor most likely come on top. Fix: to test whether a model fits, replace transformers.modeling_utils.caching_allocator_warmup with a no-op in a scratch script (Qwen3.5-9B: 9.6 GB instead of 13.0 GB) and leave several GB for answering. Quantizing on the CPU and then moving the model to the card does not help: Qwen3-VL-8B was stopped at its first answer that way.
+
+*2026-12-28, from FAC-1372.*
+
+## Symptom: a vision-language model starts making a claim more often after the prompt says...
+
+Symptom: a vision-language model starts making a claim more often after the prompt says to make it only when clearly visible (Qwen3-VL-8B called 5 dry roads wet and 3 roads elevated). Cause: naming the attribute in the prompt suggests it. Fix: forbid the attribute outright ('Do not say whether the road is wet, dry or elevated') or do not mention it; in FAC-1425 that cut false or unsure statements from 27.0% to 15.2%.
+
+*2026-12-28, from FAC-1425.*
+
+## Symptom: narrative_rules.clean passes its tests but a reviewer finds forbidden sentence...
+
+Symptom: narrative_rules.clean passes its tests but a reviewer finds forbidden sentences it keeps (moped, motorists, parade). Cause: the rule is a list of forbidden words and its tests reuse the words of the list. Fix: before handing off, probe clean() with 20 to 30 sentences whose words were not taken from the list, covering vehicles, people, animals, signs and events, add the misses by whole group, and compare old and new clean() on the kept answers in ~/datasets/summaries* to show whether the results move.
+
+*2026-12-28, from FAC-1425.*
+
+## Symptom: narrowing a banned word in desktop_worker/analyzer/narrative_rules.py to 'only...
+
+Symptom: narrowing a banned word in desktop_worker/analyzer/narrative_rules.py to 'only next to a person noun' lets many descriptions of people through (young passerby, the driver, who is young). Cause: the ways to describe a person cannot be listed completely. Fix: keep the word banned and exempt only listed harmless scenery phrases (_AGED_SCENERY), with near-misses such as 'older truck driver' in FORBIDDEN and the scenery sentences in KEPT.
+
+*2026-12-28, from FAC-1430.*
+
+## Symptom: Qwen3.5-9B in 4-bit loads on main-pc (peak 14.2 GB private, then about 9.6 GB)...
+
+Symptom: Qwen3.5-9B in 4-bit loads on main-pc (peak 14.2 GB private, then about 9.6 GB) but jumps to at least 17.1 GB private and 15.7 GB in use on the card within about 4 seconds of its first 16-frame answer. Cause: the extra memory is taken during generation, not loading, so a successful load does not show that it fits. Fix: do not plan another run of it with the current loader and frame count under a 16 GB limit; read PeakPageFileUsage from Win32_Process about once a second to catch the true peak of a model process.
+
+*2026-12-28, from FAC-1433.*
