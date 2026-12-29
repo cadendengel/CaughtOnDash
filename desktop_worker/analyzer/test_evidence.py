@@ -126,6 +126,9 @@ class ContactSheetLayoutTests(unittest.TestCase):
     def test_timestamps(self):
         self.assertEqual(evidence.format_timestamp(25.1), '0:25.1')
         self.assertEqual(evidence.format_timestamp(61.0), '1:01.0')
+        self.assertEqual(evidence.format_timestamp(59.96), '1:00.0')
+        self.assertEqual(evidence.format_timestamp(299.96), '5:00.0')
+        self.assertEqual(evidence.format_timestamp(59.94), '0:59.9')
 
 
 if __name__ == '__main__':

@@ -193,7 +193,7 @@ def grid_shape(tiles: int, max_columns: int = 6) -> tuple[int, int]:
 
 
 def format_timestamp(seconds: float) -> str:
-    minutes, secs = divmod(seconds, 60)
+    minutes, secs = divmod(round(seconds, 1), 60)   # before splitting, or 59.96 reads 0:60.0
     return f'{int(minutes)}:{secs:04.1f}'
 
 

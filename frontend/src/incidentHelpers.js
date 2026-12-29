@@ -60,7 +60,8 @@ export const mapLinks = (lat, lon) => [
 export const formatScore = (score) => (Number.isFinite(Number(score)) ? Number(score).toFixed(2) : '--')
 
 export const formatSeconds = (seconds) => {
-  const total = Number(seconds) || 0
+  // Round before splitting, or 59.96 reads as 0:60.0.
+  const total = Number((Number(seconds) || 0).toFixed(1))
   const minutes = Math.floor(total / 60)
   const rest = (total - minutes * 60).toFixed(1).padStart(4, '0')
   return `${minutes}:${rest}`

@@ -2,7 +2,7 @@ import { expect, vi, describe, it } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 
 import IncidentReport from '../IncidentReport'
-import { LOOKUPS } from '../incidentHelpers'
+import { LOOKUPS, formatSeconds } from '../incidentHelpers'
 
 // Shaped like the 2026-09-26 case: one moment with its overlay reading, one
 // photo whose plate came back "S39 SCA" with the fourth character in doubt.
@@ -410,4 +410,10 @@ describe('Route stored in the file', () => {
       const section = await show(provenance)
       expect(within(section).getByText(/has not been checked for a route yet/)).toBeTruthy()
     })
+})
+
+describe('formatSeconds', () => {
+  it('rounds a time just under a minute up to the minute', () => {
+    expect([59.94, 59.96, 299.96].map(formatSeconds)).toEqual(['0:59.9', '1:00.0', '5:00.0'])
+  })
 })
