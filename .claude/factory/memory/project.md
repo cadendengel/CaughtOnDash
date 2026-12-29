@@ -15,3 +15,9 @@ Under QA the frontend never renders any screen without VITE_CLERK_PUBLISHABLE_KE
 To exercise database-outage behaviour locally without touching Supabase, run daphne directly (not runserver, which quits on its migration check) with DATABASE_URL set to a Postgres address that never answers so the connection times out; for comparison, the parent build can be extracted with `git archive <sha> backend | tar -x -C <run folder>`.
 
 *2026-12-29, from FAC-168.*
+
+## Signed-in screens can be driven locally without a Clerk key: run Vite with VITE_DEV_AUT...
+
+Signed-in screens can be driven locally without a Clerk key: run Vite with VITE_DEV_AUTH_USER_ID=<id> and VITE_API_BASE=http://127.0.0.1:<backend port> (use 127.0.0.1, not localhost: localhost waits on IPv6 for every request on Windows). Playwright screenshots can only be saved under the checkout's .playwright-mcp folder (gitignored); copy them out. Backend tests in a backend-only copy fail tests_uptime_check because it needs .github/scripts, so run the suite in the checkout.
+
+*2026-12-29, from FAC-183.*
