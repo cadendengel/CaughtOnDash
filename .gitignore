@@ -64,6 +64,9 @@ desktop_worker/src/*/appsettings.*.json
 # Model weights, downloaded on first run into the analyzer working directory
 desktop_worker/analyzer/*.pt
 
+# ExifTool, installed on each worker host (see the analyzer README)
+desktop_worker/analyzer/exiftool/
+
 # TensorRT engines are built per GPU and TensorRT version on the worker host
 desktop_worker/analyzer/*.engine
 desktop_worker/analyzer/*.engine.failed

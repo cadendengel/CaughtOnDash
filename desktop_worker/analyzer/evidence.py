@@ -20,6 +20,8 @@ import shutil
 import subprocess
 from datetime import datetime
 
+import route
+
 # Container tags worth keeping. Most are Apple's: phones write these, dashcams
 # mostly do not, which is itself the signal.
 PROVENANCE_TAGS = (
@@ -309,6 +311,10 @@ def collect(path: str, metadata: dict, out_dir: str | None, log=lambda message: 
     pass (analyze.py); given, the sheet is built from them with no decode.
     """
     private = {'provenance': provenance(path)}
+    try:
+        private['provenance']['route'] = route.read(path, log=log)
+    except Exception as exc:
+        log(f'Stored route skipped: {type(exc).__name__}')
     artifacts = []
 
     if out_dir:
