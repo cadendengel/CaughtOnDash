@@ -7,13 +7,16 @@ from apps.videos.models import Video, Worker
 
 
 def _video_urls(video) -> dict:
-    """The video's playback and thumbnail URLs, signed when its media is private.
+    """Links to the uploaded video and its thumbnail, signed when they are private.
+
+    The original, not the visitors' copy: the analysis and the custody check
+    are about the file that was uploaded.
 
     Uses urls the view already signed in one batch (video.media_urls) when
     present, so a long list makes one signing request rather than one per row.
     Always strings, never None: the desktop worker's models expect strings.
     """
-    return getattr(video, 'media_urls', None) or media_urls(video)
+    return getattr(video, 'media_urls', None) or media_urls(video, original=True)
 
 
 class WorkerStatusSerializer(serializers.ModelSerializer):

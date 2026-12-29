@@ -1,7 +1,8 @@
 """A video's files move between buckets when its visibility crosses public versus private.
 
 relocate_media moves the video, then the poster, and saves the row only after
-the video move succeeded. The owner PATCH calls it and answers 502 if it fails;
+the video move succeeded. The owner PATCH uses it and answers 502 if it fails;
+only a visitor's copy ever moves to the public bucket (see tests_visitor_copies).
 move_private_media applies it to rows saved before the private bucket existed.
 apps.storage.move_object and the signing call are mocked throughout.
 """
@@ -56,9 +57,10 @@ class _StoragePatched:
         return video
 
     def private_video(self, visibility='private'):
+        """A video whose copy for visitors is in the private bucket."""
         video = Video.objects.create(
             owner_clerk_user_id=OWNER, title='Clip', status='ready', visibility=visibility,
-            media_bucket='private')
+            media_bucket='private', original_object_path='videos/original.mp4', copy_status='ready')
         video.video_object_path = f'videos/{video.id}/a.mp4'
         video.poster_object_path = f'videos/{video.id}/poster.jpg'
         video.save(update_fields=['video_object_path', 'poster_object_path'])
@@ -84,8 +86,8 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
         video.refresh_from_db()
         self.assertEqual(video.visibility, 'private')
         self.assertEqual(video.media_bucket, 'private')
-        self.assertEqual(video.video_object_path, f'videos/{video.id}/a.mp4')
-        self.assertEqual(video.poster_object_path, f'videos/{video.id}/poster.jpg')
+        self.assertEqual(video.original_object_path, f'videos/{video.id}/a.mp4')
+        self.assertEqual(video.original_poster_path, f'videos/{video.id}/poster.jpg')
         self.assertEqual(video.playback_url, '')
         self.assertEqual(video.thumbnail_url, '')
 
@@ -105,7 +107,7 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
         self.assertEqual(self.move.call_args_list[0], mock.call(
             'videos', f'{video.id}/stored.mp4', PRIVATE_BUCKET, f'videos/{video.id}/stored.mp4'))
         video.refresh_from_db()
-        self.assertEqual(video.video_object_path, f'videos/{video.id}/stored.mp4')
+        self.assertEqual(video.original_object_path, f'videos/{video.id}/stored.mp4')
 
     def test_paths_read_from_urls_keep_hash_question_mark_and_percent_codes(self):
         # public_object_url writes the object path raw, so the URL text after the
@@ -125,8 +127,8 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
                               f'videos/{video.id}/{name}.jpg'),
                 ])
                 video.refresh_from_db()
-                self.assertEqual(video.video_object_path, f'videos/{video.id}/{name}')
-                self.assertEqual(video.poster_object_path, f'videos/{video.id}/{name}.jpg')
+                self.assertEqual(video.original_object_path, f'videos/{video.id}/{name}')
+                self.assertEqual(video.original_poster_path, f'videos/{video.id}/{name}.jpg')
 
     def test_making_a_private_video_public_moves_it_back(self):
         video = self.private_video()
@@ -211,8 +213,8 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
         self.assertEqual(response.status_code, 200)
         video.refresh_from_db()
         self.assertEqual(video.media_bucket, 'private')
-        self.assertEqual(video.video_object_path, f'videos/{video.id}/a.mp4')
-        self.assertEqual(video.poster_object_path, '')
+        self.assertEqual(video.original_object_path, f'videos/{video.id}/a.mp4')
+        self.assertEqual(video.original_poster_path, '')
         self.assertEqual(video.thumbnail_url, '')
 
     def test_changes_that_do_not_cross_make_no_storage_call(self):
@@ -256,13 +258,13 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
                 self.assertEqual((video.media_bucket, video.playback_url), ('public', url))
         self.move.assert_not_called()
 
-    def test_a_pre_private_bucket_private_video_made_public_makes_no_request(self):
+    def test_a_pre_private_bucket_private_video_made_public_moves_its_original_away(self):
         video = self.public_video(visibility='private')
-        url = video.playback_url
         self.assertEqual(self.patch(video, {'visibility': 'public'}).status_code, 200)
+        self.assertEqual(self.move.call_args_list[0], mock.call(
+            'videos', f'{video.id}/a.mp4', PRIVATE_BUCKET, f'videos/{video.id}/a.mp4'))
         video.refresh_from_db()
-        self.assertEqual((video.media_bucket, video.playback_url), ('public', url))
-        self.move.assert_not_called()
+        self.assertEqual((video.media_bucket, video.playback_url, video.copy_status), ('public', '', 'pending'))
 
 
 class MovePrivateMediaCommandTests(_StoragePatched, TestCase):

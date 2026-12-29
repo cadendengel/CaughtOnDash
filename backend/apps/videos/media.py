@@ -1,6 +1,12 @@
 """The playback and thumbnail URLs to send for a video.
 
-A video's files sit either in the public bucket, where playback_url and
+Two files can belong to a video. playback_url, thumbnail_url, media_bucket and
+the *_object_path fields name what a visitor gets: the copy made for them.
+original_object_path and original_poster_path name the uploaded file, which is
+always private. Rows saved before copies existed have no original_object_path:
+their visitor fields still name the uploaded file.
+
+A visitor's files sit either in the public bucket, where playback_url and
 thumbnail_url are lasting links, or in the private video bucket, where only
 the object paths are stored and links are signed each time a video is sent
 out. A stored signed URL would expire, so none is ever saved.
@@ -32,6 +38,29 @@ def is_private_media(row) -> bool:
     return _field(row, 'media_bucket') == PRIVATE
 
 
+def has_visitor_file(row) -> bool:
+    """True when the row names a file that visitors may be sent."""
+    return bool(_field(row, 'playback_url') or _field(row, 'video_object_path'))
+
+
+def is_preparing(row) -> bool:
+    """True when visitors may see the video but its copy does not exist yet."""
+    return bool(
+        _field(row, 'original_object_path')
+        and not has_visitor_file(row)
+        and _field(row, 'visibility') in ('public', 'unlisted')
+    )
+
+
+def _private_paths(row, original: bool) -> tuple[str, str] | None:
+    """(video, poster) in the private bucket, or None when the row's links are public."""
+    if original and _field(row, 'original_object_path'):
+        return _field(row, 'original_object_path'), _field(row, 'original_poster_path') or ''
+    if is_private_media(row):
+        return _field(row, 'video_object_path') or '', _field(row, 'poster_object_path') or ''
+    return None
+
+
 def _public_urls(row) -> dict:
     return {
         'playback_url': _field(row, 'playback_url') or '',
@@ -39,8 +68,11 @@ def _public_urls(row) -> dict:
     }
 
 
-def media_urls_for_many(rows) -> dict[str, dict]:
+def media_urls_for_many(rows, *, original: bool = False) -> dict[str, dict]:
     """{str(row id): {'playback_url', 'thumbnail_url'}} for every row.
+
+    With original=True the links lead to the uploaded files: only for the
+    owner, an admin or the worker.
 
     All private rows are signed in one request; public rows make none. If
     signing fails, every private row gets '' for both URLs and a warning is
@@ -50,20 +82,16 @@ def media_urls_for_many(rows) -> dict[str, dict]:
     private_rows = []
     for row in rows:
         key = str(_field(row, 'id'))
-        if is_private_media(row):
-            private_rows.append((key, row))
+        paths = _private_paths(row, original)
+        if paths is not None:
+            private_rows.append((key, paths))
         else:
             result[key] = _public_urls(row)
 
     if not private_rows:
         return result
 
-    paths = []
-    for _key, row in private_rows:
-        for name in ('video_object_path', 'poster_object_path'):
-            path = _field(row, name) or ''
-            if path:
-                paths.append(path)
+    paths = [path for _key, pair in private_rows for path in pair if path]
 
     signed: dict[str, str] = {}
     if paths:
@@ -79,22 +107,20 @@ def media_urls_for_many(rows) -> dict[str, dict]:
             )
             signed = {}
 
-    for key, row in private_rows:
+    for key, (video_path, poster_path) in private_rows:
         result[key] = {
-            'playback_url': signed.get(_field(row, 'video_object_path') or '', ''),
-            'thumbnail_url': signed.get(_field(row, 'poster_object_path') or '', ''),
+            'playback_url': signed.get(video_path, ''),
+            'thumbnail_url': signed.get(poster_path, ''),
         }
     return result
 
 
-def media_urls(row) -> dict:
+def media_urls(row, *, original: bool = False) -> dict:
     """{'playback_url', 'thumbnail_url'} for one row; at most one signing request."""
-    if not is_private_media(row):
-        return _public_urls(row)
-    return media_urls_for_many([row])[str(_field(row, 'id'))]
+    return media_urls_for_many([row], original=original)[str(_field(row, 'id'))]
 
 
-def _own_public_path(url: str) -> str:
+def own_public_path(url: str) -> str:
     """The object path of `url` if it is in this project's public bucket, else ''."""
     base = (storage.SUPABASE_URL or '').rstrip('/')
     if not url or not base:
@@ -114,7 +140,7 @@ class MediaPathTooLong(ValueError):
     """A moved video's new path or URL would not fit its column; nothing was moved."""
 
 
-def _check_fits(video, values: dict) -> None:
+def check_fits(video, values: dict) -> None:
     """Raise MediaPathTooLong if any value is longer than its field's max_length."""
     for name, value in values.items():
         limit = video._meta.get_field(name).max_length
@@ -138,9 +164,14 @@ def relocate_media(video, to_private: bool) -> None:
     failed poster move is logged and the row forgets the poster. A row with
     no file yet only gets media_bucket set; a row whose playback_url is not
     in this project's public bucket is logged and left as it is.
+
+    An uploaded original never moves to the public bucket: only a row whose
+    file is a copy can be moved there.
     """
     if is_private_media(video) == to_private:
         return
+    if not to_private and has_visitor_file(video) and not video.original_object_path:
+        raise ValueError(f'Video {video.id}: its file is the uploaded original, which stays private')
 
     if to_private:
         src_bucket, dest_bucket = storage.SUPABASE_BUCKET, storage.SUPABASE_PRIVATE_VIDEO_BUCKET
@@ -148,13 +179,13 @@ def relocate_media(video, to_private: bool) -> None:
             video.media_bucket = PRIVATE
             video.save(update_fields=['media_bucket', 'updated_at'])
             return
-        video_src = video.video_object_path or _own_public_path(video.playback_url)
+        video_src = video.video_object_path or own_public_path(video.playback_url)
         if not video_src:
             logger.warning(
                 'Video %s was not moved: its playback_url is not in this project\'s public bucket', video.id,
             )
             return
-        poster_src = video.poster_object_path or _own_public_path(video.thumbnail_url)
+        poster_src = video.poster_object_path or own_public_path(video.thumbnail_url)
 
         def destination(path):
             return 'videos/' + path
@@ -182,7 +213,7 @@ def relocate_media(video, to_private: bool) -> None:
         planned['playback_url'] = storage.public_object_url(dest_bucket, video_dest)
         if poster_src:
             planned['thumbnail_url'] = storage.public_object_url(dest_bucket, destination(poster_src))
-    _check_fits(video, planned)
+    check_fits(video, planned)
 
     storage.move_object(src_bucket, video_src, dest_bucket, video_dest)
 

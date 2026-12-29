@@ -166,7 +166,7 @@ class ChainOfCustodyTests(TestCase):
         self.video = Video.objects.create(owner_clerk_user_id=OWNER, status='pending')
 
     def _upload(self, content):
-        with patch('apps.videos.views.upload_bytes_to_supabase', return_value='https://cdn.example.com/c.mp4'):
+        with patch('apps.videos.views.upload_private_bytes', return_value='https://cdn.example.com/c.mp4'):
             return self.client.post('/api/videos/upload/', {
                 'video_id': str(self.video.id),
                 'file': SimpleUploadedFile('dash.mp4', content, content_type='video/mp4'),
@@ -189,7 +189,7 @@ class ChainOfCustodyTests(TestCase):
         self.assertEqual(record.custody_status, 'unverified')
 
     def test_failed_storage_records_nothing(self):
-        with patch('apps.videos.views.upload_bytes_to_supabase', side_effect=RuntimeError('down')):
+        with patch('apps.videos.views.upload_private_bytes', side_effect=RuntimeError('down')):
             self.client.post('/api/videos/upload/', {
                 'video_id': str(self.video.id),
                 'file': SimpleUploadedFile('dash.mp4', self.CONTENT, content_type='video/mp4'),

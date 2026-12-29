@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from apps import storage
 from apps.incidents.models import EvidenceArtifact
-from apps.videos.media import is_private_media
+from apps.videos.media import is_private_media, own_public_path
 
 
 def storage_paths_for_video(video) -> tuple[list[str], list[str]]:
@@ -23,6 +23,7 @@ def storage_paths_for_video(video) -> tuple[list[str], list[str]]:
         )
         if path
     ]
+    public_paths += leftover_public_paths(video)
 
     private_paths = []
     for storage_path, preview_path in EvidenceArtifact.objects.filter(video=video).values_list(
@@ -34,11 +35,27 @@ def storage_paths_for_video(video) -> tuple[list[str], list[str]]:
 
 
 def private_media_paths(video) -> list[str]:
-    """The video file and poster in the private video bucket, for a private-media video."""
-    if not is_private_media(video):
-        return []
-    paths = (getattr(video, 'video_object_path', None), getattr(video, 'poster_object_path', None))
+    """The video's files in the private video bucket: the uploaded ones and a private copy."""
+    paths = [getattr(video, 'original_object_path', None), getattr(video, 'original_poster_path', None)]
+    if is_private_media(video):
+        paths += [getattr(video, 'video_object_path', None), getattr(video, 'poster_object_path', None)]
+    elif getattr(video, 'copy_attempts', 0) and not paths[0]:
+        # Making its first copy may have stopped after the original was put here.
+        for name, url in (('video_object_path', 'playback_url'), ('poster_object_path', 'thumbnail_url')):
+            path = getattr(video, name, None) or own_public_path(getattr(video, url, None))
+            paths.append('videos/' + path if path else None)
     return list(dict.fromkeys(path for path in paths if path))
+
+
+def leftover_public_paths(video) -> list[str]:
+    """Public objects a finished copy replaced and that are not known to be gone.
+
+    They were copied to the private bucket under 'videos/' and their own path.
+    """
+    if getattr(video, 'copy_status', '') != 'cleanup':
+        return []
+    paths = (video.original_object_path, video.original_poster_path)
+    return [path.removeprefix('videos/') for path in paths if path]
 
 
 def delete_video_storage(video) -> None:

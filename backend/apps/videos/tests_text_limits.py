@@ -101,7 +101,7 @@ class ManageLimitTests(TestCase):
             content_type='application/json', HTTP_X_CLERK_USER_ID=OWNER)
 
     def test_a_long_description_is_refused_and_nothing_from_the_request_is_saved(self):
-        with mock.patch('apps.videos.views.relocate_media') as relocate:
+        with mock.patch('apps.videos.views.set_visibility') as relocate:
             response = self.patch({
                 'description': 'd' * 5001, 'title': 'New', 'visibility': 'private', 'tags': ['night']})
         self.assertEqual(response.status_code, 400)

@@ -20,7 +20,7 @@ class UploadStorageFailureTests(TestCase):
             owner_clerk_user_id=OWNER, title='Clip', status='pending', visibility='public')
 
     def _upload(self, **storage):
-        with patch('apps.videos.views.upload_bytes_to_supabase', **storage):
+        with patch('apps.videos.views.upload_private_bytes', **storage):
             return self.client.post('/api/videos/upload/', {
                 'video_id': str(self.video.id),
                 'file': SimpleUploadedFile('dash.mp4', b'bytes', content_type='video/mp4'),

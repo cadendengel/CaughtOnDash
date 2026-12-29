@@ -1,7 +1,7 @@
-"""Private and unlisted uploads live in the private bucket and are served signed.
+"""Every upload lives in the private bucket and is served signed.
 
 A private or unlisted video stored in the public bucket was one guessable URL
-away. These pin where each upload goes, what the row records, and that every
+away, and a public one gave away what the camera wrote into it. These pin where each upload goes, what the row records, and that every
 endpoint returning a video sends signed links for private media -- the detail
 page, search, the worker API and its tables -- while the anonymous socket
 sends none at all. Storage is mocked throughout.
@@ -24,7 +24,9 @@ OWNER = 'user_owner'
 ADMIN = 'user_admin'
 WORKER_TOKEN = 'test-worker-token'
 PUBLIC_URL = 'https://project.supabase.co/storage/v1/object/public/videos'
-STORAGE_FIELDS = ('media_bucket', 'video_object_path', 'poster_object_path')
+STORAGE_FIELDS = (
+    'media_bucket', 'video_object_path', 'poster_object_path', 'original_object_path', 'original_poster_path',
+    'copy_status', 'copy_error')
 
 
 def _signed(path):
@@ -100,11 +102,10 @@ class _UploadHelpers:
             body['thumbnail'] = SimpleUploadedFile('poster.jpg', b'jpegbytes', content_type='image/jpeg')
         return self.client.post('/api/videos/upload/', body, HTTP_X_CLERK_USER_ID=OWNER)
 
-    def _upload(self, video, *, poster=True, private_side_effect=None, public_side_effect=None):
+    def _upload(self, video, *, poster=True, private_side_effect=None):
         with mock.patch('apps.videos.views.upload_private_bytes') as private_upload, \
-                mock.patch('apps.videos.views.upload_bytes_to_supabase') as public_upload:
+                mock.patch('apps.storage.upload_bytes_to_supabase') as public_upload:
             private_upload.side_effect = private_side_effect or (lambda path, *a, **k: path)
-            public_upload.side_effect = public_side_effect or (lambda path, *a, **k: f'{PUBLIC_URL}/{path}')
             response = self._post_upload(video, poster=poster)
         return response, private_upload, public_upload
 
@@ -128,11 +129,11 @@ class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
 
         video.refresh_from_db()
         self.assertEqual(video.media_bucket, 'private')
-        self.assertEqual(video.video_object_path, f'videos/{video.id}/dashcam.mp4')
-        self.assertEqual(video.poster_object_path, f'videos/{video.id}/poster.jpg')
-        self.assertEqual(video.playback_url, '')
-        self.assertEqual(video.thumbnail_url, '')
+        self.assertEqual(video.original_object_path, f'videos/{video.id}/dashcam.mp4')
+        self.assertEqual(video.original_poster_path, f'videos/{video.id}/poster.jpg')
+        self.assertEqual((video.video_object_path, video.playback_url, video.thumbnail_url), ('', '', ''))
         self.assertEqual(video.status, 'ready')
+        self.assertEqual(video.copy_status, '')  # nobody but the owner sees it
 
     def test_unlisted_upload_goes_to_the_private_bucket_too(self):
         video = self._pending_video('unlisted')
@@ -166,38 +167,35 @@ class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
         self.assertEqual(response.status_code, 200)
         private_upload.assert_called_once()
         video.refresh_from_db()
-        self.assertEqual(video.poster_object_path, '')
+        self.assertEqual(video.original_poster_path, '')
 
-    def test_public_upload_behaves_as_before_and_records_its_paths(self):
+    def test_public_upload_goes_to_the_private_bucket_and_waits_for_its_copy(self):
         video = self._pending_video('public')
 
         response, private_upload, public_upload = self._upload(video)
 
         self.assertEqual(response.status_code, 200)
-        private_upload.assert_not_called()
+        public_upload.assert_not_called()
         self.assertEqual(
-            [c.args[0] for c in public_upload.call_args_list],
-            [f'{video.id}/dashcam.mp4', f'{video.id}/poster.jpg'])
+            [c.args[0] for c in private_upload.call_args_list],
+            [f'videos/{video.id}/dashcam.mp4', f'videos/{video.id}/poster.jpg'])
         video.refresh_from_db()
-        self.assertEqual(video.playback_url, f'{PUBLIC_URL}/{video.id}/dashcam.mp4')
-        self.assertEqual(video.thumbnail_url, f'{PUBLIC_URL}/{video.id}/poster.jpg')
+        self.assertEqual(video.original_object_path, f'videos/{video.id}/dashcam.mp4')
+        self.assertEqual((video.playback_url, video.thumbnail_url, video.video_object_path), ('', '', ''))
         self.assertEqual(video.media_bucket, 'public')
-        self.assertEqual(video.video_object_path, f'{video.id}/dashcam.mp4')
-        self.assertEqual(video.poster_object_path, f'{video.id}/poster.jpg')
-        self.sign.assert_not_called()
+        self.assertEqual(video.copy_status, 'pending')
 
     def test_public_upload_whose_poster_fails_records_no_poster_path(self):
         video = self._pending_video('public')
 
         with self.assertLogs('apps.videos.views', level='WARNING'):
             response, _, _ = self._upload(
-                video, public_side_effect=[f'{PUBLIC_URL}/clip.mp4', RuntimeError('rejected')])
+                video, private_side_effect=['path', RuntimeError('rejected')])
 
         self.assertEqual(response.status_code, 200)
         video.refresh_from_db()
-        self.assertEqual(video.thumbnail_url, '')
-        self.assertEqual(video.poster_object_path, '')
-        self.assertEqual(video.video_object_path, f'{video.id}/dashcam.mp4')
+        self.assertEqual(video.original_poster_path, '')
+        self.assertEqual(video.original_object_path, f'videos/{video.id}/dashcam.mp4')
 
     def test_upload_response_carries_signed_urls_and_no_storage_fields(self):
         video = self._pending_video('private')
@@ -239,8 +237,8 @@ class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
         video.refresh_from_db()
         self.assertEqual(video.status, 'ready')
         self.assertEqual(video.media_bucket, 'private')
-        self.assertEqual(video.video_object_path, f'videos/{video.id}/dashcam.mp4')
-        self.assertEqual(video.poster_object_path, '')
+        self.assertEqual(video.original_object_path, f'videos/{video.id}/dashcam.mp4')
+        self.assertEqual(video.original_poster_path, '')
         self.assertEqual(response.json()['video']['thumbnail_url'], '')
 
 

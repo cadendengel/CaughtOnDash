@@ -54,7 +54,7 @@ class UploadEnqueuesAnalysisTests(TestCase):
         return response.json()['video']['id']
 
     def _upload_file(self, video_id):
-        with patch('apps.videos.views.upload_bytes_to_supabase',
+        with patch('apps.videos.views.upload_private_bytes',
                    return_value='https://cdn.example.com/clip.mp4'):
             return self.client.post('/api/videos/upload/', {
                 'video_id': video_id,
@@ -84,11 +84,7 @@ class UploadEnqueuesAnalysisTests(TestCase):
         # the analyzer cannot supply the thumbnail the decision needs.
         video_id = self._create_video_record()
 
-        with patch('apps.videos.views.upload_bytes_to_supabase') as upload:
-            upload.side_effect = [
-                'https://cdn.example.com/clip.mp4',
-                'https://cdn.example.com/poster.jpg',
-            ]
+        with patch('apps.videos.views.upload_private_bytes'):
             response = self.client.post('/api/videos/upload/', {
                 'video_id': video_id,
                 'file': SimpleUploadedFile('dash.mp4', b'bytes', content_type='video/mp4'),
@@ -97,7 +93,7 @@ class UploadEnqueuesAnalysisTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         video = Video.objects.get(id=video_id)
-        self.assertEqual(video.thumbnail_url, 'https://cdn.example.com/poster.jpg')
+        self.assertEqual(video.original_poster_path, f'videos/{video_id}/poster.jpg')
 
     def test_an_upload_without_a_poster_still_succeeds(self):
         video_id = self._create_video_record()
@@ -105,13 +101,13 @@ class UploadEnqueuesAnalysisTests(TestCase):
 
         video = Video.objects.get(id=video_id)
         self.assertEqual(video.status, 'ready')
-        self.assertEqual(video.thumbnail_url, '')
+        self.assertEqual(video.original_poster_path, '')
 
     def test_a_failed_poster_upload_does_not_fail_the_video(self):
         # The video is the point; the thumbnail is a convenience.
         video_id = self._create_video_record()
 
-        with patch('apps.videos.views.upload_bytes_to_supabase') as upload, \
+        with patch('apps.videos.views.upload_private_bytes') as upload, \
                 self.assertLogs('apps.videos.views', level='WARNING') as logs:
             upload.side_effect = [
                 'https://cdn.example.com/clip.mp4',
@@ -133,7 +129,7 @@ class UploadEnqueuesAnalysisTests(TestCase):
         self.assertEqual(response.status_code, 200)
         video = Video.objects.get(id=video_id)
         self.assertEqual(video.status, 'ready')
-        self.assertEqual(video.thumbnail_url, '')
+        self.assertEqual(video.original_poster_path, '')
 
     def test_upload_opens_a_first_analysis_run(self):
         video_id = self._create_video_record()
@@ -170,7 +166,7 @@ class UploadEnqueuesAnalysisTests(TestCase):
 
     def test_failed_storage_upload_does_not_queue_anything(self):
         video_id = self._create_video_record()
-        with patch('apps.videos.views.upload_bytes_to_supabase',
+        with patch('apps.videos.views.upload_private_bytes',
                    side_effect=RuntimeError('storage down')):
             response = self.client.post('/api/videos/upload/', {
                 'video_id': video_id,

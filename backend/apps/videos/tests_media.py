@@ -343,3 +343,32 @@ class ToDictTests(_StoragePatched, TestCase):
         self.assertEqual(data['thumbnail_url'], f'{PUBLIC}/a.jpg')
         self.assertNotIn('media_bucket', data)
         self.requests.post.assert_not_called()
+
+
+class CopyAndHashTests(_StoragePatched, SimpleTestCase):
+    def test_copy_object_names_both_buckets_and_raises_on_refusal(self):
+        self.requests.post.side_effect = None
+        self.requests.post.return_value = _response(200)
+        storage.copy_object('videos', 'a #1.mp4', PRIVATE_BUCKET, 'videos/a #1.mp4')
+        call = self.requests.post.call_args
+        self.assertEqual(call.args[0], f'{BASE}/storage/v1/object/copy')
+        self.assertEqual(call.kwargs['json'], {
+            'bucketId': 'videos', 'sourceKey': 'a #1.mp4',
+            'destinationBucket': PRIVATE_BUCKET, 'destinationKey': 'videos/a #1.mp4'})
+        self.requests.post.return_value = _response(409)
+        with self.assertRaises(RuntimeError):
+            storage.copy_object('videos', 'a', PRIVATE_BUCKET, 'b')
+
+    def test_private_object_sha256_reads_in_pieces(self):
+        response = self.requests.get.return_value.__enter__.return_value
+        response.ok = True
+        response.iter_content.return_value = [b'ab', b'c']
+        self.assertEqual(
+            storage.private_object_sha256('videos/a #1.mp4', bucket=PRIVATE_BUCKET),
+            'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+        call = self.requests.get.call_args
+        self.assertEqual(call.args[0], f'{BASE}/storage/v1/object/{PRIVATE_BUCKET}/videos/a%20%231.mp4')
+        self.assertTrue(call.kwargs['stream'])
+        response.ok = False
+        with self.assertRaises(RuntimeError):
+            storage.private_object_sha256('x', bucket=PRIVATE_BUCKET)

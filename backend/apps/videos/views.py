@@ -46,9 +46,10 @@ logger = logging.getLogger(__name__)
 def _auth_required() -> JsonResponse:
     return JsonResponse({'detail': 'Authentication required.'}, status=401)
 from apps.incidents.services import record_upload
-from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_bytes_to_supabase, upload_private_bytes
+from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_private_bytes
 from apps.videos.cleanup import delete_video_storage
-from apps.videos.media import relocate_media
+from apps.videos.media import media_urls
+from apps.videos.visitor_copies import UPLOAD_FIELDS, remove_replaced, set_original, set_visibility
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
 
@@ -344,23 +345,15 @@ def upload_file_view(request):
 
     content_type = upload_file.content_type if hasattr(upload_file, 'content_type') else None
 
-    # Only public videos go to the public bucket. For everything else only the
-    # object paths are stored and links are signed each time the video is sent
-    # out (apps.videos.media). A public bucket URL would be one guess away.
-    private_media = video.visibility != 'public'
-    if private_media:
-        video_object_path = f"videos/{video.id}/{upload_file.name}"
-    else:
-        video_object_path = f"{video.id}/{upload_file.name}"
+    # Every upload goes to the private bucket: it can hold the position and
+    # other data of the camera. Visitors get a copy without them, which a
+    # worker makes (apps.videos.visitor_copies).
+    video_object_path = f"videos/{video.id}/{upload_file.name}"
 
     data = upload_file.read()
     try:
-        if private_media:
-            upload_private_bytes(
-                video_object_path, data, content_type, bucket=SUPABASE_PRIVATE_VIDEO_BUCKET)
-            public_url = ''
-        else:
-            public_url = upload_bytes_to_supabase(video_object_path, data, content_type)
+        upload_private_bytes(
+            video_object_path, data, content_type, bucket=SUPABASE_PRIVATE_VIDEO_BUCKET)
     except Exception:
         # Not a 'ready' video: it already has a file, and re-sending one can be
         # refused by storage. Filtered in the UPDATE, so a parallel upload that
@@ -383,35 +376,21 @@ def upload_file_view(request):
     # Analysis cannot supply this: approval happens first, and you cannot
     # approve what you cannot see. Failing to store it must not fail the
     # upload -- the video is the point, the thumbnail is a convenience.
-    thumbnail_url = ''
     poster_object_path = ''
     thumbnail = request.FILES.get('thumbnail')
     if thumbnail is not None:
         poster_content_type = thumbnail.content_type or 'image/jpeg'
         try:
-            if private_media:
-                upload_private_bytes(
-                    f"videos/{video.id}/poster.jpg", thumbnail.read(), poster_content_type,
-                    bucket=SUPABASE_PRIVATE_VIDEO_BUCKET)
-                poster_object_path = f"videos/{video.id}/poster.jpg"
-            else:
-                thumbnail_url = upload_bytes_to_supabase(
-                    f"{video.id}/poster.jpg", thumbnail.read(), poster_content_type)
-                if thumbnail_url:
-                    poster_object_path = f"{video.id}/poster.jpg"
+            upload_private_bytes(
+                f"videos/{video.id}/poster.jpg", thumbnail.read(), poster_content_type,
+                bucket=SUPABASE_PRIVATE_VIDEO_BUCKET)
+            poster_object_path = f"videos/{video.id}/poster.jpg"
         except Exception:
-            thumbnail_url = ''
-            poster_object_path = ''
             logger.warning('Storing the thumbnail for video %s failed', video.id, exc_info=True)
 
     # Mark ready and leave it waiting to be started. It is not queued for
     # analysis here: nothing is analyzed until someone starts it, so analysis
     # capacity is spent deliberately rather than on everything uploaded.
-    video.thumbnail_url = thumbnail_url
-    video.playback_url = public_url
-    video.media_bucket = 'private' if private_media else 'public'
-    video.video_object_path = video_object_path
-    video.poster_object_path = poster_object_path
     video.status = 'ready'
     video.approval_status = 'pending_review'
     # Not 'cancelled': there was no run to cancel. Saying otherwise made every
@@ -427,16 +406,23 @@ def upload_file_view(request):
     video.worker_last_seen_at = None
     video.analysis_progress = 0
     video.analysis_error = ''
-    video.save(update_fields=[
-        'playback_url', 'thumbnail_url', 'media_bucket', 'video_object_path', 'poster_object_path',
-        'status', 'approval_status', 'analysis_status', 'analysis_stage', 'analysis_requested_at',
-        'worker_id', 'worker_name', 'worker_claimed_at', 'worker_last_seen_at',
-        'analysis_progress', 'analysis_error',
-        'updated_at',
-    ])
+    with transaction.atomic():
+        # Read again under a lock: a copy of the replaced file may just have
+        # been accepted, or the visibility changed, while this one was stored.
+        video.refresh_from_db(
+            fields=[*UPLOAD_FIELDS, 'visibility'], from_queryset=Video.objects.select_for_update())
+        replaced = set_original(video, video_object_path, poster_object_path)
+        video.save(update_fields=[
+            *UPLOAD_FIELDS,
+            'status', 'approval_status', 'analysis_status', 'analysis_stage', 'analysis_requested_at',
+            'worker_id', 'worker_name', 'worker_claimed_at', 'worker_last_seen_at',
+            'analysis_progress', 'analysis_error',
+            'updated_at',
+        ])
+    remove_replaced(*replaced)
     open_analysis_run(video, video.owner_clerk_user_id)
 
-    return JsonResponse(response_envelope('video-uploaded', {'video': video.to_dict()}), status=200)
+    return JsonResponse(response_envelope('video-uploaded', {'video': video.to_dict(for_owner=True)}), status=200)
     
 
 def video_detail_view(request, video_id):
@@ -469,8 +455,10 @@ def video_detail_view(request, video_id):
         if _count_view(request, video_uuid, current_clerk_user_id):
             video.views = (video.views or 0) + 1
 
+    # Only the owner and the admins may be sent the uploaded file.
     video_data = serialize_video(
         video,
+        for_owner=_can_view_private(current_clerk_user_id, video.owner_clerk_user_id),
         profile=_profile_for_clerk_user_id(video.owner_clerk_user_id),
         liked=bool(
             current_clerk_user_id
@@ -482,6 +470,24 @@ def video_detail_view(request, video_id):
     video_data['shares_count'] = 0
 
     return JsonResponse(response_envelope('video', {'video': video_data}), status=200)
+
+
+def video_original_view(request, video_id):
+    # GET /api/videos/<video_id>/original/ - a link to the uploaded file, for its owner and the admins.
+    if request.method != 'GET':
+        return _method_not_allowed('GET')
+
+    video = Video.objects.filter(id=video_id, deleted_at__isnull=True, status='ready').first()
+    if video is None or not _can_view_private(
+            resolve_current_clerk_user_id(request), video.owner_clerk_user_id):
+        return JsonResponse({'detail': 'Video not found.'}, status=404)
+
+    url = media_urls(video, original=True)['playback_url']
+    if not url:
+        return JsonResponse({'detail': 'Could not open the original. Please try again later.'}, status=502)
+    response = JsonResponse(response_envelope('video-original', {'url': url}), status=200)
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 def video_status_view(request, video_id):
@@ -944,7 +950,7 @@ def admin_video_tags_view(request, video_id):
     video.tags = _normalize_video_payload_tags(payload, default_source='admin')
     video.save(update_fields=['tags', 'updated_at'])
 
-    return JsonResponse(response_envelope('video-tags', {'video': video.to_dict()}), status=200)
+    return JsonResponse(response_envelope('video-tags', {'video': video.to_dict(for_owner=True)}), status=200)
 
 
 @csrf_exempt
@@ -974,7 +980,7 @@ def video_request_analysis_view(request, video_id):
         return JsonResponse({'detail': result['error']}, status=409)
 
     video.refresh_from_db()
-    return JsonResponse(response_envelope('video-analysis-requested', {'video': video.to_dict()}), status=200)
+    return JsonResponse(response_envelope('video-analysis-requested', {'video': video.to_dict(for_owner=True)}), status=200)
 
 
 @csrf_exempt
@@ -1006,7 +1012,7 @@ def video_approval_view(request, video_id):
         return JsonResponse({'detail': result['error']}, status=409)
 
     video.refresh_from_db()
-    return JsonResponse(response_envelope('video-approval', {'video': video.to_dict()}), status=200)
+    return JsonResponse(response_envelope('video-approval', {'video': video.to_dict(for_owner=True)}), status=200)
 
 
 @csrf_exempt
@@ -1060,17 +1066,15 @@ def video_update_delete_view(request, video_id):
             visibility = str(payload['visibility']).strip()
             if visibility not in dict(Video.VISIBILITY_CHOICES):
                 return JsonResponse({'detail': 'visibility must be public, unlisted or private.'}, status=400)
-            # Crossing public versus private/unlisted moves the files first; a
+            # Moves the files first and saves the new visibility with them; a
             # failed move answers 502 and saves nothing from the request.
-            if (video.visibility == 'public') != (visibility == 'public'):
+            if video.visibility != visibility:
                 try:
-                    relocate_media(video, to_private=visibility != 'public')
+                    set_visibility(video, visibility)
                 except Exception:
                     logger.exception('Moving the files of video %s failed', video.id)
                     return JsonResponse(
                         {'detail': 'Could not move the video files; visibility was not changed.'}, status=502)
-            video.visibility = visibility
-            updated_fields.append('visibility')
         # A null title or description counts as not sent: str(None) would save 'None'.
         if payload.get('title') is not None:
             title = str(payload['title']).strip()
@@ -1089,7 +1093,7 @@ def video_update_delete_view(request, video_id):
             updated_fields.append('updated_at')
             video.save(update_fields=updated_fields)
 
-        return JsonResponse(response_envelope('video', {'video': video.to_dict()}), status=200)
+        return JsonResponse(response_envelope('video', {'video': video.to_dict(for_owner=True)}), status=200)
 
     # DELETE - soft delete
     video.deleted_at = timezone.now()

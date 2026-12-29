@@ -5,6 +5,7 @@ from the environment. It returns public playback URLs for uploaded objects.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from io import BytesIO
 from typing import Tuple
@@ -230,6 +231,42 @@ def move_object(source_bucket: str, source_path: str, destination_bucket: str, d
             f'Could not move {source_bucket}/{source_path} to {destination_bucket}/{destination_path}: '
             f'{resp.status_code} {resp.text}'
         )
+
+
+def copy_object(source_bucket: str, source_path: str, destination_bucket: str, destination_path: str) -> None:
+    """Copy one object, possibly into another bucket; the source stays. Raises on failure."""
+    base = _base_url()
+    headers = _auth_headers()
+
+    resp = requests.post(
+        f"{base}/storage/v1/object/copy",
+        headers=headers,
+        json={
+            'bucketId': source_bucket,
+            'sourceKey': source_path,
+            'destinationBucket': destination_bucket,
+            'destinationKey': destination_path,
+        },
+        timeout=120,
+    )
+    if not resp.ok:
+        raise RuntimeError(
+            f'Could not copy {source_bucket}/{source_path} to {destination_bucket}/{destination_path}: '
+            f'{resp.status_code} {resp.text}'
+        )
+
+
+def private_object_sha256(object_path: str, *, bucket: str) -> str:
+    """SHA-256 of an object in a private bucket, read in pieces and never held whole."""
+    digest = hashlib.sha256()
+    with requests.get(
+        _storage_upload_endpoint(bucket, object_path), headers=_auth_headers(), timeout=60, stream=True,
+    ) as resp:
+        if not resp.ok:
+            raise RuntimeError(f'Could not fetch {object_path}: {resp.status_code}')
+        for piece in resp.iter_content(1024 * 1024):
+            digest.update(piece)
+    return digest.hexdigest()
 
 
 def object_path_from_public_url(url: str, bucket: str) -> str:

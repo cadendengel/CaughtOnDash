@@ -200,8 +200,9 @@ def publish_analysis_state(video) -> None:
         'duration_seconds': video.duration_seconds,
         # None, not a signed link, for a video whose files are in the private
         # bucket: the socket is anonymous. None (not '') because the frontend
-        # keeps the URL it already has on null and would blank it on ''.
-        'thumbnail_url': None if is_private_media(video) else video.thumbnail_url,
+        # keeps the URL it already has on null and would blank it on ''. None
+        # too while a new clip has no copy, and so no thumbnail, for visitors.
+        'thumbnail_url': None if is_private_media(video) else (video.thumbnail_url or None),
     }
 
     try:

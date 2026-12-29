@@ -408,7 +408,7 @@ class UploadOwnershipTests(TestCase):
 
         from django.core.files.uploadedfile import SimpleUploadedFile
 
-        with patch('apps.videos.views.upload_bytes_to_supabase', return_value='https://cdn.example.com/c.mp4') as store:
+        with patch('apps.videos.views.upload_private_bytes', return_value='https://cdn.example.com/c.mp4') as store:
             response = self.client.post('/api/videos/upload/', {
                 'video_id': str(self.video.id),
                 'file': SimpleUploadedFile('dash.mp4', b'bytes', content_type='video/mp4'),

@@ -1,0 +1,359 @@
+"""The copy of a clip that visitors watch: queue it, hand it out, take it back.
+
+A worker makes the copy (desktop_worker/analyzer/visitor_copy.py) from the
+uploaded original, which stays in the private bucket. This module keeps the
+state of that work on the video row and is the only place where an uploaded
+file and a visitor's file change places. See apps.videos.media for what the
+fields mean.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import uuid
+from datetime import timedelta
+
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Case, IntegerField, Q, Value, When
+from django.utils import timezone
+
+from apps import storage
+from apps.incidents.models import EvidenceRecord
+from apps.incidents.services import SHA256_PATTERN
+from apps.videos.cleanup import leftover_public_paths
+from apps.videos.media import (
+    PRIVATE,
+    check_fits,
+    has_visitor_file,
+    is_private_media,
+    own_public_path,
+    relocate_media,
+)
+from apps.videos.models import Video
+
+logger = logging.getLogger(__name__)
+
+# Who gets the copy. An unlisted clip is open to anyone with its link.
+VISITOR_VISIBILITIES = ('public', 'unlisted')
+
+CLAIM_EXPIRES = timedelta(minutes=30)
+RETRY_AFTER = timedelta(minutes=10)
+MAX_ATTEMPTS = 3
+MAX_STILL_BYTES = 5 * 1024 * 1024
+MAX_ERROR_LENGTH = 1000
+
+_FILE_FIELDS = [
+    'original_object_path', 'original_poster_path', 'media_bucket', 'video_object_path',
+    'poster_object_path', 'playback_url', 'thumbnail_url',
+]
+_COPY_FIELDS = ['copy_status', 'copy_claimed_by', 'copy_claimed_at', 'copy_attempts', 'copy_error']
+
+
+class CopyRefused(Exception):
+    """The worker's request does not fit the video's state or the file it sent."""
+
+
+def _set_state(video, status: str) -> None:
+    """Start over at `status`: whoever was working on a copy no longer is."""
+    video.copy_status = status
+    video.copy_claimed_by = ''
+    video.copy_claimed_at = None
+    video.copy_attempts = 0
+    video.copy_error = ''
+
+
+def _reset_visitor_files(video) -> None:
+    video.playback_url = ''
+    video.thumbnail_url = ''
+    video.video_object_path = ''
+    video.poster_object_path = ''
+
+
+def _visitors_bucket(visibility: str) -> str:
+    return 'public' if visibility == 'public' else PRIVATE
+
+
+def set_original(video, video_path: str, poster_path: str) -> tuple[list[str], list[str]]:
+    """Record a newly uploaded file as the original, and ask for a copy if visitors may see it.
+
+    Sets the fields without saving; UPLOAD_FIELDS names them. Returns the
+    public and the private objects visitors were sent until now, for
+    remove_replaced once the row is saved: they show the file that was replaced.
+    """
+    public = [
+        path for path in (own_public_path(video.playback_url), own_public_path(video.thumbnail_url)) if path
+    ]
+    public += leftover_public_paths(video)
+    private = []
+    if video.original_object_path and is_private_media(video):
+        private = [path for path in (video.video_object_path, video.poster_object_path) if path]
+    video.original_object_path = video_path
+    video.original_poster_path = poster_path
+    _reset_visitor_files(video)
+    video.media_bucket = _visitors_bucket(video.visibility)
+    _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
+    return public, private
+
+
+UPLOAD_FIELDS = _FILE_FIELDS + _COPY_FIELDS
+
+
+def set_visibility(video, visibility: str) -> None:
+    """Change who sees the video and put its files where they then belong. Saves the row.
+
+    An uploaded original never becomes a visitor's file here. One saved before
+    copies existed moves to the private bucket if it is not there yet, and
+    visitors get a copy instead. An error from storage changes nothing.
+    """
+    with transaction.atomic():
+        # Locked and read again, so a copy accepted a moment ago is moved too.
+        video.refresh_from_db(from_queryset=Video.objects.select_for_update())
+        if video.visibility == visibility:
+            return
+        visible = visibility in VISITOR_VISIBILITIES
+        to_private = _visitors_bucket(visibility) == PRIVATE
+
+        if has_visitor_file(video) and not video.original_object_path:
+            relocate_media(video, to_private=True)
+            if is_private_media(video):
+                video.original_object_path = video.video_object_path
+                video.original_poster_path = video.poster_object_path
+                _reset_visitor_files(video)
+                video.media_bucket = _visitors_bucket(visibility)
+                _set_state(video, 'pending' if visible else '')
+            # Otherwise its address is outside our storage: nothing to move or copy.
+        else:
+            relocate_media(video, to_private=to_private)
+            if video.original_object_path and not has_visitor_file(video):
+                _set_state(video, 'pending' if visible else '')
+
+        video.visibility = visibility
+        video.save(update_fields=['visibility', *_FILE_FIELDS, *_COPY_FIELDS, 'updated_at'])
+
+
+def queue_old_video(video) -> bool:
+    """Ask for a copy of a clip from before copies existed, or of one whose copy failed.
+
+    An old clip keeps playing from its old file until the copy is accepted.
+    """
+    return bool(Video.objects.filter(id=video.id, copy_status=video.copy_status).update(
+        copy_status='pending', copy_claimed_by='', copy_claimed_at=None, copy_attempts=0, copy_error='',
+        updated_at=timezone.now()))
+
+
+def shown_to_visitors():
+    """Uploaded videos that visitors may see, so that need a copy."""
+    return Video.objects.filter(
+        deleted_at__isnull=True, status='ready', visibility__in=VISITOR_VISIBILITIES,
+    )
+
+
+def claim_next_copy(worker_id: str, now=None) -> Video | None:
+    """Give the worker the next video that needs a copy, or None.
+
+    Clips that visitors cannot watch yet come before those that still play
+    from their old file. A claim that ran out is given again; after
+    MAX_ATTEMPTS the video is marked failed instead.
+    """
+    now = now or timezone.now()
+    with transaction.atomic():
+        expired = Q(copy_status='processing') & (
+            Q(copy_claimed_at__lt=now - CLAIM_EXPIRES) | Q(copy_claimed_at__isnull=True))
+        for video in shown_to_visitors().select_for_update().filter(expired, copy_attempts__gte=MAX_ATTEMPTS):
+            video.copy_status = 'failed'
+            video.copy_error = 'The worker did not finish.'
+            video.copy_claimed_by = ''
+            video.save(update_fields=[*_COPY_FIELDS, 'updated_at'])
+
+        video = (
+            shown_to_visitors()
+            .select_for_update(skip_locked=True)
+            .filter(
+                expired
+                | Q(copy_status='pending', copy_claimed_at__isnull=True)
+                | Q(copy_status='pending', copy_claimed_at__lt=now - RETRY_AFTER))
+            .order_by(
+                Case(When(original_object_path='', then=Value(1)), default=Value(0), output_field=IntegerField()),
+                'created_at',
+            )
+            .first()
+        )
+        if video is None:
+            return None
+        video.copy_status = 'processing'
+        video.copy_claimed_by = worker_id
+        video.copy_claimed_at = now
+        video.copy_attempts += 1
+        video.save(update_fields=[*_COPY_FIELDS, 'updated_at'])
+        return video
+
+
+def _claimed(video_id, worker_id: str) -> Video:
+    """The video, locked, if this worker holds its copy; CopyRefused otherwise."""
+    video = Video.objects.select_for_update().filter(id=video_id, deleted_at__isnull=True).first()
+    if video is None:
+        raise CopyRefused('Video not found')
+    if video.copy_status != 'processing' or not worker_id or video.copy_claimed_by != worker_id:
+        raise CopyRefused('This worker is not making the copy of this video')
+    return video
+
+
+@transaction.atomic
+def fail_copy(video_id, worker_id: str, error: str, *, count: bool = True) -> str:
+    """Record a failed attempt and return the new state. count=False gives the attempt back."""
+    video = _claimed(video_id, worker_id)
+    if not count:
+        video.copy_attempts = max(0, video.copy_attempts - 1)
+    video.copy_status = 'failed' if video.copy_attempts >= MAX_ATTEMPTS else 'pending'
+    video.copy_claimed_by = ''
+    video.copy_error = (error or '')[:MAX_ERROR_LENGTH]
+    video.save(update_fields=[*_COPY_FIELDS, 'updated_at'])
+    logger.warning('Video %s: making its copy failed (attempt %d)', video.id, video.copy_attempts)
+    return video.copy_status
+
+
+def _check_files(copy: bytes, still: bytes, sha256: str) -> None:
+    if not copy or len(copy) > settings.MAX_UPLOAD_BYTES:
+        raise CopyRefused(f'The copy must be at most {settings.MAX_UPLOAD_BYTES} bytes')
+    if len(still) > MAX_STILL_BYTES:
+        raise CopyRefused(f'The still must be at most {MAX_STILL_BYTES} bytes')
+    if copy[4:8] != b'ftyp':
+        raise CopyRefused('The copy must be an MP4')
+    if not still.startswith(b'\xff\xd8\xff'):
+        raise CopyRefused('The still must be a JPEG')
+    if hashlib.sha256(copy).hexdigest() != sha256.lower():
+        raise CopyRefused('sha256 does not match the uploaded bytes')
+
+
+def _check_source(video, source_sha256: str) -> None:
+    if not SHA256_PATTERN.match(source_sha256.lower()):
+        raise CopyRefused('source_sha256 is required')
+    uploaded = EvidenceRecord.objects.filter(video=video).values_list('sha256', flat=True).first()
+    if uploaded and uploaded.lower() != source_sha256.lower():
+        raise CopyRefused('The copy was not made from the uploaded file')
+
+
+def _delete_quietly(paths: list[str], private: bool) -> bool:
+    try:
+        if private:
+            storage.delete_private_objects(paths, bucket=storage.SUPABASE_PRIVATE_VIDEO_BUCKET)
+        else:
+            storage.delete_public_objects(paths)
+        return True
+    except Exception:
+        logger.exception('Could not delete %d object(s)', len(paths))
+        return False
+
+
+def remove_replaced(public: list[str], private: list[str]) -> None:
+    """Delete what set_original returned. A failure is logged: the new upload stands."""
+    if not _delete_quietly(public, private=False):
+        logger.error('Public files of a replaced upload remain: %s', public)
+    _delete_quietly(private, private=True)
+
+
+def _keep_original_privately(source: str, poster: str, source_sha256: str) -> tuple[str, str]:
+    """Copy an old public original into the private bucket and prove that it arrived whole."""
+    bucket = storage.SUPABASE_PRIVATE_VIDEO_BUCKET
+    target = 'videos/' + source
+    try:
+        storage.copy_object(storage.SUPABASE_BUCKET, source, bucket, target)
+    except Exception:
+        # It may be there from an attempt that stopped halfway: the check decides.
+        logger.warning('Copying %s to the private bucket was refused; checking what is there', source)
+    if storage.private_object_sha256(target, bucket=bucket) != source_sha256.lower():
+        raise RuntimeError(f'{target} in the private bucket is not the original')
+    if not poster:
+        return target, ''
+    try:
+        storage.copy_object(storage.SUPABASE_BUCKET, poster, bucket, 'videos/' + poster)
+    except Exception:
+        # The still can be made again, so it does not hold up the video. Its
+        # path is kept either way: it says which public file to remove.
+        logger.warning('Could not keep the old poster %s', poster, exc_info=True)
+    return target, 'videos/' + poster
+
+
+def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str, source_sha256: str) -> str:
+    """Store a finished copy and show it to visitors. Returns the new state.
+
+    Raises CopyRefused when the request does not fit, and any other error when
+    storage failed. Until the row is saved, visitors keep what they had; then
+    the old public files are removed. The original is never changed: an old
+    public one is copied to the private bucket and compared before that.
+    """
+    with transaction.atomic():
+        video = _claimed(video_id, worker_id)
+    _check_files(copy, still, sha256)
+    _check_source(video, source_sha256)
+
+    public = _visitors_bucket(video.visibility) == 'public'
+    started_from = {name: getattr(video, name) for name in _FILE_FIELDS}
+    prefix = '' if public else 'videos/'
+    name = uuid.uuid4().hex
+    copy_path = f'{prefix}{video.id}/copy-{name}.mp4'
+    still_path = f'{prefix}{video.id}/copy-{name}.jpg'
+    new = {
+        'media_bucket': _visitors_bucket(video.visibility),
+        'video_object_path': copy_path,
+        'poster_object_path': still_path,
+        'playback_url': storage.public_object_url(storage.SUPABASE_BUCKET, copy_path) if public else '',
+        'thumbnail_url': storage.public_object_url(storage.SUPABASE_BUCKET, still_path) if public else '',
+    }
+
+    old_public: list[str] = []
+    old_video = old_poster = ''
+    if not video.original_object_path:
+        if is_private_media(video):
+            new['original_object_path'] = video.video_object_path
+            new['original_poster_path'] = video.poster_object_path
+        else:
+            old_video = video.video_object_path or own_public_path(video.playback_url)
+            old_poster = video.poster_object_path or own_public_path(video.thumbnail_url)
+            if not old_video:
+                raise CopyRefused('The video is not in our storage')
+            old_public = [path for path in (old_video, old_poster) if path]
+            new['original_object_path'] = 'videos/' + old_video
+            new['original_poster_path'] = 'videos/' + old_poster if old_poster else ''
+    # PostgreSQL refuses a value longer than its column, SQLite does not.
+    check_fits(video, new)
+
+    stored = [copy_path, still_path]
+    try:
+        for path, data, content_type in ((copy_path, copy, 'video/mp4'), (still_path, still, 'image/jpeg')):
+            if public:
+                storage.upload_bytes_to_supabase(path, data, content_type)
+            else:
+                storage.upload_private_bytes(
+                    path, data, content_type, bucket=storage.SUPABASE_PRIVATE_VIDEO_BUCKET)
+        if old_public:
+            _keep_original_privately(old_video, old_poster, source_sha256)
+
+        with transaction.atomic():
+            video = _claimed(video_id, worker_id)
+            if (_visitors_bucket(video.visibility) != new['media_bucket']
+                    or {name: getattr(video, name) for name in _FILE_FIELDS} != started_from):
+                raise CopyRefused('The video changed while its copy was being made')
+            for field, value in new.items():
+                setattr(video, field, value)
+            # 'cleanup' until the old files are gone, so a stop right here is noticed.
+            _set_state(video, 'cleanup' if old_public else 'ready')
+            video.save(update_fields=[*_FILE_FIELDS, *_COPY_FIELDS, 'updated_at'])
+    except Exception:
+        _delete_quietly(stored, private=not public)
+        raise
+
+    if old_public:
+        remove_old_public_files(video)
+    return video.copy_status
+
+
+def remove_old_public_files(video) -> bool:
+    """Delete what a finished copy replaced in the public bucket; 'ready' once it is gone."""
+    if not _delete_quietly(leftover_public_paths(video), private=False):
+        return False
+    Video.objects.filter(id=video.id, copy_status='cleanup').update(
+        copy_status='ready', updated_at=timezone.now())
+    video.copy_status = 'ready'
+    return True

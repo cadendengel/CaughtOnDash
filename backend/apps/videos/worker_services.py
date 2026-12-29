@@ -558,7 +558,9 @@ def reset_stale_jobs(timeout_minutes: int = STALE_PROCESSING_MINUTES) -> dict:
     now = timezone.now()
     stale_threshold = now - timedelta(minutes=timeout_minutes)
     
-    stale_jobs = Video.objects.filter(
+    # Locked: save() writes every column, and a copy accepted since the read
+    # would be written over with the old values.
+    stale_jobs = Video.objects.select_for_update().filter(
         analysis_status='processing',
         worker_last_seen_at__lt=stale_threshold
     )

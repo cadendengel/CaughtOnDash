@@ -25,23 +25,21 @@ class UploadForDeletedVideoTests(TestCase):
         return Video.objects.create(**values)
 
     def _upload(self, video):
-        with patch('apps.videos.views.upload_bytes_to_supabase', return_value=URL) as public, \
-                patch('apps.videos.views.upload_private_bytes') as private:
+        with patch('apps.videos.views.upload_private_bytes') as store:
             response = self.client.post('/api/videos/upload/', {
                 'video_id': str(video.id),
                 'file': SimpleUploadedFile('dash.mp4', b'bytes', content_type='video/mp4'),
             }, HTTP_X_CLERK_USER_ID=OWNER)
-        return response, public, private
+        return response, store
 
     def _assert_refused_and_untouched(self, video):
         before = {name: getattr(video, name) for name in GUARDED}
 
-        response, public, private = self._upload(video)
+        response, store = self._upload(video)
 
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()['detail'], 'Video not found.')
-        public.assert_not_called()
-        private.assert_not_called()
+        store.assert_not_called()
         self.assertEqual(EvidenceRecord.objects.filter(video=video).count(), 0)
         self.assertEqual(AnalysisRun.objects.filter(video=video).count(), 0)
         video.refresh_from_db()
@@ -76,10 +74,10 @@ class UploadForDeletedVideoTests(TestCase):
     def test_a_video_that_is_not_deleted_still_uploads(self):
         video = self._video()
 
-        response, public, _ = self._upload(video)
+        response, store = self._upload(video)
 
         self.assertEqual(response.status_code, 200)
-        public.assert_called_once()
+        store.assert_called_once()
         video.refresh_from_db()
         self.assertEqual(video.status, 'ready')
         self.assertIsNone(video.deleted_at)
