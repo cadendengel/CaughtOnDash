@@ -150,6 +150,24 @@ class MadeUpClipTests(unittest.TestCase):
             with self.subTest(source.name):
                 self.assertAlmostEqual(self.copy(source)[0]['duration_seconds'], 3.0, delta=0.1)
 
+    def test_hdr_and_turned_clips_work(self):
+        hdr, turned = self.folder / 'hdr.mp4', self.folder / 'turned.mp4'
+        self.ffmpeg(
+            *self.picture(), '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1', '-x265-params',
+            'log-level=0:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=1000,400:master-display='
+            'G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)', str(hdr))
+        self.ffmpeg('-display_rotation', '90', '-i', str(hdr), '-c', 'copy', str(turned))
+        for source, size in ((hdr, (160, 90)), (turned, (90, 160))):
+            with self.subTest(source.name):
+                result, output, _ = self.copy(source)
+                self.assertAlmostEqual(result['duration_seconds'], 3.0, delta=0.1)
+                data = output.read_bytes()
+                # The size a player shows is at the end of the track header.
+                shown = struct.unpack_from('>II', data, data.index(b'tkhd') + 4 + 76)
+                self.assertEqual(shown, (size[0] << 16, size[1] << 16))
+                # BT.2020 with the PQ curve: without it the colours look washed out.
+                self.assertIn(b'colrnclx' + struct.pack('>HHH', 9, 16, 9), data)
+
     def test_the_copy_fits_a_small_limit(self):
         result, output, _ = self.copy(self.dirty, max_bytes=130_000)
         self.assertLessEqual(output.stat().st_size, 130_000)

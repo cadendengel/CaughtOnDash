@@ -48,8 +48,11 @@ DEFAULT_TIMEOUT_SECONDS = 1800
 EXIT_FAILED = 1
 EXIT_NO_FFMPEG = 3
 
-# H.264 with 4:2:0 colour needs an even width and height.
-PICTURE_FILTERS = ['scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p']
+# Data that comes with the frames, such as HDR brightness, would be written into
+# the copy in boxes that check_copy refuses. ffmpeg turns the picture before these
+# filters run, so rotation is not lost. H.264 with 4:2:0 colour needs an even
+# width and height.
+PICTURE_FILTERS = ['sidedata=mode=delete', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p']
 # Fills gaps and a late start with silence, so sound stays with the picture.
 SOUND_FILTERS = ['aresample=async=1:first_pts=0']
 
