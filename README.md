@@ -226,7 +226,10 @@ They keep playing from the uploaded file until their copy is made. A person queu
 5. Run the command without `--apply` again until nothing is in progress. `--apply --retry-failed` queues failed clips
    again. If old public files are still to be removed, `--apply` tries those again too; this
    includes files left over when an owner replaced the file of a clip.
-6. Open the noted addresses. They must answer an error. Try again an hour later, because a cache may still hold a file
+6. A clip whose copy keeps failing still gives visitors its original. The count names how many there are. Look at why
+   (`copy_error` on the video), and if it cannot be solved, run `--apply --hide-failed`: the original is kept in the
+   private bucket only, and visitors see "This video is being prepared." until a later `--retry-failed` succeeds.
+7. Open the noted addresses. They must answer an error. Try again an hour later, because a cache may still hold a file
    for a while after it is deleted.
 
 When a copy is accepted, the clip's original moves to the private bucket and its old public files are deleted.

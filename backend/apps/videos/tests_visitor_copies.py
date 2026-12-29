@@ -598,6 +598,66 @@ class OldClipTests(CopyTestCase):
             self.queue('--limit', '0')
 
 
+    def failed_video(self, *args):
+        video = self.old_video(*args)
+        Video.objects.filter(id=video.id).update(copy_status='failed', copy_attempts=3)
+        video.refresh_from_db()
+        return video
+
+    def test_hide_failed_takes_the_original_from_visitors_and_keeps_it(self):
+        for args in (('public', PUBLIC), ('unlisted', PRIVATE)):
+            with self.subTest(args):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.failed_video(*args)
+                self.assertIn('old #1.mp4', self.detail(video)['playback_url'])
+                out = self.queue('--hide-failed')
+                self.assertIn('1 of the failed clip(s) still give visitors the uploaded file.', out)
+                self.assertIn('Nothing was changed.', out)
+                self.queue('--apply')
+                self.assertIn('old #1.mp4', self.detail(video)['playback_url'])
+
+                self.assertIn('1 failed clip(s) no longer play', self.queue('--apply', '--hide-failed'))
+
+                for where, answer in self.visitor_answers(video).items():
+                    self.assertEqual((answer['playback_url'], answer['thumbnail_url']), ('', ''), where)
+                    self.assertTrue(answer['preparing'], where)
+                self.assertEqual(self.storage.paths(PUBLIC), [])
+                self.assertEqual(self.storage.files[PRIVATE, f'videos/{video.id}/old #1.mp4'], ORIGINAL)
+                self.assertIn('old #1.mp4', self.detail(video, OWNER)['playback_url'])
+                self.assertNotIn('still give visitors', self.queue())
+
+                self.queue('--apply', '--retry-failed')
+                self.make_copy(video)
+                self.assertEqual(video.copy_status, 'ready')
+                self.assertIn('/copy-', self.detail(video)['playback_url'])
+
+    def test_hide_failed_deletes_nothing_until_the_original_is_safe(self):
+        video = self.failed_video()
+        private = (PRIVATE, f'videos/{video.id}/old #1.mp4')
+        self.storage.files[private] = b'half'
+        with self.assertRaises(CommandError), self.assertLogs('apps.videos', 'ERROR'):
+            self.queue('--apply', '--hide-failed')
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 2)
+        self.assertIn('old #1.mp4', self.detail(video)['playback_url'])
+
+        self.storage.files[private] = ORIGINAL  # left there by a stopped attempt
+        self.storage.refuse = {'delete'}
+        with self.assertRaises(CommandError):
+            self.queue('--apply', '--hide-failed')
+        self.assertEqual(self.detail(video)['playback_url'], '')
+        self.storage.refuse = set()
+        self.queue('--apply')
+        self.assertEqual(self.storage.paths(PUBLIC), [])
+
+    def test_hide_and_retry_together(self):
+        video = self.failed_video()
+        self.queue('--apply', '--hide-failed', '--retry-failed')
+        self.assertEqual(self.detail(video)['playback_url'], '')
+        self.make_copy(video)
+        self.assert_only_copies_are_public()
+
+
 class DeleteTests(CopyTestCase):
     def test_deleting_a_clip_removes_every_file_in_every_state(self):
         def new():

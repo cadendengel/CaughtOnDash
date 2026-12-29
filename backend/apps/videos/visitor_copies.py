@@ -144,6 +144,48 @@ def queue_old_video(video) -> bool:
         updated_at=timezone.now()))
 
 
+def shows_old_original(video) -> bool:
+    """True while visitors are still sent the file uploaded before copies existed."""
+    if video.original_object_path:
+        return False
+    return bool(video.video_object_path if is_private_media(video) else own_public_path(video.playback_url))
+
+
+def hide_old_original(video) -> bool:
+    """Stop sending visitors the original of an old clip whose copy failed for good.
+
+    The original is kept in the private bucket and compared before its public
+    files are deleted. Visitors then see that the video is being prepared, and
+    the clip can still be queued again. False when the public files are not
+    gone yet: they stay noted on the row. An error changes nothing.
+    """
+    started_from = {name: getattr(video, name) for name in _FILE_FIELDS}
+    old_public: list[str] = []
+    if is_private_media(video):
+        original, poster = video.video_object_path, video.poster_object_path
+    else:
+        old_video = video.video_object_path or own_public_path(video.playback_url)
+        old_poster = video.poster_object_path or own_public_path(video.thumbnail_url)
+        old_public = [path for path in (old_video, old_poster) if path]
+        original = 'videos/' + old_video
+        poster = 'videos/' + old_poster if old_poster else ''
+        check_fits(video, {'original_object_path': original, 'original_poster_path': poster})
+        _keep_original_privately(
+            old_video, old_poster, storage.private_object_sha256(old_video, bucket=storage.SUPABASE_BUCKET))
+
+    with transaction.atomic():
+        video.refresh_from_db(from_queryset=Video.objects.select_for_update())
+        if video.copy_status != 'failed' or {name: getattr(video, name) for name in _FILE_FIELDS} != started_from:
+            raise RuntimeError(f'Video {video.id} changed meanwhile')
+        video.original_object_path = original
+        video.original_poster_path = poster
+        _reset_visitor_files(video)
+        video.media_bucket = _visitors_bucket(video.visibility)
+        video.replaced_public_paths = list(dict.fromkeys(leftover_public_paths(video) + old_public)) or None
+        video.save(update_fields=[*_FILE_FIELDS, 'replaced_public_paths', 'updated_at'])
+    return remove_old_public_files(video) if old_public else True
+
+
 def shown_to_visitors():
     """Uploaded videos that visitors may see, so that need a copy."""
     return Video.objects.filter(
