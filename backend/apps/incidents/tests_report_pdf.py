@@ -190,7 +190,7 @@ class StillsTests(SimpleTestCase):
 
     def test_the_strips_show_only_with_the_place(self):
         self.assertGreater(self._reddest(self._open(stills({'place'}), 'burst0')), 200)
-        self.assertEqual(self._open(stills({'place'}), 'burst0').size, (800, 360))
+        self.assertEqual(self._open(stills({'place'}), 'burst0').size, (533, 240))
         self.assertLess(self._reddest(self._open(stills({'plates'}), 'burst0')), 40)
 
     def test_both_ticked_keeps_full_size_and_adds_the_frame(self):

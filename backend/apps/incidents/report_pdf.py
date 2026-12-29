@@ -50,10 +50,9 @@ TILE_WIDTH = 320
 # and the time stamp it prints on each tile starts at about 84%.
 COVER_SHARE = 0.16
 COVER_COLOR = (120, 120, 120)
-# Halved, no plate on the trial's 26 drives could be read, but the number on an
-# overhead road sign could; at a third it could not (FAC-1586).
-SHRINK_WITHOUT_PLATES = 2
-SHRINK_WITHOUT_PLACE = 3
+# Unless both are ticked. Halved, the number on an overhead road sign could still
+# be read on one of the trial's 26 drives; at a third nothing could (FAC-1586).
+SHRINK = 3
 FRAME_MAX_WIDTH = 1600
 JPEG_QUALITY = 85
 
@@ -318,12 +317,6 @@ def _tile_grid(label, width: int, height: int) -> tuple[int, int] | None:
     return (height // rows, rows) if rows and height % rows == 0 else None
 
 
-def _shrink(include) -> int:
-    if PLACE not in include:
-        return SHRINK_WITHOUT_PLACE
-    return 1 if PLATES in include else SHRINK_WITHOUT_PLATES
-
-
 def _prepare(data: bytes, kind: str, label, include) -> tuple[bytes, int, int] | None:
     """A new JPEG that shows only what was ticked, and its size; None to leave it out."""
     from PIL import Image, ImageDraw
@@ -346,9 +339,8 @@ def _prepare(data: bytes, kind: str, label, include) -> tuple[bytes, int, int] |
                 top = row * tile_height
                 draw.rectangle((0, top, image.width, top + band - 1), fill=COVER_COLOR)
                 draw.rectangle((0, top + tile_height - band, image.width, top + tile_height - 1), fill=COVER_COLOR)
-        shrink = _shrink(include)
-        if shrink > 1:
-            image = image.resize((max(1, image.width // shrink), max(1, image.height // shrink)),
+        if not {PLACE, PLATES} <= set(include):
+            image = image.resize((max(1, image.width // SHRINK), max(1, image.height // SHRINK)),
                                  Image.Resampling.BOX)
     image.info = {}   # Pillow would copy a comment into the new file
     out = io.BytesIO()

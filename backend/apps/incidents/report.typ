@@ -127,6 +127,6 @@
 #if report.moments.len() > 0 or report.others.len() > 0 or report.summary != "" or report.route != none or report.plates.len() > 0 [
   #small[What was found was read automatically and can be wrong. Check it against the video.]
 ] else if not report.no_moment [
-  Nothing more is stored about this video.
+  Nothing is stored yet about what this video shows.
 ]
 #context [#metadata(counter(page).final().first()) <pages>]
