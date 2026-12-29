@@ -224,7 +224,8 @@ They keep playing from the uploaded file until their copy is made. A person queu
 4. Note the video and picture addresses of a few old clips while signed out. Queue one clip with
    `python manage.py queue_visitor_copies --apply --limit 1`, check it on the site, then queue the rest with `--apply`.
 5. Run the command without `--apply` again until nothing is in progress. `--apply --retry-failed` queues failed clips
-   again. If old public files are still to be removed, `--apply` tries those again too.
+   again. If old public files are still to be removed, `--apply` tries those again too; this
+   includes files left over when an owner replaced the file of a clip.
 6. Open the noted addresses. They must answer an error. Try again an hour later, because a cache may still hold a file
    for a while after it is deleted.
 

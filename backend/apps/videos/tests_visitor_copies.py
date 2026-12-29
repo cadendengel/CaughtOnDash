@@ -522,6 +522,61 @@ class OldClipTests(CopyTestCase):
         self.assertEqual(video.copy_status, 'ready')
         self.assert_only_copies_are_public()
 
+    def test_replacing_an_old_file_while_storage_refuses_the_delete_is_cleaned_up_later(self):
+        def old():
+            return self.old_video()
+
+        def cleanup():
+            video = self.old_video()
+            visitor_copies.queue_old_video(video)
+            self.claim()
+            self.storage.refuse = {'delete'}
+            self.send(video)
+            self.assertEqual(video.copy_status, 'cleanup')
+            return video
+
+        for state in (old, cleanup):
+            with self.subTest(state.__name__):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = state()
+                old_path = f'{video.id}/old #1.mp4'
+                self.storage.refuse = {'delete'}
+                self.upload(video=video, name='new.mp4')
+                self.upload(video=video, name='newer.mp4')  # a second one keeps the note
+                self.assertIn((PUBLIC, old_path), self.storage.files)
+                self.assertNotIn(old_path, json.dumps(self.detail(video, OWNER)))
+
+                self.storage.refuse = set()
+                self.make_copy(video)
+                self.assertEqual(video.copy_status, 'ready')
+                self.assertIn('Clips with old public files still to remove: 1.', self.queue())
+                self.assertIn((PUBLIC, old_path), self.storage.files)
+                self.assertIn('1 clip(s) cleaned up.', self.queue('--apply'))
+
+                self.assert_only_copies_are_public()
+                self.assertEqual(len(self.storage.paths(PUBLIC)), 2)
+                self.assertIn('/copy-', self.detail(video)['playback_url'])
+                self.assertIn('Clips with old public files still to remove: 0.', self.queue())
+
+    def test_a_stop_before_the_delete_of_a_replaced_file_is_cleaned_up_later(self):
+        video = self.old_video()
+        with mock.patch('apps.videos.views.remove_replaced', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.upload(video=video, name='new.mp4')
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 2)
+        self.queue('--apply')
+        self.assertEqual(self.storage.paths(PUBLIC), [])
+
+    def test_files_added_while_others_are_deleted_stay_noted(self):
+        video = self.old_video()
+        video.replaced_public_paths = ['a.mp4']
+        video.save()
+        Video.objects.filter(id=video.id).update(replaced_public_paths=['a.mp4', 'b.mp4'])
+        self.assertTrue(visitor_copies.remove_old_public_files(video))
+        video.refresh_from_db()
+        self.assertEqual(video.replaced_public_paths, ['b.mp4'])
+
     def test_limit_and_retry_failed(self):
         first, second = self.old_video(), self.old_video()
         self.assertIn('1 clip(s) queued.', self.queue('--apply', '--limit', '1'))
@@ -573,7 +628,15 @@ class DeleteTests(CopyTestCase):
             self.storage.refuse = set()
             return video
 
-        for state in (new, copied, unlisted, old, old_half_done, cleanup):
+        def replaced():
+            video = self.old_video()
+            self.storage.refuse = {'delete'}
+            self.upload(video=video, name='old #1.mp4')
+            self.storage.refuse = set()
+            self.assertEqual(len(self.storage.paths(PUBLIC)), 2)
+            return video
+
+        for state in (new, copied, unlisted, old, old_half_done, cleanup, replaced):
             with self.subTest(state.__name__):
                 Video.objects.all().delete()
                 self.storage.files.clear()

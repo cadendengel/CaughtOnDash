@@ -188,6 +188,13 @@ class Video(models.Model):
         db_default="",
         help_text="Why the last copy failed; never sent to clients",
     )
+    # Written together with a new upload, before the files are deleted, so a
+    # refused or interrupted delete is tried again. None when nothing is left.
+    replaced_public_paths = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="Public files of a replaced upload not known to be deleted; never sent to clients",
+    )
     duration_seconds = models.IntegerField(
         default=0,
         help_text="Video duration in seconds",

@@ -48,14 +48,16 @@ def private_media_paths(video) -> list[str]:
 
 
 def leftover_public_paths(video) -> list[str]:
-    """Public objects a finished copy replaced and that are not known to be gone.
+    """Public objects a finished copy or a new upload replaced and that are not known to be gone.
 
-    They were copied to the private bucket under 'videos/' and their own path.
+    Those a copy replaced were copied to the private bucket under 'videos/'
+    and their own path.
     """
-    if getattr(video, 'copy_status', '') != 'cleanup':
-        return []
-    paths = (video.original_object_path, video.original_poster_path)
-    return [path.removeprefix('videos/') for path in paths if path]
+    paths = list(getattr(video, 'replaced_public_paths', None) or [])
+    if getattr(video, 'copy_status', '') == 'cleanup':
+        originals = (video.original_object_path, video.original_poster_path)
+        paths += [path.removeprefix('videos/') for path in originals if path]
+    return list(dict.fromkeys(paths))
 
 
 def delete_video_storage(video) -> None:

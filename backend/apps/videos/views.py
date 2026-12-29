@@ -411,7 +411,7 @@ def upload_file_view(request):
         # been accepted, or the visibility changed, while this one was stored.
         video.refresh_from_db(
             fields=[*UPLOAD_FIELDS, 'visibility'], from_queryset=Video.objects.select_for_update())
-        replaced = set_original(video, video_object_path, poster_object_path)
+        replaced_private = set_original(video, video_object_path, poster_object_path)
         video.save(update_fields=[
             *UPLOAD_FIELDS,
             'status', 'approval_status', 'analysis_status', 'analysis_stage', 'analysis_requested_at',
@@ -419,7 +419,7 @@ def upload_file_view(request):
             'analysis_progress', 'analysis_error',
             'updated_at',
         ])
-    remove_replaced(*replaced)
+    remove_replaced(video, replaced_private)
     open_analysis_run(video, video.owner_clerk_user_id)
 
     return JsonResponse(response_envelope('video-uploaded', {'video': video.to_dict(for_owner=True)}), status=200)

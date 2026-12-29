@@ -74,12 +74,13 @@ def _visitors_bucket(visibility: str) -> str:
     return 'public' if visibility == 'public' else PRIVATE
 
 
-def set_original(video, video_path: str, poster_path: str) -> tuple[list[str], list[str]]:
+def set_original(video, video_path: str, poster_path: str) -> list[str]:
     """Record a newly uploaded file as the original, and ask for a copy if visitors may see it.
 
-    Sets the fields without saving; UPLOAD_FIELDS names them. Returns the
-    public and the private objects visitors were sent until now, for
-    remove_replaced once the row is saved: they show the file that was replaced.
+    Sets the fields without saving; UPLOAD_FIELDS names them. What visitors
+    were sent until now shows the replaced file, so remove_replaced deletes it
+    once the row is saved: the public objects are kept on the row until they
+    are gone, the private ones are returned.
     """
     public = [
         path for path in (own_public_path(video.playback_url), own_public_path(video.thumbnail_url)) if path
@@ -88,15 +89,16 @@ def set_original(video, video_path: str, poster_path: str) -> tuple[list[str], l
     private = []
     if video.original_object_path and is_private_media(video):
         private = [path for path in (video.video_object_path, video.poster_object_path) if path]
+    video.replaced_public_paths = list(dict.fromkeys(public)) or None
     video.original_object_path = video_path
     video.original_poster_path = poster_path
     _reset_visitor_files(video)
     video.media_bucket = _visitors_bucket(video.visibility)
     _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
-    return public, private
+    return private
 
 
-UPLOAD_FIELDS = _FILE_FIELDS + _COPY_FIELDS
+UPLOAD_FIELDS = [*_FILE_FIELDS, *_COPY_FIELDS, 'replaced_public_paths']
 
 
 def set_visibility(video, visibility: str) -> None:
@@ -246,10 +248,14 @@ def _delete_quietly(paths: list[str], private: bool) -> bool:
         return False
 
 
-def remove_replaced(public: list[str], private: list[str]) -> None:
-    """Delete what set_original returned. A failure is logged: the new upload stands."""
-    if not _delete_quietly(public, private=False):
-        logger.error('Public files of a replaced upload remain: %s', public)
+def remove_replaced(video, private: list[str]) -> None:
+    """Delete what a new upload replaced, given what set_original returned.
+
+    The new upload stands if this fails: queue_visitor_copies --apply tries
+    the public files again.
+    """
+    if leftover_public_paths(video):
+        remove_old_public_files(video)
     _delete_quietly(private, private=True)
 
 
@@ -349,11 +355,26 @@ def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str
     return video.copy_status
 
 
+def with_old_public_files():
+    """Videos, deleted ones too, with replaced public files that are not known to be gone."""
+    return Video.objects.filter(Q(copy_status='cleanup') | Q(replaced_public_paths__isnull=False))
+
+
 def remove_old_public_files(video) -> bool:
-    """Delete what a finished copy replaced in the public bucket; 'ready' once it is gone."""
-    if not _delete_quietly(leftover_public_paths(video), private=False):
+    """Delete what a copy or a new upload replaced in the public bucket, and note that it is gone."""
+    gone = leftover_public_paths(video)
+    if not _delete_quietly(gone, private=False):
         return False
-    Video.objects.filter(id=video.id, copy_status='cleanup').update(
-        copy_status='ready', updated_at=timezone.now())
-    video.copy_status = 'ready'
+    with transaction.atomic():
+        # Read again under a lock: an upload may have added files meanwhile.
+        row = Video.objects.select_for_update().filter(id=video.id).first()
+        if row is None:
+            return True
+        if row.copy_status == 'cleanup' and set(leftover_public_paths(row)) <= set(gone):
+            row.copy_status = 'ready'
+        row.replaced_public_paths = [
+            path for path in row.replaced_public_paths or [] if path not in gone] or None
+        row.save(update_fields=['copy_status', 'replaced_public_paths', 'updated_at'])
+    video.copy_status = row.copy_status
+    video.replaced_public_paths = row.replaced_public_paths
     return True

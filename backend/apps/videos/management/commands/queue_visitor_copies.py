@@ -11,8 +11,12 @@ from django.core.management.base import BaseCommand, CommandError
 
 from apps.incidents.models import EvidenceRecord
 from apps.videos.media import is_private_media, own_public_path
-from apps.videos.models import Video
-from apps.videos.visitor_copies import queue_old_video, remove_old_public_files, shown_to_visitors
+from apps.videos.visitor_copies import (
+    queue_old_video,
+    remove_old_public_files,
+    shown_to_visitors,
+    with_old_public_files,
+)
 
 
 def _in_our_storage(video) -> bool:
@@ -38,7 +42,7 @@ class Command(BaseCommand):
         old = list(shown.filter(original_object_path='', copy_status=''))
         waiting = [video for video in old if _in_our_storage(video)]
         failed = list(shown.filter(copy_status='failed'))
-        cleanup = list(Video.objects.filter(copy_status='cleanup'))
+        cleanup = list(with_old_public_files())
         sizes = list(EvidenceRecord.objects.filter(
             video__in=waiting, size_bytes__gt=0).values_list('size_bytes', flat=True))
 
@@ -52,7 +56,7 @@ class Command(BaseCommand):
         self.stdout.write(
             f"In progress: {shown.filter(copy_status__in=('pending', 'processing')).count()}. "
             f"Done: {shown.filter(copy_status='ready').count()}. Failed: {len(failed)}. "
-            f'Old public files still to remove: {len(cleanup)}.')
+            f'Clips with old public files still to remove: {len(cleanup)}.')
 
         chosen = waiting + (failed if options['retry_failed'] else [])
         if limit is not None:
