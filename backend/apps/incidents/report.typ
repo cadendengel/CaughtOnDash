@@ -34,13 +34,22 @@
   ..rows.map(((label, value)) => (text(fill: luma(70), label), text(value))).flatten()
 )
 
-// Parts hold on to the next one, so that the closing note or a small table never
-// gets a page of its own. With "last" only the last part does, which takes less
-// room: a row of parts that hold on to each other moves to a new page together.
-#let last-part = if "sheet" in images { "sheet" } else if report.plates.len() > 0 { "plates" } else if report.route != none {
-  "route"
-} else if report.others_more > 0 { "more" } else if report.others.len() > 0 { "others" } else { "moments" }
-#let holds(part) = sys.inputs.at("hold", default: "all") == "all" or part == last-part
+// The parts after "The file" that are there, in order. The last ones, as many as
+// "hold" says, each stay on a page with what follows them; the last of them holds
+// the closing note. compile_folder in report_pdf.py picks the number: a row of
+// parts that hold on to each other moves to a new page together.
+#let parts = (
+  if report.moments.len() > 0 { "moments" },
+  if report.others.len() > 0 { "others" },
+  if report.others_more > 0 { "more" },
+  if report.route != none { "route" },
+  if report.plates.len() > 0 { "plates" },
+  if "sheet" in images { "sheet" },
+).filter(part => part != none)
+#let hold = int(sys.inputs.at("hold", default: "1"))
+#let holds(part) = part in parts.slice(calc.max(0, parts.len() - hold))
+// Marks where a part ends, to measure how full the pages are.
+#let end = [#metadata(none) <end>]
 
 // A picture as wide as allowed, but never taller than max-height.
 #let still(slot, max-width, max-height) = {
@@ -62,11 +71,12 @@
 #if report.file.len() > 0 [
   == The file
   #facts(report.file)
+  #end
 ]
 
 #if report.summary != "" or report.no_moment or report.moments.len() > 0 or report.others.len() > 0 [
   == What was found
-  #if report.summary != "" { par(report.summary) }
+  #if report.summary != "" { par(report.summary + end) }
   #if report.no_moment [No clear moment was found.]
   #let burst-width = if small-pictures { 3.4in } else { 4.3in }
   #for (i, moment) in report.moments.enumerate() {
@@ -93,6 +103,7 @@
         words
         if frame in images and not compact { still(frame, 2.6in, 1.5in) }
       }
+      end
     })
   }
   #if report.others.len() > 0 {
@@ -105,9 +116,10 @@
         table.header([Time], [Score], [Why], []),
         ..report.others.flatten().map(value => text(8.5pt, value)),
       )
+      end
     })
   }
-  #if report.others_more > 0 { block(sticky: holds("more"), above: 0.7em, below: 0.7em)[#report.others_more more are in the full package.] }
+  #if report.others_more > 0 { block(sticky: holds("more"), above: 0.7em, below: 0.7em)[#report.others_more more are in the full package.#end] }
 ]
 
 #if report.route != none {
@@ -116,6 +128,7 @@
     facts(report.route.facts)
     for note in report.route.notes { par(small(note)) }
     if report.route.credit != "" { par(small(report.route.credit)) }
+    end
   })
 }
 
@@ -124,6 +137,7 @@
     heading(level: 2)[Plates read from the owner's photos]
     list(..report.plates.map(plate => text(plate)))
     if report.plates_more > 0 [#report.plates_more more are in the full package.]
+    end
   })
 }
 
@@ -131,6 +145,7 @@
   block(breakable: false, sticky: holds("sheet"), above: 1.3em, {
     heading(level: 2)[The whole video]
     still("sheet", 7.1in, if small-pictures { 2in } else { 3in })
+    end
   })
 }
 
@@ -138,5 +153,11 @@
   #small[What was found was read automatically and can be wrong. Check it against the video.]
 ] else if not report.no_moment [
   Nothing is stored yet about what this video shows.
-]]
-#context [#metadata(counter(page).final().first()) <pages>]
+] #metadata(none) <note>]
+// Read by compile_folder: the pages, and in points how far down the parts reach on
+// the first page and everything on the last.
+#context {
+  let first = query(<end>).map(it => it.location().position()).filter(at => at.page == 1).map(at => at.y / 1pt)
+  let note = query(<note>).first().location().position()
+  [#metadata((pages: counter(page).final().first(), first: calc.max(0, ..first), last: note.y / 1pt)) <layout>]
+}

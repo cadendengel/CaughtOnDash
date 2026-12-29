@@ -44,6 +44,13 @@ MAX_TOWNS = 5
 MAX_SUMMARY_CHARS = 500
 MAX_LINE_CHARS = 120
 
+# How two pages are shared out, in points from the top of a page of 792. More
+# parts move to the last page while it ends above LAST_PAGE_ENDS, as long as the
+# first one still reaches FIRST_PAGE_ENDS.
+LAST_PAGE_ENDS = 160
+FIRST_PAGE_ENDS = 500
+PARTS = 6   # that report.typ can keep together
+
 # How the analyzer builds its sheets (write_sheet in desktop_worker/analyzer/evidence.py).
 TILE_WIDTH = 320
 # The analyzer reads overlays in the outer 8%, but real ones reach further in,
@@ -426,29 +433,45 @@ def build_pdf(payload: dict, stills: Stills, summary: str = '', now: datetime | 
         return Path(root, 'report.pdf').read_bytes()
 
 
-def compile_folder(root: str) -> int:
-    """Write report.pdf in a folder made by write_source; returns its pages."""
+def choose_layout(measure) -> tuple[str, int]:
+    """The layout and how many parts at the end stay together. measure(layout,
+    hold) gives the pages and how far down the first and the last one reach."""
+    for layout in ('normal', 'compact'):   # compact: smaller and fewer pictures
+        made = measure(layout, 1)
+        if made['pages'] <= MAX_PAGES:
+            break
+    if made['pages'] != 2:
+        return layout, 1
+    if layout == 'normal' and measure('snug', 1)['pages'] == 1:
+        return 'snug', 1   # smaller pictures save the second page
+    chosen = 1
+    for hold in range(2, PARTS + 1):
+        if made['last'] >= LAST_PAGE_ENDS:
+            break
+        made = measure(layout, hold)
+        if made['pages'] != 2 or made['first'] < FIRST_PAGE_ENDS:
+            break
+        chosen = hold
+    return layout, chosen
+
+
+def compile_folder(root: str) -> dict:
+    """Write report.pdf in a folder made by write_source; returns its measures
+    and the inputs it was made with."""
     import typst
 
     fonts = typst.Fonts(include_system_fonts=False)
     source = str(Path(root, 'report.typ'))
 
-    def options(layout: str, hold: str) -> dict:
-        return {'root': root, 'font_paths': fonts, 'sys_inputs': {'layout': layout, 'hold': hold}}
+    def options(layout: str, hold: int) -> dict:
+        return {'root': root, 'font_paths': fonts, 'sys_inputs': {'layout': layout, 'hold': str(hold)}}
 
-    def count(*chosen: str) -> int:
-        return json.loads(typst.query(source, '<pages>', field='value', one=True, **options(*chosen)))
+    def measure(layout: str, hold: int) -> dict:
+        return json.loads(typst.query(source, '<layout>', field='value', one=True, **options(layout, hold)))
 
-    # Above two pages: first without keeping all parts together, then with the
-    # pictures smaller and fewer.
-    for chosen in (('normal', 'all'), ('normal', 'last'), ('compact', 'last')):
-        pages = count(*chosen)
-        if pages <= MAX_PAGES:
-            break
-    if pages == 2 and count('snug', 'all') == 1:
-        chosen, pages = ('snug', 'all'), 1   # smaller pictures save the second page
+    chosen = choose_layout(measure)
     typst.compile(source, output=str(Path(root, 'report.pdf')), **options(*chosen))
-    return pages
+    return {**measure(*chosen), 'sys_inputs': options(*chosen)['sys_inputs']}
 
 
 if __name__ == '__main__':
