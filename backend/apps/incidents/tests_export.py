@@ -68,9 +68,10 @@ class ExportTests(TestCase):
         report = IncidentReport.objects.create(video=self.video, notes='Truck cut into my lane.')
         OtherParty.objects.create(report=report, insurer='Acme Mutual')
 
-    def _export(self, caller=OWNER, store=STORE):
+    def _export(self, caller=OWNER, store=STORE, query=''):
         with patch('apps.incidents.views.download_private_bytes', side_effect=lambda path: store[path]):
-            return self.client.get(f'/api/videos/{self.video.id}/incident/export/', HTTP_X_CLERK_USER_ID=caller)
+            return self.client.get(f'/api/videos/{self.video.id}/incident/export/{query}',
+                                   HTTP_X_CLERK_USER_ID=caller)
 
     def test_package_contents_and_checksums(self, _sign):
         response = self._export()
@@ -183,6 +184,46 @@ class ExportTests(TestCase):
         self.assertIn(f'`photos/photo_{photo.id}.heic`', report.split('## Not included', 1)[1])
         sums = archive.read('SHA256SUMS.txt').decode()
         self.assertNotIn('photos/', sums)
+
+
+    def test_the_pdf_is_in_the_package_with_its_sum(self, _sign):
+        with patch('apps.incidents.report_pdf.build_pdf', return_value=b'%PDF made') as build:
+            archive = _zip(self._export())
+        self.assertEqual(archive.read('report.pdf'), b'%PDF made')
+        self.assertIn(f"{hashlib.sha256(b'%PDF made').hexdigest()}  report.pdf\n",
+                      archive.read('SHA256SUMS.txt').decode())
+        self.assertNotIn('## Not included', archive.read('report.md').decode())
+        self.assertEqual(build.call_args.args[1].include, frozenset())   # nothing ticked
+
+    def test_without_the_pdf_the_package_still_comes_and_says_so(self, _sign):
+        with patch('apps.incidents.report_pdf.build_pdf', side_effect=RuntimeError('S39 SCA')), \
+                self.assertLogs('apps.incidents.export', 'WARNING') as logs:
+            archive = _zip(self._export())
+        self.assertNotIn('S39', ''.join(logs.output))
+        self.assertNotIn('report.pdf', archive.namelist())
+        self.assertNotIn('report.pdf', archive.read('SHA256SUMS.txt').decode())
+        left_out = archive.read('report.md').decode().split('## Not included', 1)[1]
+        self.assertIn('`report.pdf` -- the printable report could not be made this time', left_out)
+        self.assertNotIn('SHA-256', left_out)
+        self.assertIn(PHOTO, [archive.read(n) for n in archive.namelist()])
+
+    def test_ticks_reach_the_pdf_and_an_unknown_one_is_refused(self, _sign):
+        with patch('apps.incidents.report_pdf.build_pdf', return_value=b'%PDF') as build:
+            self._export(query='?include=place,plates').close()
+            self.assertEqual(build.call_args.args[1].include, {'place', 'plates'})
+            self._export(query='?include=').close()
+            self.assertEqual(build.call_args.args[1].include, frozenset())
+        logged = IncidentAccessLog.objects.count()
+        self.assertEqual(self._export(query='?include=place,notes').status_code, 400)
+        self.assertEqual(IncidentAccessLog.objects.count(), logged)
+        self.assertEqual(self._export(caller=STRANGER, query='?include=notes').status_code, 404)
+
+    def test_a_picture_that_no_longer_matches_never_reaches_the_pdf(self, _sign):
+        seen = []
+        with patch('apps.incidents.report_pdf.Stills.take', side_effect=lambda artifact, data: seen.append(data)), \
+                patch('apps.incidents.report_pdf.build_pdf', return_value=b'%PDF'):
+            self._export(store={'v/sheet.jpg': b'\xff\xd8\xff tampered', 'v/photo.heic': PHOTO}).close()
+        self.assertEqual(seen, [PHOTO])
 
 
 class BuildZipMemoryTests(SimpleTestCase):
