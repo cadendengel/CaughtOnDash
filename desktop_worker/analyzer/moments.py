@@ -351,15 +351,19 @@ def describe_near_miss(event: dict) -> str:
 
 # --- Measurement ------------------------------------------------------------
 
-def read_audio(path: str, rate: int = AUDIO_RATE):
-    """Mono samples at `rate` (16 kHz) via ffmpeg, or None when there is no audio to read."""
+def read_audio(path: str, rate: int = AUDIO_RATE, start: float = 0, seconds: float | None = None):
+    """Mono samples at `rate` (16 kHz) via ffmpeg, or None when there is no audio to read.
+
+    With `seconds`, only that much from `start` on.
+    """
     import numpy as np
 
     executable = shutil.which('ffmpeg')
     if executable is None:
         return None
+    part = [] if seconds is None else ['-ss', str(start), '-t', str(seconds)]
     completed = subprocess.run(
-        [executable, '-v', 'quiet', '-i', path, '-vn', '-ac', '1', '-ar', str(rate),
+        [executable, '-v', 'quiet', *part, '-i', path, '-vn', '-ac', '1', '-ar', str(rate),
          '-f', 'f32le', '-'],
         capture_output=True, timeout=300, check=False,
     )

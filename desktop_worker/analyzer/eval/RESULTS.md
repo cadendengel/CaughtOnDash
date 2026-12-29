@@ -71,6 +71,39 @@ A 2 s stretch of ordinary driving holds a rise of >= 3 dB 48% of the time, >= 5 
 - No thresholds changed. Tuning the fused rule needs footage with sound and picture
   recorded together: the owner's own labelled moments, or re-fetched DoTA/CCD sources.
 
+# Named sounds on NINA (2026-12-29)
+
+EfficientAT's `mn10_as` (`sounds.py`) on the same in-car recordings: the 129 videos
+that can still be downloaded, 14.1 hours of sound. The settings were fixed before
+the run and not changed after it: 2 s windows, one each second, a sound is named at
+a score of 0.5. The set tests the model and never trains or tunes it. Reproduce with
+`python eval/nina.py fetch`, `tag`, `names`.
+
+A sound passes when at least 7 of 10 judged names are right, on at least 10 names
+from at least 3 videos.
+
+| sound | right | wrong | right share | missed | labelled | not judged | videos judged | result |
+|---|---|---|---|---|---|---|---|---|
+| horn | 9 | 32 | 22% | 5 | 13 | 86 | 14 | below the bar |
+| skid | 0 | 0 | n/a | 5 | 5 | 2 | 0 | too few to judge |
+| siren | 264 | 0 | 100% | 72 | 275 | 293 | 16 | passes |
+| impact | 0 | 0 | n/a | 10 | 10 | 0 | 0 | too few to judge |
+
+Right: the strongest window of the name overlaps a matching label. Wrong: it overlaps
+only other labels. Not judged: nothing is labelled there. Missed: a matching label
+that no window naming the sound overlaps.
+
+The same settings on 26 openly licensed drives, which have no labels: 22 have sound,
+0.34 hours together, and no sound was named in any of them.
+
+- **Only the siren is reported.** Horn, skid and impact are left out.
+- 31 of the 32 wrong horns are on a labelled siren: an emergency vehicle's own horn, or
+  the siren taken for one. The labels cannot tell which.
+- The model missed all 10 crashes and all 5 skids, so silence about them means nothing.
+- About one labelled siren in four is missed. Of the 293 siren names where nothing is
+  labelled, 292 are in the 16 videos that have labelled sirens, and 1 in the other 113.
+- The sirens come from few recordings: one video gives 85 of the 264 right names.
+
 # Paired sound-and-picture footage: none left publicly (2026-09-30)
 
 Testing the fused rule needs crashes with sound and picture recorded together.
