@@ -71,6 +71,11 @@ brew install ffmpeg          # macOS
 winget install ffmpeg        # Windows -- open a new terminal afterwards
 ```
 
+This ffmpeg is separate from the one `visitor_copy.py` uses, which
+`requirements.txt` installs. Do not put that one on PATH: `moments.py` and
+`evidence.py` would start to use it, and results would change without a new
+analyzer version.
+
 ### Tesseract (recommended)
 
 Reads the dashcam's burned-in clock, speed and GPS (see *Overlay* below).
@@ -135,6 +140,27 @@ Useful when the worker reports an analyzer failure and you want the raw output:
 ```bash
 ./.venv/bin/python analyze.py /path/to/video.mp4
 ```
+
+## The visitor's copy
+
+`visitor_copy.py` makes the file that visitors watch, and its still picture:
+
+```bash
+python visitor_copy.py clip.mp4 --output copy.mp4 --poster copy.jpg
+python visitor_copy.py --check      # exit code 0 when ffmpeg is installed
+```
+
+The copy is an H.264 and AAC MP4 with one picture track and at most one sound
+track. Position, camera name, dates, chapters, captions, extra tracks and text
+hidden in the video stream are left out, because everything is encoded again.
+Before the copy is handed over, its boxes are compared with a list of those a
+player needs, its length must match the video's within 0.5 s, and it must fit
+the storage limit (`--max-bytes`, 50 MB). Otherwise the step fails and nothing
+is published. Text burned into the picture stays.
+
+It is not part of `analyze.py`: a clip gets its copy whether or not it is
+analyzed. Later changes to what visitors see or hear belong here, in
+`PICTURE_FILTERS` and `SOUND_FILTERS`.
 
 ## Protocol
 
