@@ -192,6 +192,29 @@ or a 401/403 on connect) the worker keeps using HTTP until you disconnect. A wor
 backend treats that as stale after two minutes (`STALE_PROCESSING_MINUTES` in
 `backend/apps/videos/worker_services.py`) and lets it be re-queued.
 
+## The visitor's copy
+
+Beside the analysis jobs, a connected worker makes the file that visitors watch,
+for every public or unlisted clip that has none, whether or not the clip is
+approved for analysis:
+
+1. Ask `POST /api/videos/worker/copies/claim/` for a clip, every 15 seconds
+2. Download the original and run `analyzer/visitor_copy.py` on it
+3. Send the copy and its still to `POST /api/videos/worker/copies/<uuid:video_id>/`,
+   or report the failure to `.../fail/`
+4. Delete the local files
+
+It handles one clip at a time and the script runs below normal priority. A failed
+clip is tried again after 10 minutes, three times in all; a claim that is never
+finished is given out again after 30 minutes. A new clip whose copy failed stays
+hidden from visitors and its owner can still open the original.
+
+It needs `"Analyzer": "python"` and the packages in `analyzer/requirements.txt`,
+which bring their own ffmpeg. Without them the log says `Not making copies for
+visitors`, analysis goes on as usual, and new public clips keep waiting. After
+installing them, disconnect and connect again. What the copy holds is described in
+[`analyzer/README.md`](analyzer/README.md#the-visitors-copy).
+
 ## What the analyzer reports
 
 Real container metadata — resolution, fps, frame count, duration — and object
