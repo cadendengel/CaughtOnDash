@@ -293,3 +293,83 @@ describe('IncidentReport', () => {
     expect(screen.getByText('FMCSA record for USDOT 1234567')).toBeTruthy()
   })
 })
+
+describe('Route stored in the file', () => {
+  const ROUTE = {
+    status: 'found', unsure: false, time_basis: 'clip', max_speed_kmh: 112.65,
+    started_at: '2026-09-26T17:16:19', ended_at: '2026-09-26T17:16:21',
+    points: [
+      { t_seconds: 0, at: '2026-09-26T17:16:19', lat: 30.5, lon: -97.5, speed_kmh: 80.47 },
+      { t_seconds: 2, at: '2026-09-26T17:16:21', lat: 30.6, lon: -97.6, speed_kmh: 112.65 },
+    ],
+    places: [
+      { t_seconds: 0, town: 'Testville', region: 'Texas', country: 'United States', distance_km: 1.609344 },
+      { t_seconds: 2, town: 'Probe', region: 'Ontario', country: 'Canada', distance_km: null },
+    ],
+    shocks: [{ t_seconds: 1.4, g: 2 }],
+  }
+  const show = async (provenance) => {
+    const report = { ...REPORT, evidence: { ...REPORT.evidence, provenance } }
+    renderReport({ 'GET /incident/': async () => ({ ok: true, json: async () => report }) })
+    return screen.findByTestId('stored-route')
+  }
+
+  it('shows times, towns, speed in mph, shocks and every point', async () => {
+    const section = await show({ available: false, route: ROUTE })
+    expect(within(section).getAllByText('2026-09-26 17:16:19').length).toBe(2)
+    expect(section.textContent).toContain('Testville, Texas (1.0 mi away) at 0:00.0')
+    expect(section.textContent).toContain('Probe, Ontario, Canada at 0:02.0')
+    expect(within(section).getByText('50–70 mph')).toBeTruthy()
+    expect(within(section).getByText('0:01.4 (2.0 g)')).toBeTruthy()
+    expect(within(section).getAllByText('Google Maps')[0].getAttribute('href')).toContain('30.5,-97.5')
+    expect(section.querySelector('details').open).toBe(false)
+    expect(section.querySelectorAll('tbody tr').length).toBe(2)
+    expect(within(section).getByText('GeoNames').getAttribute('href')).toBe('https://www.geonames.org/')
+    expect(section.textContent).not.toContain('Unsure')
+  })
+
+  it('marks position and towns of a wrong camera as unsure, without a map link', async () => {
+    const section = await show({ route: { ...ROUTE, unsure: true } })
+    expect(within(section).getAllByText('Unsure').length).toBe(4)
+    expect(within(section).queryByText('Google Maps')).toBeNull()
+  })
+
+  it('keeps time and speed when a wrong camera leaves no usable position', async () => {
+    const points = ROUTE.points.map((p) => ({ ...p, lat: null, lon: null }))
+    const section = await show({ route: { ...ROUTE, unsure: true, points, places: [] } })
+    expect(section.textContent).toContain('not readable')
+    expect(within(section).getByText('50–70 mph')).toBeTruthy()
+    expect(within(section).queryByText('GeoNames')).toBeNull()
+  })
+
+  it('says "about" when times count from the first point, and copes without speed', async () => {
+    const points = ROUTE.points.map((p) => ({ ...p, speed_kmh: null }))
+    const section = await show({ route: { ...ROUTE, time_basis: 'first_point', points, shocks: [] } })
+    expect(section.textContent).toContain('at about 0:02.0')
+    expect(within(section).getByText('not stored')).toBeTruthy()
+    expect(within(section).getByText('none found')).toBeTruthy()
+  })
+
+  it.each([
+    ['none', { status: 'none', shocks: [] }, 'No route stored in this file.'],
+    ['locked', { status: 'locked' }, 'This file holds a route, but the camera locked it, so it cannot be read.'],
+    ['unavailable', { status: 'unavailable', reason: 'ExifTool is not installed on this worker' },
+      'The file could not be checked for a route: ExifTool is not installed on this worker.'],
+  ])('explains the state %s', async (_name, route, text) => {
+    const section = await show({ route })
+    expect(within(section).getByText(text)).toBeTruthy()
+    expect(section.querySelector('dl')).toBeNull()
+  })
+
+  it('shows shocks when the file has no route', async () => {
+    const section = await show({ route: { status: 'none', time_basis: 'clip', points: [], shocks: ROUTE.shocks } })
+    expect(within(section).getByText('No route stored in this file.')).toBeTruthy()
+    expect(within(section).getByText('0:01.4 (2.0 g)')).toBeTruthy()
+  })
+
+  it.each([[undefined], [null], [{}], [{ available: true, route: null }]])(
+    'says a clip from before this was not checked yet (%j)', async (provenance) => {
+      const section = await show(provenance)
+      expect(within(section).getByText(/has not been checked for a route yet/)).toBeTruthy()
+    })
+})
