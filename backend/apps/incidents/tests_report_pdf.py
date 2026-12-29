@@ -134,6 +134,10 @@ class ReportDataTests(SimpleTestCase):
         route = dict(report['route']['facts'])
         self.assertEqual((route['Speed'], route['Hard shocks']), ('62–80 mph', '0:26.3 (1.4 g)'))
 
+    def test_a_time_just_under_a_minute_rounds_up_to_the_minute(self):
+        for seconds, shown in ((59.94, '0:59.9'), (59.96, '1:00.0'), (299.96, '5:00.0')):
+            self.assertEqual(report_pdf._seconds(seconds), shown)
+
     def test_route_times_follow_what_they_are_based_on(self):
         payload = copy.deepcopy(PAYLOAD)
         route = payload['evidence']['provenance']['route']

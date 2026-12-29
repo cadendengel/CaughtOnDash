@@ -109,7 +109,7 @@ def _line(value, limit: int = MAX_LINE_CHARS) -> str:
 
 
 def _seconds(value) -> str:
-    total = _number(value) or 0.0
+    total = float(_fixed(_number(value) or 0.0, 1))   # before splitting, or 59.96 reads 0:60.0
     minutes = math.floor(total / 60)
     return f'{minutes}:{_fixed(total - minutes * 60, 1):0>4}'
 
