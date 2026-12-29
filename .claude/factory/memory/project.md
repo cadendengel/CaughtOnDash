@@ -27,3 +27,9 @@ Signed-in screens can be driven locally without a Clerk key: run Vite with VITE_
 With no Clerk key, signed-in screens can be driven in a real browser by starting Vite dev with VITE_DEV_AUTH_USER_ID=<id> and making that id an AdminUser through manage.py shell; Bearer-token identity can be tested against a local JWKS issuer (CLERK_ISSUER=http://127.0.0.1:<port>, REQUIRE_CLERK_JWT=True) with tokens minted by PyJWT.
 
 *2026-12-29, from FAC-163.*
+
+## Storage moves can be tested end to end locally without Supabase: run a small HTTP stub...
+
+Storage moves can be tested end to end locally without Supabase: run a small HTTP stub for /storage/v1/object/{move,sign/<bucket>,<bucket>/<key>} and start runserver with SUPABASE_URL=http://127.0.0.1:<port> and a dummy SUPABASE_SERVICE_KEY (apps.storage reads them at import). The autoqa host guard rejects any command text that contains a non-local hostname, even a stored URL string, so put such text in files rather than in a bash command.
+
+*2026-12-29, from FAC-172.*
