@@ -146,13 +146,13 @@ the tuning clips and committed before the reader saw a new one.
 | clips | read | state given | right | wrong | no state named |
 |---|---|---|---|---|---|
 | tuning, 22 | 17 | 3 | 3 | 0 | 14 |
-| **new, 39** | **20** | **5** | **5** | **0** | **15** |
+| **new, 39** | **27** | **7** | **7** | **0** | **20** |
 
-The five right answers are in four states.
+The seven right answers are in four states.
 
-| signs a person can read (the 20 new clips read) | read right | missed | kept text on no listed sign |
+| signs a person can read (the 27 new clips read) | read right | missed | kept text on no listed sign |
 |---|---|---|---|
-| 146 | 55 | 91 | 20 |
+| 183 | 66 | 117 | 24 |
 
 A sign is right when something on it was kept, and missed when nothing was. "Kept
 text on no listed sign" counts each kept route or town that is on no sign of the
@@ -160,12 +160,11 @@ hand-made list near that time.
 
 ## Reading
 
-- The state was never wrong, but it was rarely given: 5 of 20 new clips.
+- The state was never wrong, but it was rarely given: 7 of 27 new clips.
   The bar needs 10.
-- Reading the rest would not change that. With every listed sign read perfectly the
-  rule names a state in only 17 of the 39 (all right). 16 of those 17 were read and
-  5 got a state, so correctly read signs could give at most 6.
-- 19 of the 39 new clips (and 5 tuning clips) were not read for lack of time. They were put last
+- With every listed sign read perfectly the rule names a state in only 17 of the 39
+  (all right). The 12 clips left are not among those 17.
+- 12 of the 39 new clips (and 5 tuning clips) were not read for lack of time. They were put last
   because of the hand-made list, not because of anything the reader had found.
 - Most drives have too few signs. Signs are also missed because each must be read
   in two samples, one second apart, and because small shields stay unreadable.
