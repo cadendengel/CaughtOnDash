@@ -238,6 +238,35 @@ class CompileTests(SimpleTestCase):
                         {'evidence': {'moments': {'available': True}}, 'artifacts': []}):
             self.assertEqual(self._pages(payload)[0], 1)
 
+    def test_one_moment_with_its_pictures_gives_one_page(self):
+        self.assertEqual(self._pages(PAYLOAD, summary='A bus was seen.')[0], 1)
+
+    def test_the_closing_note_never_has_a_page_of_its_own(self):
+        burst = PAYLOAD['artifacts'][1]
+        # Moments, weaker signs, with the stored route, with the whole-video sheet.
+        for shape in ((1, 1, True, True), (1, 3, True, True), (2, 5, True, False), (3, 1, False, False),
+                      (3, 8, False, False)):
+            moments, possible, route, sheet = shape
+            payload = copy.deepcopy(PAYLOAD)
+            found = payload['evidence']['moments']
+            found['moments'] = [{**found['moments'][0], 't_seconds': 26.25 + 5 * i} for i in range(moments)]
+            found['possible'] = [{'t_seconds': 60.0 + i, 'score': 0.4, 'reasons': ['why']} for i in range(possible)]
+            payload['artifacts'] = [{**burst, 'id': f'burst{i}', 't_seconds': 26.25 + 5 * i} for i in range(moments)]
+            if sheet:
+                payload['artifacts'].append(PAYLOAD['artifacts'][3])
+            if not route:
+                del payload['evidence']['provenance']['route']
+            pictures = {'sheet': PICTURES['sheet'], **{f'burst{i}': PICTURES['burst'] for i in range(moments)}}
+            with self.subTest(shape=shape), tempfile.TemporaryDirectory() as root:
+                import typst
+
+                report_pdf.write_source(root, payload, stills(payload=payload, pictures=pictures), 'A bus.', NOW)
+                # The normal layout, before smaller pictures can save the page.
+                made = typst.compile(str(Path(root, 'report.typ')), root=root, format='png', ppi=72)
+                last = Image.open(io.BytesIO(made[-1] if isinstance(made, list) else made)).convert('L')
+                body = last.crop((0, 0, last.width, last.height - 50)).point(lambda value: 255 if value < 200 else 0)
+                self.assertGreater(body.getbbox()[3], 150)   # the note alone ends at about 60
+
     def test_the_most_data_stays_on_two_pages(self):
         payload = copy.deepcopy(PAYLOAD)
         moments = payload['evidence']['moments']

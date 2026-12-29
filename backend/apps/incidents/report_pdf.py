@@ -431,14 +431,23 @@ def compile_folder(root: str) -> int:
     import typst
 
     fonts = typst.Fonts(include_system_fonts=False)
-    # Above two pages, try again with the pictures smaller and fewer.
-    for compact in ('no', 'yes'):
-        options = {'root': root, 'font_paths': fonts, 'sys_inputs': {'compact': compact}}
-        source = str(Path(root, 'report.typ'))
-        pages = json.loads(typst.query(source, '<pages>', field='value', one=True, **options))
+    source = str(Path(root, 'report.typ'))
+
+    def options(layout: str, hold: str) -> dict:
+        return {'root': root, 'font_paths': fonts, 'sys_inputs': {'layout': layout, 'hold': hold}}
+
+    def count(*chosen: str) -> int:
+        return json.loads(typst.query(source, '<pages>', field='value', one=True, **options(*chosen)))
+
+    # Above two pages: first without keeping all parts together, then with the
+    # pictures smaller and fewer.
+    for chosen in (('normal', 'all'), ('normal', 'last'), ('compact', 'last')):
+        pages = count(*chosen)
         if pages <= MAX_PAGES:
             break
-    typst.compile(source, output=str(Path(root, 'report.pdf')), **options)
+    if pages == 2 and count('snug', 'all') == 1:
+        chosen, pages = ('snug', 'all'), 1   # smaller pictures save the second page
+    typst.compile(source, output=str(Path(root, 'report.pdf')), **options(*chosen))
     return pages
 
 

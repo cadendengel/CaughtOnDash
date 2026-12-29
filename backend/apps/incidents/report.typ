@@ -2,8 +2,11 @@
 // shown as it is. A part without values does not appear.
 #let report = json("report.json")
 #let images = report.images
-// Set when the report came out longer than two pages.
-#let compact = sys.inputs.at("compact", default: "no") == "yes"
+// "normal", "snug" (smaller pictures, to save a second page) or "compact" (also
+// fewer pictures and reasons, when the report came out longer than two pages).
+#let layout-name = sys.inputs.at("layout", default: "normal")
+#let compact = layout-name == "compact"
+#let small-pictures = layout-name != "normal"
 
 #set document(title: report.title, author: ())
 #set page(
@@ -31,6 +34,14 @@
   ..rows.map(((label, value)) => (text(fill: luma(70), label), text(value))).flatten()
 )
 
+// Parts hold on to the next one, so that the closing note or a small table never
+// gets a page of its own. With "last" only the last part does, which takes less
+// room: a row of parts that hold on to each other moves to a new page together.
+#let last-part = if "sheet" in images { "sheet" } else if report.plates.len() > 0 { "plates" } else if report.route != none {
+  "route"
+} else if report.others_more > 0 { "more" } else if report.others.len() > 0 { "others" } else { "moments" }
+#let holds(part) = sys.inputs.at("hold", default: "all") == "all" or part == last-part
+
 // A picture as wide as allowed, but never taller than max-height.
 #let still(slot, max-width, max-height) = {
   let it = images.at(slot)
@@ -57,7 +68,7 @@
   == What was found
   #if report.summary != "" { par(report.summary) }
   #if report.no_moment [No clear moment was found.]
-  #let burst-width = if compact { 3.4in } else { 4.3in }
+  #let burst-width = if small-pictures { 3.4in } else { 4.3in }
   #for (i, moment) in report.moments.enumerate() {
     let burst = "burst" + str(i)
     let frame = "frame" + str(i)
@@ -67,7 +78,7 @@
       let reasons = if compact { moment.reasons.slice(0, calc.min(2, moment.reasons.len())) } else { moment.reasons }
       if reasons.len() > 0 { list(..reasons.map(reason => text(8.5pt, reason))) }
     }
-    block(breakable: false, above: 0.9em, below: 0.9em, {
+    block(breakable: false, sticky: holds("moments") and i + 1 == report.moments.len(), above: 0.9em, below: 0.9em, {
       if burst in images {
         grid(
           columns: (1fr, burst-width),
@@ -85,7 +96,7 @@
     })
   }
   #if report.others.len() > 0 {
-    block(breakable: false, {
+    block(breakable: false, sticky: holds("others"), {
       heading(level: 3, if report.moments.len() > 0 [Other possible moments] else [Possible moments])
       table(
         columns: (auto, auto, 1fr, auto),
@@ -96,11 +107,11 @@
       )
     })
   }
-  #if report.others_more > 0 [#report.others_more more are in the full package.]
+  #if report.others_more > 0 { block(sticky: holds("more"), above: 0.7em, below: 0.7em)[#report.others_more more are in the full package.] }
 ]
 
 #if report.route != none {
-  block(breakable: false, above: 1.3em, {
+  block(breakable: false, sticky: holds("route"), above: 1.3em, {
     heading(level: 2)[Stored in the video by the camera]
     facts(report.route.facts)
     for note in report.route.notes { par(small(note)) }
@@ -109,7 +120,7 @@
 }
 
 #if report.plates.len() > 0 {
-  block(breakable: false, above: 1.3em, {
+  block(breakable: false, sticky: holds("plates"), above: 1.3em, {
     heading(level: 2)[Plates read from the owner's photos]
     list(..report.plates.map(plate => text(plate)))
     if report.plates_more > 0 [#report.plates_more more are in the full package.]
@@ -117,16 +128,15 @@
 }
 
 #if "sheet" in images {
-  block(breakable: false, above: 1.3em, {
+  block(breakable: false, sticky: holds("sheet"), above: 1.3em, {
     heading(level: 2)[The whole video]
-    still("sheet", 7.1in, if compact { 2in } else { 3in })
+    still("sheet", 7.1in, if small-pictures { 2in } else { 3in })
   })
 }
 
-#v(0.6em)
-#if report.moments.len() > 0 or report.others.len() > 0 or report.summary != "" or report.route != none or report.plates.len() > 0 [
+#block(above: 1.3em)[#if report.moments.len() > 0 or report.others.len() > 0 or report.summary != "" or report.route != none or report.plates.len() > 0 [
   #small[What was found was read automatically and can be wrong. Check it against the video.]
 ] else if not report.no_moment [
   Nothing is stored yet about what this video shows.
-]
+]]
 #context [#metadata(counter(page).final().first()) <pages>]
