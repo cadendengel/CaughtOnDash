@@ -21,3 +21,9 @@ To exercise database-outage behaviour locally without touching Supabase, run dap
 Signed-in screens can be driven locally without a Clerk key: run Vite with VITE_DEV_AUTH_USER_ID=<id> and VITE_API_BASE=http://127.0.0.1:<backend port> (use 127.0.0.1, not localhost: localhost waits on IPv6 for every request on Windows). Playwright screenshots can only be saved under the checkout's .playwright-mcp folder (gitignored); copy them out. Backend tests in a backend-only copy fail tests_uptime_check because it needs .github/scripts, so run the suite in the checkout.
 
 *2026-12-29, from FAC-183.*
+
+## With no Clerk key, signed-in screens can be driven in a real browser by starting Vite d...
+
+With no Clerk key, signed-in screens can be driven in a real browser by starting Vite dev with VITE_DEV_AUTH_USER_ID=<id> and making that id an AdminUser through manage.py shell; Bearer-token identity can be tested against a local JWKS issuer (CLERK_ISSUER=http://127.0.0.1:<port>, REQUIRE_CLERK_JWT=True) with tokens minted by PyJWT.
+
+*2026-12-29, from FAC-163.*
