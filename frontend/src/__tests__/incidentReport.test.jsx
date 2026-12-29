@@ -119,6 +119,27 @@ describe('IncidentReport', () => {
     expect(within(photo).getByText('FMCSA record').getAttribute('href')).toContain('1234567')
   })
 
+  it('sends the ticks for report.pdf with one download, then clears them', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const { authFetch } = renderReport()
+    const place = await screen.findByLabelText('Place')
+    const plates = screen.getByLabelText('Plates')
+    expect(place.checked || plates.checked).toBe(false)
+    const download = () => fireEvent.click(screen.getByRole('button', { name: 'Download evidence package' }))
+    const exports = () => authFetch.mock.calls.map(([url]) => url).filter((url) => url.includes('/export/'))
+
+    download()
+    await waitFor(() => expect(exports()).toEqual(['http://api/api/videos/v1/incident/export/']))
+    await screen.findByRole('button', { name: 'Download evidence package' })
+
+    fireEvent.click(plates)
+    fireEvent.click(place)
+    download()
+    await waitFor(() => expect(exports()[1]).toBe('http://api/api/videos/v1/incident/export/?include=place,plates'))
+    await waitFor(() => expect(place.checked || plates.checked).toBe(false))
+    click.mockRestore()
+  })
+
   it('saves the other party and notes', async () => {
     const { calls } = renderReport()
     const insurer = await screen.findByLabelText('Insurer')
