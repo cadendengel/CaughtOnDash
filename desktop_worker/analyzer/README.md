@@ -86,6 +86,33 @@ winget install UB-Mannheim.TesseractOCR                  # Windows
 The Windows installer does not add itself to PATH; the analyzer also looks in
 `C:\Program Files\Tesseract-OCR`, and `TESSERACT_PATH` overrides both.
 
+### ExifTool (recommended)
+
+Reads the route, time, speed and shocks a camera stored inside the file (see
+*Stored route* below), and names the nearest towns from the list that ships
+with it. Called as a program, offline. Without it the step is skipped and the
+report says so.
+
+Tested with 13.71. On Windows, download
+[exiftool-13.71_64.zip](https://sourceforge.net/projects/exiftool/files/exiftool-13.71_64.zip/download)
+and check it before unpacking; uploads are untrusted, so keep to a version
+whose checksum you verified:
+
+```powershell
+(Get-FileHash exiftool-13.71_64.zip -Algorithm SHA256).Hash
+# 5F3FBD6803F8E5850AA7C998E3D482B7C3CD6BD2729D642CFA3D7FD85953BD09
+```
+
+Rename `exiftool(-k).exe` to `exiftool.exe` and keep the `exiftool_files` folder
+beside it. The analyzer looks at `EXIFTOOL_PATH` (the full path of the program),
+then PATH, then `exiftool/exiftool.exe` in this folder, which is gitignored. On
+macOS: `brew install exiftool`.
+
+Licenses: ExifTool is free under the same terms as Perl (GPL or Artistic
+License); it is run as a separate program and not copied into this repo. The town
+list is based on [GeoNames](https://www.geonames.org/), CC BY 4.0, credited on
+the report page.
+
 ### TensorRT (optional)
 
 On an NVIDIA host the detector can run as a fp16 TensorRT engine, which is
@@ -261,6 +288,17 @@ reported and skipped.
   `Core Media` handler, and a file written long after its recording began is
   flagged -- both mean the dashcam's own original is still on its card and
   should be preserved before loop recording overwrites it.
+- *Stored route* (`private.provenance.route`, `route.py`), from ExifTool: one
+  point per second, at most 600, with time, position and speed as ExifTool lists
+  them; the nearest town at up to five points; and hard shocks. `status` is
+  `found`, `none`, `locked` (stored, but scrambled by the camera) or
+  `unavailable` with a `reason`. Points without a GPS fix are dropped. `unsure`
+  marks cameras whose positions ExifTool cannot unscramble (Akaso V1, Redtiger
+  F7N). `time_basis` is `clip`, or `first_point` when the samples have only the
+  camera's clock and times count from the first one. A shock is 1.0 g or more
+  away from the median of the 3 s around it, with the clip's own median reading
+  as 1 g; at most one per 2 s, the ten strongest. The step takes at most about
+  50 s, and the log gets counts only, never a position or a town.
 - *Contact sheet*, written to `--out-dir`: up to 24 evenly spaced frames, one
   per second on short clips, letterbox-cropped and stamped with their time.
 - *Candidate moments* (`private.moments`): when something probably happened.
