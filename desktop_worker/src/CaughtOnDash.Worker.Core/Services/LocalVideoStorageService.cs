@@ -51,6 +51,15 @@ namespace CaughtOnDash.Worker.Services
             return Path.Combine(_workDirectory, $"photos_{videoId}");
         }
 
+        /// <summary>
+        /// Per-clip directory for making the visitors' copy. Separate from the
+        /// job's files: the same clip may be analyzed at the same time.
+        /// </summary>
+        public string GetCopyDirectory(Guid videoId)
+        {
+            return Path.Combine(_workDirectory, $"copy_{videoId}");
+        }
+
         public void CleanupDirectory(string directory)
         {
             try

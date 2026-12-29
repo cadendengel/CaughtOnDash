@@ -151,8 +151,10 @@ namespace CaughtOnDash.Worker.Services
 
             if (!response.IsSuccessStatusCode)
             {
+                // Never the address: the message is stored with the video, where
+                // visitors can read it, and the address opens the original.
                 throw new InvalidOperationException(
-                    $"Could not download the video ({(int)response.StatusCode} {response.ReasonPhrase}) from {videoUrl}");
+                    $"Could not download the video ({(int)response.StatusCode} {response.ReasonPhrase})");
             }
 
             var totalBytes = response.Content.Headers.ContentLength;
@@ -196,7 +198,7 @@ namespace CaughtOnDash.Worker.Services
 
             if (received == 0)
             {
-                throw new InvalidOperationException($"Downloaded an empty file from {videoUrl}");
+                throw new InvalidOperationException("Downloaded an empty file");
             }
 
             var sha256 = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
@@ -492,6 +494,83 @@ namespace CaughtOnDash.Worker.Services
             file.Headers.ContentType = new MediaTypeHeaderValue(ArtifactUploads.ContentTypeFor(artifact.Path));
             form.Add(file, "file", Path.GetFileName(artifact.Path));
             return form;
+        }
+
+        /// <summary>Take the next clip that needs a copy for visitors. Null when there is none.</summary>
+        public async Task<CopyJob?> ClaimCopy(string workerId, CancellationToken cancellationToken = default)
+        {
+            var result = await SendRequest<CopyClaim>(
+                "POST", "/api/videos/worker/copies/claim/", new { worker_id = workerId }, cancellationToken);
+            return result?.Copy;
+        }
+
+        public async Task FailCopy(
+            Guid videoId, string workerId, string error, CancellationToken cancellationToken = default)
+        {
+            await SendRequest<dynamic>(
+                "POST", $"/api/videos/worker/copies/{videoId}/fail/", new { worker_id = workerId, error }, cancellationToken);
+        }
+
+        /// <summary>
+        /// Send a finished copy and its still. Returns null when the backend
+        /// accepted them, else the reason.
+        /// </summary>
+        /// <remarks>
+        /// The file is streamed from disk and sent with its SHA-256, like an
+        /// evidence image. sourceSha256 is the hash of the download the copy was
+        /// made from, so the backend can tell that it is the uploaded file.
+        /// </remarks>
+        public async Task<string?> UploadCopy(
+            Guid videoId, string workerId, string copyPath, string stillPath, string sourceSha256,
+            CancellationToken cancellationToken = default)
+        {
+            string sha256;
+            using (var file = File.OpenRead(copyPath))
+            {
+                sha256 = Convert.ToHexString(await SHA256.HashDataAsync(file, cancellationToken)).ToLowerInvariant();
+            }
+
+            for (var attempt = 1; ; attempt++)
+            {
+                await WaitOutBackoff(cancellationToken);
+
+                // Built afresh each attempt: disposing a request disposes its body.
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Post, $"{_backendUrl}/api/videos/worker/copies/{videoId}/");
+                request.Headers.Add("Authorization", GetAuthorizationHeader());
+                var form = new MultipartFormDataContent();
+                request.Content = form;
+                form.Add(new StringContent(workerId), "worker_id");
+                form.Add(new StringContent(sha256), "sha256");
+                form.Add(new StringContent(sourceSha256), "source_sha256");
+                form.Add(FileContent(copyPath, "video/mp4"), "file", "copy.mp4");
+                form.Add(FileContent(stillPath, "image/jpeg"), "poster", "copy.jpg");
+
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
+                if (Backoff.IsThrottle(response.StatusCode))
+                {
+                    _backoff.OnThrottled(
+                        Backoff.ParseRetryAfter(response.Headers.RetryAfter, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow);
+                    if (attempt < ThrottledAttempts)
+                    {
+                        continue;
+                    }
+                }
+                if (!response.IsSuccessStatusCode)
+                {
+                    var error = await response.Content.ReadAsStringAsync(cancellationToken);
+                    return $"The backend refused the copy ({(int)response.StatusCode}): {Backoff.Summarize(error)}";
+                }
+                _backoff.OnSuccess();
+                return null;
+            }
+        }
+
+        private static StreamContent FileContent(string path, string contentType)
+        {
+            var content = new StreamContent(File.OpenRead(path));
+            content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            return content;
         }
 
         public async Task<bool> FailJob(Guid jobId, string workerId, string error, string stage = "", CancellationToken cancellationToken = default)

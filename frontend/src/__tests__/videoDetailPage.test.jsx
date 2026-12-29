@@ -100,6 +100,27 @@ describe('VideoDetailPage', () => {
     expect(container.querySelector('video')).toBe(null)
   })
 
+  it('says that a new video is being prepared, and plays the original for its owner', () => {
+    const { container, unmount } = renderPage({ video: { id: 'v1', title: 'New clip', views: 0, preparing: true } })
+    expect(screen.getByText('This video is being prepared.')).toBeTruthy()
+    expect(container.querySelector('video')).toBe(null)
+    unmount()
+    const owner = renderPage({ video: { ...playable, preparing: true } })
+    expect(owner.container.querySelector('video')).toBeTruthy()
+    expect(screen.queryByText('This video is being prepared.')).toBe(null)
+  })
+
+  it('offers the original only where it is allowed, and shows why it did not open', () => {
+    const { unmount } = renderPage({ video: playable })
+    expect(screen.queryByRole('button', { name: 'Open original' })).toBe(null)
+    unmount()
+    const onOpenOriginal = vi.fn()
+    renderPage({ video: playable, canOpenOriginal: true, onOpenOriginal, originalError: 'Could not open it.' })
+    fireEvent.click(screen.getByRole('button', { name: 'Open original' }))
+    expect(onOpenOriginal).toHaveBeenCalledWith('v1')
+    expect(screen.getByText('Could not open it.')).toBeTruthy()
+  })
+
   it('seeks and plays at once when the player has metadata', () => {
     const { container } = renderPage({ video: playable })
     const video = stubPlayer(container.querySelector('video'), 1)

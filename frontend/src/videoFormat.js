@@ -117,3 +117,6 @@ export const formatClipTime = (seconds) => {
   const minutes = Math.floor(total / 60)
   return `${minutes}:${String(total % 60).padStart(2, '0')}`
 }
+
+// Shown in place of the player until the copy that visitors watch is made.
+export const VIDEO_PREPARING = 'This video is being prepared.'

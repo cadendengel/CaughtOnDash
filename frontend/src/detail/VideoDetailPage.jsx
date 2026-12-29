@@ -6,7 +6,7 @@ import { CommentNode } from '../comments/CommentNode'
 import { CommentsLoadError } from '../comments/CommentsLoadError'
 import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from '../components/VideoInfo'
 import { COMMENT_MAX_LENGTH } from '../textLimits'
-import { getDisplayName, getHandle } from '../videoFormat'
+import { VIDEO_PREPARING, getDisplayName, getHandle } from '../videoFormat'
 import {
   ACTION_ROW,
   ANALYSIS_ERROR,
@@ -35,6 +35,9 @@ export function VideoDetailPage({
   onBackToFeed,
   onOpenIncident,
   canOpenIncident,
+  onOpenOriginal,
+  canOpenOriginal,
+  originalError,
   canRequestAnalysis,
   canReview,
   analysisLoading,
@@ -127,7 +130,7 @@ export function VideoDetailPage({
           Your browser does not support the video tag.
         </video>
       ) : (
-        <div className={VIDEO_PLACEHOLDER}>Video not available yet.</div>
+        <div className={VIDEO_PLACEHOLDER}>{video.preparing ? VIDEO_PREPARING : 'Video not available yet.'}</div>
       )}
 
       <AiSummary post={video} withHeading />
@@ -152,6 +155,11 @@ export function VideoDetailPage({
         {canOpenIncident ? (
           <button type="button" className={GHOST_BTN} onClick={() => onOpenIncident()}>
             Incident report
+          </button>
+        ) : null}
+        {canOpenOriginal ? (
+          <button type="button" className={GHOST_BTN} onClick={() => onOpenOriginal(video.id)}>
+            Open original
           </button>
         ) : null}
         {canRequestAnalysis ? (
@@ -185,6 +193,10 @@ export function VideoDetailPage({
           </>
         ) : null}
       </div>
+
+      {originalError ? (
+        <p className={ANALYSIS_ERROR}>{originalError}</p>
+      ) : null}
 
       {analysisError ? (
         <p className={ANALYSIS_ERROR}>{analysisError}</p>

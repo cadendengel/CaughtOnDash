@@ -25,6 +25,11 @@ export const canRequestAnalysis = (post, userId, isAdmin, now = Date.now()) => {
 export const canOpenIncident = (post, userId, isAdmin) =>
   Boolean(post && userId && (post.owner_clerk_user_id === userId || isAdmin))
 
+// The uploaded file, with everything the camera wrote into it. Visitors get a
+// copy without that, so the backend answers only the owner and admins.
+export const canOpenOriginal = (post, userId, isAdmin) =>
+  canOpenIncident(post, userId, isAdmin) && post.status === 'ready'
+
 export const canReview = (post, userId, isAdmin) => {
   if (!post || !userId) {
     return false

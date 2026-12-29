@@ -1,6 +1,7 @@
 """Business logic for worker operations."""
 
 from datetime import datetime, timedelta
+import re
 import uuid
 
 from django.db import transaction
@@ -481,6 +482,10 @@ def complete_job(
 @transaction.atomic
 def fail_job(job_id: uuid.UUID, worker_id: str, error: str, stage: str | None = None) -> dict:
     """Mark a job as failed."""
+    # The error is public with the video. A worker may name the address it
+    # could not download, and that address opens the uploaded original.
+    error = re.sub(r'https?://\S+', '[link]', error or '')
+
     try:
         job = Video.objects.select_for_update().get(id=job_id)
     except Video.DoesNotExist:
