@@ -91,8 +91,15 @@ function StoredRoute({ route }) {
   const speeds = points.filter((p) => p.speed_kmh != null).map((p) => toMph(p.speed_kmh))
   const slowest = Math.min(...speeds)
   const fastest = Math.max(...speeds)
-  // Samples without a place in the clip are timed from the first one.
-  const clipTime = (t) => (t == null ? null : `${route.time_basis === 'clip' ? '' : 'about '}${formatSeconds(t)}`)
+  // Only these two are times in the video; anything else has the camera's clock at most.
+  const prefix = { clip: '', near_clip: 'about ' }[route?.time_basis]
+  const clipTime = (t) => (t == null || prefix === undefined ? null : `${prefix}${formatSeconds(t)}`)
+  const timeOf = (entry) => clipTime(entry.t_seconds) || formatClock(entry.at)
+  const clockNote = route?.time_basis === 'clock' ? (
+    <p className={SECTION_NOTE}>
+      The file does not say where in the video these times are, so they are shown by the camera&apos;s clock.
+    </p>
+  ) : null
   const unsure = route?.unsure ? <span className={`${BADGE} mr-2 bg-amber-400/15 text-warn`}>Unsure</span> : null
 
   const renderPosition = (point) => {
@@ -108,7 +115,7 @@ function StoredRoute({ route }) {
     )
   }
 
-  const shockList = shocks.map((s) => `${clipTime(s.t_seconds)} (${Number(s.g).toFixed(1)} g)`).join(', ')
+  const shockList = shocks.map((s) => `${timeOf(s) || 'time unknown'} (${Number(s.g).toFixed(1)} g)`).join(', ')
 
   if (status !== 'found' || !points.length) {
     let text = ROUTE_STATUS[status] || 'This file has not been checked for a route yet. Analyze the video again to check it.'
@@ -116,7 +123,12 @@ function StoredRoute({ route }) {
     return (
       <>
         <p className="mt-3 text-[0.92rem] text-body">{text}</p>
-        {shocks.length ? <dl className={FACTS}><dt>Hard shocks</dt><dd>{shockList}</dd></dl> : null}
+        {shocks.length ? (
+          <>
+            {clockNote}
+            <dl className={FACTS}><dt>Hard shocks</dt><dd>{shockList}</dd></dl>
+          </>
+        ) : null}
       </>
     )
   }
@@ -128,6 +140,7 @@ function StoredRoute({ route }) {
       <p className={SECTION_NOTE}>
         The camera saved this in the video file. Times are from the camera&apos;s GPS clock, which may not be local time.
       </p>
+      {clockNote}
       {unsure ? (
         <p className="mt-3 rounded-control bg-amber-400/15 px-4 py-3 text-[0.92rem] text-warn">
           The positions from this camera may be wrong. Do not rely on them or on the towns.
@@ -143,7 +156,7 @@ function StoredRoute({ route }) {
               {places.map((place, i) => (
                 <li key={`${i}-${place.town}`}>
                   {unsure}{formatTown(place)}
-                  {place.t_seconds != null ? <span className="text-muted"> at {clipTime(place.t_seconds)}</span> : null}
+                  {timeOf(place) ? <span className="text-muted"> at {timeOf(place)}</span> : null}
                 </li>
               ))}
             </ol>

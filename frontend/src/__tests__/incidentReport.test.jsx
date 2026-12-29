@@ -342,12 +342,29 @@ describe('Route stored in the file', () => {
     expect(within(section).queryByText('GeoNames')).toBeNull()
   })
 
-  it('says "about" when times count from the first point, and copes without speed', async () => {
+  it('says "about" when the clock gave the time in the video, and copes without speed', async () => {
     const points = ROUTE.points.map((p) => ({ ...p, speed_kmh: null }))
-    const section = await show({ route: { ...ROUTE, time_basis: 'first_point', points, shocks: [] } })
+    const section = await show({ route: { ...ROUTE, time_basis: 'near_clip', points, shocks: [] } })
     expect(section.textContent).toContain('at about 0:02.0')
     expect(within(section).getByText('not stored')).toBeTruthy()
     expect(within(section).getByText('none found')).toBeTruthy()
+  })
+
+  it.each([['clock'], ['first_point']])('shows no video time when it is not known (%s)', async (time_basis) => {
+    // 'clock' has null here; no number may show even if one is there.
+    const t_seconds = time_basis === 'clock' ? null : 15
+    const at = '2026-09-26T17:16:20'
+    const section = await show({ route: {
+      ...ROUTE, time_basis,
+      points: ROUTE.points.map((p) => ({ ...p, t_seconds })),
+      places: [{ ...ROUTE.places[0], t_seconds, at }],
+      shocks: [{ t_seconds, at, g: 2 }, { t_seconds, g: 3 }],
+    } })
+    expect(section.textContent).toContain('(1.0 mi away) at 2026-09-26 17:16:20')
+    expect(section.textContent).toContain('2026-09-26 17:16:20 (2.0 g), time unknown (3.0 g)')
+    expect(section.textContent).not.toMatch(/about|0:15/)
+    expect(section.querySelector('tbody td').textContent).toBe('--')
+    expect(Boolean(within(section).queryByText(/shown by the camera's clock/))).toBe(time_basis === 'clock')
   })
 
   it.each([

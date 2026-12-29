@@ -294,8 +294,11 @@ reported and skipped.
   `found`, `none`, `locked` (stored, but scrambled by the camera) or
   `unavailable` with a `reason`. Points without a GPS fix are dropped. `unsure`
   marks cameras whose positions ExifTool cannot unscramble (Akaso V1, Redtiger
-  F7N). `time_basis` is `clip`, or `first_point` when the samples have only the
-  camera's clock and times count from the first one. A shock is 1.0 g or more
+  F7N). `time_basis` is `clip` when the samples have their own time in the clip.
+  When they have only the camera's clock it is `near_clip` if the clock runs for
+  as long as the clip, to within 3 s, so times are that close; otherwise it is
+  `clock`, and every `t_seconds` is null: the wait for the first fix is not
+  stored, so the place in the clip is unknown. `at` is the camera's clock. A shock is 1.0 g or more
   away from the median of the 3 s around it, with the clip's own median reading
   as 1 g; at most one per 2 s, the ten strongest. The step takes at most about
   50 s, and the log gets counts only, never a position or a town.

@@ -71,15 +71,49 @@ class PointTests(unittest.TestCase):
         self.assertEqual(len(points), route.MAX_POINTS)
         self.assertEqual((points[0]['t_seconds'], points[-1]['t_seconds']), (0.0, 1499.0))
 
-    def test_without_a_place_in_the_clip_time_counts_from_the_first_point(self):
-        record = route.parse(without(track(4), 'SampleTime'))
-        self.assertEqual(record['time_basis'], 'first_point')
-        self.assertEqual([p['t_seconds'] for p in record['points']], [0.0, 1.0, 2.0, 3.0])
+    def test_a_clock_that_runs_as_long_as_the_clip_gives_the_time_in_it(self):
+        for duration in (57, 60, 62):
+            with self.subTest(duration=duration):
+                record = route.parse({**without(track(60), 'SampleTime'), 'Main:Duration': duration})
+                self.assertEqual(record['time_basis'], 'near_clip')
+                self.assertEqual([p['t_seconds'] for p in record['points']], [float(t) for t in range(60)])
+
+    def test_a_late_fix_gives_the_clock_and_no_time_in_the_clip(self):
+        # 60 s clip: nothing is listed before the fix at 0:30; a jolt at 0:45.
+        tags = without(track(30, Accelerometer='0 0 1'), 'SampleTime')
+        tags.update(sample(16, Accelerometer='2 0 1'))
+        for name, extra in (('late', {'Main:Duration': 60}), ('no length', {}), ('zero', {'Main:Duration': 0})):
+            with self.subTest(name):
+                record = route.parse({**tags, **extra})
+                self.assertEqual((record['status'], record['time_basis'], len(record['points'])),
+                                 ('found', 'clock', 30))
+                self.assertEqual({p['t_seconds'] for p in record['points']}, {None})
+                self.assertEqual(record['points'][15]['at'], '2026-09-26T10:00:15')
+                self.assertEqual(record['shocks'], [{'t_seconds': None, 'at': '2026-09-26T10:00:15', 'g': 2.0}])
+
+    def test_the_clock_before_the_fix_counts(self):
+        tags = {**without(track(60, Accelerometer='0 0 1'), 'SampleTime'), 'Main:Duration': 60}
+        tags.update(sample(11, Accelerometer='2 0 1'))
+        for number in range(1, 31):
+            tags.update(sample(number, GPSStatus='V'))
+        record = route.parse(tags)
+        self.assertEqual((record['time_basis'], record['points'][0]['t_seconds']), ('near_clip', 30.0))
+        self.assertEqual([s['t_seconds'] for s in record['shocks']], [10.0])
+        without_shocks = route.parse(without(tags, 'Accelerometer'))
+        self.assertEqual(without_shocks['points'][0]['t_seconds'], 30.0)
+
+    def test_a_clock_set_during_the_clip_gives_no_time_in_it(self):
+        ahead = {**without(track(60), 'SampleTime'), 'Main:Duration': 60}
+        ahead.update(sample(1, GPSDateTime='2026:09:26 10:00:20Z'))
+        behind = {**ahead, **sample(1, GPSDateTime='2026:09:26 09:59:00Z')}
+        for name, tags in (('ahead', ahead), ('behind', behind)):
+            with self.subTest(name):
+                self.assertEqual(route.parse(tags)['time_basis'], 'clock')
 
     def test_many_readings_in_one_sample_do_not_collapse_to_one_point(self):
         tags = {key: 0 if key.endswith('SampleTime') else value for key, value in track(20).items()}
-        record = route.parse(tags)
-        self.assertEqual((record['time_basis'], len(record['points'])), ('first_point', 20))
+        record = route.parse({**tags, 'Main:Duration': 20})
+        self.assertEqual((record['time_basis'], len(record['points'])), ('near_clip', 20))
 
     def test_without_any_time_the_points_stay_and_have_none(self):
         record = route.parse(without(without(track(3), 'SampleTime'), 'GPSDateTime'))
@@ -128,7 +162,7 @@ class ShockTests(unittest.TestCase):
         for unit in (1, 9.8, 256):
             with self.subTest(unit=unit):
                 record = route.parse(self.clip(unit=unit, spikes=[(7, 2.5), (12, 0.8)]))
-                self.assertEqual(record['shocks'], [{'t_seconds': 7.5, 'g': 2.5}])
+                self.assertEqual(record['shocks'], [{'t_seconds': 7.5, 'at': None, 'g': 2.5}])
                 self.assertEqual(record['status'], 'none')   # shocks alone are no route
 
     def test_turning_the_camera_is_not_a_shock(self):
@@ -138,14 +172,14 @@ class ShockTests(unittest.TestCase):
         self.assertLessEqual(len(route.parse(tags)['shocks']), 1)   # the turn itself, at most
 
     def test_one_per_two_seconds_and_the_ten_strongest_in_order_of_time(self):
-        self.assertEqual(route.parse(self.clip(spikes=[(5, 2), (6, 3)]))['shocks'], [{'t_seconds': 6.5, 'g': 3.0}])
+        self.assertEqual(route.parse(self.clip(spikes=[(5, 2), (6, 3)]))['shocks'], [{'t_seconds': 6.5, 'at': None, 'g': 3.0}])
         shocks = route.parse(self.clip(seconds=60, spikes=[(4 * i, 1.5 + i / 10) for i in range(14)]))['shocks']
         self.assertEqual([s['t_seconds'] for s in shocks], [4 * i + 0.5 for i in range(4, 14)])
 
     def test_one_reading_a_second_as_most_dashcams_store_it(self):
         tags = track(20, Accelerometer='0.02 -0.01 1.0')
         tags.update(sample(9, Accelerometer='1.8 -0.01 1.0'))
-        self.assertEqual(route.parse(tags)['shocks'], [{'t_seconds': 8.0, 'g': 1.8}])
+        self.assertEqual(route.parse(tags)['shocks'], [{'t_seconds': 8.0, 'at': '2026-09-26T10:00:08', 'g': 1.8}])
 
     def test_a_camera_that_leaves_gravity_out_gives_no_shocks(self):
         noise = random.Random(1)
@@ -189,6 +223,11 @@ class ReadTests(unittest.TestCase):
         self.assertEqual([(p['t_seconds'], p['town']) for p in record['places']],
                          [(0.0, 'Añil'), (4.0, 'Brook'), (6.0, 'Añil')])
         self.assertEqual(record['places'][0]['region'], 'Texas')
+
+    def test_a_town_after_a_late_fix_has_the_clock_only(self):
+        late = {**without(track(30), 'SampleTime'), 'Main:Duration': 60}
+        place = self.read(self.answer(late), *[self.town('Brook')] * 5)['places'][0]
+        self.assertEqual((place['t_seconds'], place['at']), (None, '2026-09-26T10:00:00'))
 
     def test_the_call_uses_no_config_and_sends_the_path_as_utf8(self):
         self.read(self.answer({}))

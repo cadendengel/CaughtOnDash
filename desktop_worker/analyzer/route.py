@@ -20,11 +20,12 @@ import statistics
 import subprocess
 import time
 from bisect import bisect_left, bisect_right
-from datetime import datetime
+from datetime import datetime, timedelta
 
 READ_TIMEOUT_SECONDS = 40
 STEP_TIMEOUT_SECONDS = 50     # reading and all town lookups together
 MAX_POINTS = 600
+CLOCK_SLACK_SECONDS = 3.0     # how far a time in the clip taken from the clock may be off
 MAX_PLACES = 5                # start, end and up to three between them
 
 SHOCK_G = 1.0
@@ -33,7 +34,7 @@ SHOCK_WINDOW_SECONDS = 3.0
 SHOCK_STEP_SECONDS = 0.5      # how often the surrounding median is taken again
 MAX_SHOCKS = 10
 
-WANTED = ('-GPS*', '-SampleTime', '-SampleDuration', '-Accelerometer', '-Warning', '-Error')
+WANTED = ('-GPS*', '-SampleTime', '-SampleDuration', '-Accelerometer', '-Duration', '-Warning', '-Error')
 
 # ExifTool's own words. The first is what it says for the Akaso V1 and Redtiger
 # F7N, whose positions are scrambled in a way nobody has worked out; the second
@@ -140,12 +141,17 @@ def _position(sample: dict, unsure: bool) -> tuple[float | None, float | None] |
     return round(lat, 7), round(lon, 7)
 
 
-def _set_times(samples: list[dict]) -> str | None:
-    """Give each sample its `t` in the clip; returns what that is based on.
+def _set_times(samples: list[dict], clocks: list[datetime], duration: float | None) -> str | None:
+    """Give each sample its `t` in seconds; returns what that is based on.
 
     Samples found by scanning have no place in the clip, only the camera's
     clock. The same goes for many readings packed in one sample, which all
-    carry that sample's time.
+    carry that sample's time. ExifTool may list nothing for the time before the
+    first fix, so the clock gives a time in the clip only when it runs for as
+    long as the clip does ('near_clip'). Otherwise ('clock') `t` is good for
+    order and spacing only, and must not be shown as a time in the clip.
+
+    `clocks` are all clock readings in the file's order, with or without a fix.
     """
     clip = {int(s['clip_t']) for s in samples if s['clip_t'] is not None}
     clock = {s['at'].replace(microsecond=0) for s in samples if s['at']}
@@ -153,11 +159,17 @@ def _set_times(samples: list[dict]) -> str | None:
         for sample in samples:
             sample['t'] = sample['clip_t']
         return 'clip'
-    first = min((s['at'] for s in samples if s['at'] and s['position']), default=None) or min(
-        (s['at'] for s in samples if s['at']), default=None)
+    first = min(clocks, default=None)
     for sample in samples:
-        sample['t'] = max(0.0, (sample['at'] - first).total_seconds()) if first and sample['at'] else None
-    return 'first_point' if first else None
+        sample['t'] = (sample['at'] - first).total_seconds() if sample['at'] else None
+    if not clock:
+        return None
+    span = (max(clocks) - first).total_seconds()
+    # A clock that steps back was set during the clip, so its span says nothing.
+    steady = all(a <= b for a, b in zip(clocks, clocks[1:]))
+    if steady and duration and abs(duration - span) <= CLOCK_SLACK_SECONDS:
+        return 'near_clip'
+    return 'clock'
 
 
 def _thin(points: list[dict]) -> list[dict]:
@@ -184,15 +196,18 @@ def parse(tags: dict) -> dict:
     warnings = ' | '.join(str(value) for key, value in tags.items() if key.split(':')[-1] == 'Warning')
     unsure = any(text in warnings for text in UNSURE_WARNINGS)
 
-    samples = []
+    samples, clocks = [], []
     for number in sorted(groups):
         group = groups[number]
         position, vectors = _position(group, unsure), _vectors(group.get('Accelerometer'))
+        at = _gps_time(group.get('GPSDateTime'))
+        if at:
+            clocks.append(at)
         if position or vectors:
             samples.append({'position': position, 'vectors': vectors, 'group': group,
-                            'at': _gps_time(group.get('GPSDateTime')),
+                            'at': at,
                             'clip_t': _number(group.get('SampleTime'))})
-    basis = _set_times(samples)
+    basis = _set_times(samples, clocks, _number(tags.get('Main:Duration')))
     if basis:
         samples = sorted((s for s in samples if s['t'] is not None), key=lambda s: s['t'])
 
@@ -202,6 +217,10 @@ def parse(tags: dict) -> dict:
         'lat': s['position'][0], 'lon': s['position'][1],
         'speed_kmh': _speed_kmh(s['group']),
     } for s in samples if s['position']])
+    shocks = find_shocks(samples) if basis else []
+    if basis == 'clock':
+        for entry in points + shocks:
+            entry['t_seconds'] = None
     speeds = [p['speed_kmh'] for p in points if p['speed_kmh'] is not None]
     if points:
         status = 'found'
@@ -215,7 +234,7 @@ def parse(tags: dict) -> dict:
         'time_basis': basis,
         'points': points,
         'places': [],
-        'shocks': find_shocks(samples) if basis else [],
+        'shocks': shocks,
         # From the kept points, so it can be checked against the list.
         'max_speed_kmh': max(speeds) if speeds else None,
     }
@@ -238,17 +257,18 @@ def find_shocks(samples: list[dict]) -> list[dict]:
     Against the whole clip's median, turning the camera reads as a shock. Units
     differ by camera, so 1 g is the clip's median reading: gravity.
     """
-    times, vectors = [], []
+    times, vectors, clock = [], [], []
     for sample in samples:
         duration = _number(sample['group'].get('SampleDuration')) or 1.0
         count = len(sample['vectors'])
         for i, vector in enumerate(sample['vectors']):
             times.append(sample['t'] + duration * i / count)
             vectors.append(vector)
+            clock.append(sample['at'] and sample['at'] + timedelta(seconds=duration * i / count))
     if len(vectors) < 3:
         return []
     order = sorted(range(len(times)), key=times.__getitem__)
-    times, vectors = [times[i] for i in order], [vectors[i] for i in order]
+    times, vectors, clock = ([values[i] for i in order] for values in (times, vectors, clock))
     gravity = statistics.median(math.hypot(*v) for v in vectors)
     if gravity <= 0:
         return []
@@ -265,18 +285,19 @@ def find_shocks(samples: list[dict]) -> list[dict]:
         # Four more on each side: at one reading a second, three say nothing.
         wider = vectors[max(0, first - 4):last + 4]
         rests.append(math.hypot(*(sum(axis) / len(wider) for axis in zip(*wider))) / gravity)
-        readings += [(math.dist(vectors[i], rest) / gravity, times[i]) for i in range(start, end)]
+        readings += [(math.dist(vectors[i], rest) / gravity, times[i], i) for i in range(start, end)]
         start = end
     if statistics.median(rests) < 0.5:
         return []   # no steady pull: this camera leaves gravity out, so there is no scale
 
-    shocks: list[tuple[float, float]] = []
-    for g, t in sorted((r for r in readings if r[0] >= SHOCK_G), reverse=True):
-        if all(abs(t - other) >= SHOCK_SPACING_SECONDS for _, other in shocks):
-            shocks.append((g, t))
+    shocks: list[tuple[float, float, int]] = []
+    for g, t, i in sorted((r for r in readings if r[0] >= SHOCK_G), reverse=True):
+        if all(abs(t - other) >= SHOCK_SPACING_SECONDS for _, other, _ in shocks):
+            shocks.append((g, t, i))
             if len(shocks) == MAX_SHOCKS:
                 break
-    return [{'t_seconds': round(t, 2), 'g': round(g, 1)} for g, t in sorted(shocks, key=lambda s: s[1])]
+    return [{'t_seconds': round(t, 2), 'at': clock[i].isoformat(timespec='seconds') if clock[i] else None,
+             'g': round(g, 1)} for g, t, i in sorted(shocks, key=lambda s: s[1])]
 
 
 # --- Towns ------------------------------------------------------------------
@@ -295,7 +316,7 @@ def find_places(executable: str, points: list[dict], deadline: float) -> list[di
             break
         town = nearest_town(executable, point['lat'], point['lon'], left)
         if town and not (places and all(places[-1][k] == town[k] for k in ('town', 'region', 'country'))):
-            places.append({'t_seconds': point['t_seconds'], **town})
+            places.append({'t_seconds': point['t_seconds'], 'at': point['at'], **town})
     return places
 
 
