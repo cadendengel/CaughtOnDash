@@ -47,6 +47,9 @@ const INPUT = 'w-full rounded-control border border-ink/15 bg-white/90 px-3 py-2
 const BADGE = 'inline-flex items-center rounded-full px-2.5 py-0.5 text-[0.78rem] font-bold'
 const LINK = 'font-semibold text-brand underline decoration-brand/30 underline-offset-2 hover:decoration-brand'
 
+// What report.pdf in the evidence package may show, for one download.
+const REPORT_CHOICES = [['place', 'Place'], ['plates', 'Plates']]
+
 const CUSTODY = {
   verified: {
     tone: 'bg-green-600/10 text-good',
@@ -207,6 +210,7 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
   const [notes, setNotes] = useState('')
   const [otherParty, setOtherParty] = useState({})
   const [showLog, setShowLog] = useState(false)
+  const [include, setInclude] = useState([])
   const fileInput = useRef(null)
   const base = `${apiBase}/api/videos/${videoId}`
 
@@ -324,12 +328,14 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
 
   const exportPackage = () =>
     run('export', async () => {
-      const response = await authFetch(`${base}/incident/export/`)
+      const query = include.length ? `?include=${include.join(',')}` : ''
+      const response = await authFetch(`${base}/incident/export/${query}`)
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
         throw new Error(data.detail || 'Could not build the evidence package.')
       }
       const blob = await response.blob()
+      setInclude([])   // ticked for one download only
       if (typeof URL.createObjectURL !== 'function') return
       const link = document.createElement('a')
       link.href = URL.createObjectURL(blob)
@@ -569,6 +575,29 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
           {busy === 'export' ? 'Building package…' : 'Download evidence package'}
         </button>
       </div>
+      <fieldset className="mt-1 text-[0.9rem] text-body" disabled={busy === 'export'}>
+        <legend className="font-semibold text-ink">Show in report.pdf</legend>
+        <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+          {REPORT_CHOICES.map(([value, label]) => (
+            <label key={value} className="inline-flex cursor-pointer items-center gap-2 py-1">
+              <input
+                type="checkbox"
+                checked={include.includes(value)}
+                onChange={(event) => setInclude(
+                  REPORT_CHOICES.map(([choice]) => choice)
+                    .filter((choice) => (choice === value ? event.target.checked : include.includes(choice))),
+                )}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        <p className={SECTION_NOTE}>
+          The package has a short report to print, report.pdf. It leaves out the place and plates unless you tick them.
+          The other files in the package always hold everything, so give an insurer report.pdf and your original video,
+          not the whole package.
+        </p>
+      </fieldset>
 
       {error ? <p className={FORM_MESSAGE_ERROR} role="alert">{error}</p> : null}
       {message ? <p className={FORM_MESSAGE_SUCCESS} role="status">{message}</p> : null}
