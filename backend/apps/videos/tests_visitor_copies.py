@@ -23,7 +23,7 @@ from apps.videos import visitor_copies
 from apps.videos.cleanup import delete_video_storage
 from apps.videos.media import relocate_media
 from apps.videos.models import Video
-from apps.videos.worker_services import fail_job
+from apps.videos.worker_services import cancel_job, fail_job
 
 OWNER, ADMIN, STRANGER = 'user_owner', 'user_admin', 'user_stranger'
 TOKEN = 'worker-token'
@@ -266,13 +266,17 @@ class NewClipTests(CopyTestCase):
             self.assertIn(video.original_object_path, entry['video_url'])
         self.assertIn(video.original_poster_path, row['thumbnail_url'])
 
-    def test_a_failed_analysis_does_not_publish_the_address_of_the_original(self):
-        video = self.upload()
-        Video.objects.filter(id=video.id).update(analysis_status='processing', worker_id=WORKER)
-        fail_job(video.id, WORKER, f'Could not download (500) from {BASE}/signed/{video.original_object_path}?token=t')
-        body = json.dumps(self.visitor_answers(video))
-        self.assertIn('Could not download (500)', body)
-        self.assertNotIn(video.original_object_path, body)
+    def test_a_failed_or_cancelled_analysis_does_not_publish_the_address_of_the_original(self):
+        for finish in (fail_job, cancel_job):
+            with self.subTest(finish.__name__):
+                Video.objects.all().delete()
+                video = self.upload()
+                Video.objects.filter(id=video.id).update(analysis_status='processing', worker_id=WORKER)
+                finish(video.id, WORKER,
+                       f'Could not download (500) from {BASE}/signed/{video.original_object_path}?token=t')
+                body = json.dumps(self.visitor_answers(video))
+                self.assertIn('Could not download (500)', body)
+                self.assertNotIn(video.original_object_path, body)
 
     def test_replacing_the_upload_drops_the_old_copy(self):
         video = self.upload()

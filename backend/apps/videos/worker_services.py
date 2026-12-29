@@ -479,12 +479,19 @@ def complete_job(
     }
 
 
+def _without_addresses(text: str) -> str:
+    """A worker's text for analysis_error, which is public with the video.
+
+    The worker may name the address it could not download, and that address
+    opens the uploaded original.
+    """
+    return re.sub(r'https?://\S+', '[link]', text or '')
+
+
 @transaction.atomic
 def fail_job(job_id: uuid.UUID, worker_id: str, error: str, stage: str | None = None) -> dict:
     """Mark a job as failed."""
-    # The error is public with the video. A worker may name the address it
-    # could not download, and that address opens the uploaded original.
-    error = re.sub(r'https?://\S+', '[link]', error or '')
+    error = _without_addresses(error)
 
     try:
         job = Video.objects.select_for_update().get(id=job_id)
@@ -526,6 +533,8 @@ def fail_job(job_id: uuid.UUID, worker_id: str, error: str, stage: str | None = 
 @transaction.atomic
 def cancel_job(job_id: uuid.UUID, worker_id: str, reason: str = '') -> dict:
     """Release or cancel a job."""
+    reason = _without_addresses(reason)
+
     try:
         job = Video.objects.select_for_update().get(id=job_id)
     except Video.DoesNotExist:
