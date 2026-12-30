@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CaughtOnDash.Worker.Models;
 using CaughtOnDash.Worker.Services;
+using Newtonsoft.Json;
 using Xunit;
 
 namespace CaughtOnDash.Worker.Core.Tests
@@ -29,6 +30,9 @@ namespace CaughtOnDash.Worker.Core.Tests
         {
             private readonly Guid _videoId;
             public int ClaimsLeft = 1;
+            /// <summary>More fields of the claim, such as the areas to blur.</summary>
+            public string ClaimExtra = "";
+            public HttpStatusCode FailStatus = HttpStatusCode.OK;
             public HttpStatusCode DownloadStatus = HttpStatusCode.OK;
             public readonly Queue<HttpStatusCode> UploadAnswers = new();
             public readonly List<string> Requests = new();
@@ -53,14 +57,14 @@ namespace CaughtOnDash.Worker.Core.Tests
                 if (path.EndsWith("/claim/"))
                 {
                     var copy = ClaimsLeft-- > 0
-                        ? $"{{\"video_id\":\"{_videoId}\",\"video_url\":\"http://localhost/original?token=secret\",\"max_bytes\":1234}}"
+                        ? $"{{\"video_id\":\"{_videoId}\",\"video_url\":\"http://localhost/original?token=secret\",\"max_bytes\":1234{ClaimExtra}}}"
                         : "null";
                     return Json(HttpStatusCode.OK, $"{{\"copy\":{copy}}}");
                 }
                 if (path.EndsWith("/fail/"))
                 {
                     FailBody = await request.Content!.ReadAsStringAsync(cancellationToken);
-                    return Json(HttpStatusCode.OK, "{\"success\":true}");
+                    return Json(FailStatus, "{\"success\":true}");
                 }
                 var parts = new Dictionary<string, string>();
                 foreach (var part in (MultipartFormDataContent)request.Content!)
@@ -86,9 +90,11 @@ namespace CaughtOnDash.Worker.Core.Tests
             public (int, string) CheckAnswer = (0, "");
             public (int, string) CopyAnswer = (0, "");
             public Func<CancellationToken, Task>? During;
+            /// <summary>What the script was given with --areas.</summary>
+            public string GivenAreas = "";
 
-            public Service(WorkerApiClient client, LocalVideoStorageService storage)
-                : base(new WorkerConfig { WorkerId = "pc-1" }, client, storage, TimeSpan.FromMilliseconds(5))
+            public Service(WorkerApiClient client, LocalVideoStorageService storage, WorkerConfig config)
+                : base(config, client, storage, TimeSpan.FromMilliseconds(5))
             {
             }
 
@@ -105,8 +111,16 @@ namespace CaughtOnDash.Worker.Core.Tests
                 {
                     await During(cancellationToken);
                 }
+                if (Array.IndexOf(arguments, "--areas") is var given and > 0)
+                {
+                    GivenAreas = await File.ReadAllTextAsync(arguments[given + 1], cancellationToken);
+                }
                 if (CopyAnswer.Item1 == 0)
                 {
+                    if (Array.IndexOf(arguments, "--find-areas") is var found and > 0)
+                    {
+                        await File.WriteAllTextAsync(arguments[found + 1], FoundAreas, cancellationToken);
+                    }
                     await File.WriteAllBytesAsync(arguments[2], Copy, cancellationToken);
                     await File.WriteAllTextAsync(arguments[4], "still", cancellationToken);
                 }
@@ -114,11 +128,18 @@ namespace CaughtOnDash.Worker.Core.Tests
             }
         }
 
-        private Service Make(Backend backend)
+        private const string FoundAreas = "{\"width\": 64, \"height\": 48, \"fps\": 5.0, \"areas\": []}";
+
+        private static WorkerConfig WithBlurTool() => new()
+        {
+            WorkerId = "pc-1", BlurPython = "blur-python", BlurModels = "models", BlurCudaLibraries = "cuda",
+        };
+
+        private Service Make(Backend backend, WorkerConfig? config = null)
         {
             var client = new WorkerApiClient(new HttpClient(backend));
             client.Initialize("http://localhost", "token");
-            return new Service(client, _storage);
+            return new Service(client, _storage, config ?? new WorkerConfig { WorkerId = "pc-1" });
         }
 
         private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -138,9 +159,77 @@ namespace CaughtOnDash.Worker.Core.Tests
             Assert.Equal("the copy", sent["file"]);
             Assert.Equal("still", sent["poster"]);
             Assert.Equal("1234", service.Runs.Single().Last());
+            Assert.False(sent.ContainsKey("areas_version") || sent.ContainsKey("areas"));
             Assert.Contains($"/api/videos/worker/copies/{_videoId}/", backend.Requests);
             Assert.False(Directory.Exists(_storage.GetCopyDirectory(_videoId)));
             Assert.False(await service.MakeNextCopyAsync(CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task WithoutAListItFindsTheAreasAndSendsThem()
+        {
+            var backend = new Backend(_videoId) { ClaimExtra = ",\"areas\":null,\"areas_version\":0" };
+            var service = Make(backend, WithBlurTool());
+
+            Assert.True(await service.MakeNextCopyAsync(CancellationToken.None));
+
+            var run = service.Runs.Single();
+            Assert.Equal("--find-areas", run[7]);
+            Assert.Equal(
+                new[] { "--blur-python", "blur-python", "--blur-models", "models", "--cuda-libraries", "cuda" }, run[9..]);
+            var sent = Assert.Single(backend.Uploads);
+            Assert.Equal("0", sent["areas_version"]);
+            Assert.Equal(FoundAreas, sent["areas"]);
+            Assert.False(Directory.Exists(_storage.GetCopyDirectory(_videoId)));
+        }
+
+        [Theory]
+        [InlineData("{\"width\":64,\"height\":48,\"areas\":[{\"start\":0.0,\"end\":1.234,\"box\":[1.5,2.0,3.0,4.0],\"kind\":\"other\"}]}")]
+        [InlineData("{\"width\":64,\"height\":48,\"areas\":[]}")]
+        public async Task TheOwnersListIsBlurredAndNothingIsLookedFor(string areas)
+        {
+            var backend = new Backend(_videoId) { ClaimExtra = $",\"areas\":{areas},\"areas_version\":7" };
+            var service = Make(backend);  // needs no blur tool
+
+            Assert.True(await service.MakeNextCopyAsync(CancellationToken.None));
+
+            Assert.Equal(areas, service.GivenAreas);
+            Assert.DoesNotContain("--find-areas", service.Runs.Single());
+            var sent = Assert.Single(backend.Uploads);
+            Assert.Equal("7", sent["areas_version"]);
+            Assert.False(sent.ContainsKey("areas"));
+        }
+
+        [Theory]
+        [InlineData(false, HttpStatusCode.OK)]
+        [InlineData(true, HttpStatusCode.OK)]
+        [InlineData(true, HttpStatusCode.InternalServerError)]
+        public async Task WithoutTheBlurToolOneClipFailsAndTheLoopEnds(bool configured, HttpStatusCode failAnswer)
+        {
+            var backend = new Backend(_videoId)
+            {
+                ClaimsLeft = 5, ClaimExtra = ",\"areas\":null,\"areas_version\":0", FailStatus = failAnswer,
+            };
+            var service = Make(backend, configured ? WithBlurTool() : null);
+            service.CopyAnswer = (5, "Error: no model\n");
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+            await service.RunAsync(stop.Token);
+
+            Assert.False(stop.IsCancellationRequested);
+            Assert.Equal(4, backend.ClaimsLeft);
+            Assert.Empty(backend.Uploads);
+            Assert.Contains("The blur tool is missing", backend.FailBody);
+            Assert.Contains(configured ? "no model" : "BlurPython", backend.FailBody);
+            // Without the settings the clip is not even downloaded.
+            Assert.Equal(configured, backend.Requests.Contains("/original"));
+        }
+
+        [Fact]
+        public void SettingsFromBeforeTheBlurToolStillLoad()
+        {
+            var config = JsonConvert.DeserializeObject<WorkerConfig>("{\"Analyzer\":\"python\"}")!;
+            Assert.Equal("", config.BlurPython + config.BlurModels + config.BlurCudaLibraries);
         }
 
         [Fact]

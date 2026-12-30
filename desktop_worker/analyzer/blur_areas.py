@@ -2,8 +2,9 @@
 
     python blur_areas.py CLIP --models DIR --output areas.json
 
-Only measured so far (eval/blur_trial.py): the analysis does not call this.
-It reads the clip and writes nothing but the areas:
+visitor_copy.py --find-areas runs this on samples of a clip before it makes the
+copy for visitors, and eval/blur_trial.py measures it; the analysis does not
+call it. It reads the clip and writes nothing but the areas:
 
     {"width", "height", "fps", "areas": [{"start", "end", "box": [x1, y1, x2, y2], "kind"}]}
 
@@ -14,6 +15,9 @@ file's header, as in analyze.py.
 The clip is looked at five times a second. Finds that belong together are
 linked, and one area covers everything from one find to the next, so nothing
 shows in between. The models and where to get them are in the README.
+
+Exits with 1 when the clip cannot be read, and with 3 when a model or a package
+is missing or CUDA does not start, so that no clip can be looked at.
 
 The face model is CenterFace (https://github.com/Star-Clouds/CenterFace). Its
 decoding in decode_faces() and dynamic_face_model() is adapted from deface
@@ -69,6 +73,12 @@ LINK_GROWTH = 3.0             # boxes are linked at this size: a small plate mov
 
 FACE_MODEL = 'centerface_bnmerged.onnx'
 PLATE_MODEL = 'plate_tinylens.onnx'
+
+EXIT_NOT_INSTALLED = 3
+
+
+class NotInstalled(RuntimeError):
+    """A model, a package or CUDA is missing: this fails for every clip."""
 
 
 # --- The two models -----------------------------------------------------------
@@ -135,13 +145,22 @@ class Finder:
     def __init__(self, models: Path, device: str = 'cuda', cuda_libraries: Path | None = None):
         for name in (FACE_MODEL, PLATE_MODEL):
             if not (Path(models) / name).is_file():
-                raise RuntimeError(f'{name} is not in the models folder; see the README')
+                raise NotInstalled(f'{name} is not in the models folder; see the README')
         if cuda_libraries:
             folder = str(Path(cuda_libraries).resolve())
             os.environ['PATH'] = folder + os.pathsep + os.environ.get('PATH', '')
             if hasattr(os, 'add_dll_directory'):
-                self._libraries = os.add_dll_directory(folder)
-        import onnxruntime
+                try:
+                    self._libraries = os.add_dll_directory(folder)
+                except OSError as error:
+                    raise NotInstalled(f'the folder of the CUDA libraries cannot be used: {error}') from error
+        try:
+            import cv2  # noqa: F401  (used further down; a missing package is found here)
+            import numpy  # noqa: F401
+            import onnx  # noqa: F401
+            import onnxruntime
+        except ImportError as error:
+            raise NotInstalled(f'a package of requirements-blur.txt is missing: {error}') from error
 
         onnxruntime.set_default_logger_severity(3)
         wanted = 'CUDAExecutionProvider' if device == 'cuda' else 'CPUExecutionProvider'
@@ -151,7 +170,7 @@ class Finder:
         def session(source):
             loaded = onnxruntime.InferenceSession(source, providers=[(wanted, options)])
             if loaded.get_providers()[0] != wanted:
-                raise RuntimeError('CUDA could not be started for the models. Pass --cuda-libraries with the '
+                raise NotInstalled('CUDA could not be started for the models. Pass --cuda-libraries with the '
                                    'folder of the CUDA 13 libraries, or --device cpu, which is much slower.')
             return loaded
 
@@ -287,6 +306,9 @@ def main(argv=None) -> int:
         parser.error('--output is the clip itself; the original is never written to')
     try:
         result = find_areas(args.clip, Finder(args.models, args.device, args.cuda_libraries))
+    except NotInstalled as error:
+        print(f'Error: {error}', file=sys.stderr)
+        return EXIT_NOT_INSTALLED
     except RuntimeError as error:
         print(f'Error: {error}', file=sys.stderr)
         return 1

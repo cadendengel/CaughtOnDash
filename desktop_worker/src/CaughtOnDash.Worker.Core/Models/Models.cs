@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace CaughtOnDash.Worker.Models
 {
@@ -36,6 +37,19 @@ namespace CaughtOnDash.Worker.Models
         /// score. Configs saved before this key existed load as true.
         /// </remarks>
         public bool RequireRiskModel { get; set; } = true;
+
+        /// <summary>
+        /// Interpreter that finds faces and plates for the visitors' copy: a venv
+        /// of its own with requirements-blur.txt. Needed once the backend asks
+        /// for the areas to blur; see analyzer/README.md.
+        /// </summary>
+        public string BlurPython { get; set; } = "";
+
+        /// <summary>Folder with the two models of blur_areas.py.</summary>
+        public string BlurModels { get; set; } = "";
+
+        /// <summary>Folder with CUDA 13's libraries; empty when they are on PATH.</summary>
+        public string BlurCudaLibraries { get; set; } = "";
 
         public bool IsConfigured => !string.IsNullOrWhiteSpace(BackendUrl) && !string.IsNullOrWhiteSpace(ApiToken);
     }
@@ -309,6 +323,17 @@ namespace CaughtOnDash.Worker.Models
         /// <summary>The largest copy the backend accepts.</summary>
         [JsonProperty("max_bytes")]
         public long MaxBytes { get; set; } = 50 * 1024 * 1024;
+
+        /// <summary>
+        /// The areas to blur, as blur_areas.py writes them. Null with an
+        /// AreasVersion means that this worker is to find them.
+        /// </summary>
+        [JsonProperty("areas")]
+        public JObject? Areas { get; set; }
+
+        /// <summary>Goes back with the copy. Null when the backend asks for no blur.</summary>
+        [JsonProperty("areas_version")]
+        public long? AreasVersion { get; set; }
     }
 
     public class CopyClaim

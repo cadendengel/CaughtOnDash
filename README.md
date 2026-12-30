@@ -259,13 +259,16 @@ Uploading a new file for a clip clears its areas and its approval. Changing only
 
 **Turning it on hides every existing clip until its owner approves it**, also clips that play today. The steps:
 
-1. Set `REQUIRE_COPY_APPROVAL=true` in the backend's environment and restart it. Note the video and picture addresses of
-   a few public clips first. The site no longer shows them, but the addresses themselves work until step 2 is done.
-2. From `backend/`, run `python manage.py move_private_media` to see what would move, then again with `--apply`. It
+1. On the PC, update the worker and set up its blur tool
+   ([The blur tool](desktop_worker/analyzer/README.md#the-blur-tool)). From the next step on the worker looks for faces
+   and plates in every clip whose areas were never set, and without the tool it makes no copies at all.
+2. Set `REQUIRE_COPY_APPROVAL=true` in the backend's environment and restart it. Note the video and picture addresses of
+   a few public clips first. The site no longer shows them, but the addresses themselves work until step 3 is done.
+3. From `backend/`, run `python manage.py move_private_media` to see what would move, then again with `--apply`. It
    moves the files of every clip that is not approved to the private bucket. Repeat it if it names failures.
-3. Run `python manage.py queue_visitor_copies --apply`, so that clips from before copies existed get one to approve. It
+4. Run `python manage.py queue_visitor_copies --apply`, so that clips from before copies existed get one to approve. It
    also deletes public files that are left over.
-4. Open the noted addresses. They must answer an error; a cache may still hold a file for about an hour.
+5. Open the noted addresses. They must answer an error; a cache may still hold a file for about an hour.
 
 Turning it off again shows visitors every finished copy, **also those still waiting for approval**. Make such clips
 private first.
