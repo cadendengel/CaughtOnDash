@@ -65,6 +65,14 @@ describe('PostCard', () => {
     expect(callbacks.onPlay).toHaveBeenCalledWith('p1')
   })
 
+  // jsdom has no layout, so this checks the class that wraps a one-word title
+  // (a file name) inside the card instead of clipping it on a phone.
+  it('lets a long one-word title wrap inside the card', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderCard({ ...fullPost, title })
+    expect(screen.getByRole('button', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+  })
+
   it('opens the detail from the title and the Comment button', () => {
     const { callbacks } = renderCard(fullPost)
     fireEvent.click(screen.getByRole('button', { name: 'Red light runner' }))
