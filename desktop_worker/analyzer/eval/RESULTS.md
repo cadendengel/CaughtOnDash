@@ -304,3 +304,59 @@ moment. A wrong blur is an area that touches no mark of its kind, readable or no
   were not changed afterwards, so the count is an upper limit.
 - To judge faces and night, other footage is needed: with people near the car, and
   with drives after dark.
+
+# A steadied copy of a clip: not added (2026-12-30)
+
+Tried: vid.stab in ffmpeg 9.0.2, to offer a copy that shakes less. **The bar is
+missed in both rounds, so the site and the worker have no such copy.**
+
+The bar, written down before measuring: at least five drives that really shake
+(95th percentile of the jitter at least 1.0), the median jitter falls by at least
+30%, at most one drive in five gets worse, and no frame has an uncovered edge.
+
+Jitter is the frame-to-frame movement of the road scene (10% to 60% of the
+height) minus its 31-frame moving mean, in pixels at 640 wide. The mean per drive
+is compared. 12 of the 20 open drives of the golden set shake enough to count.
+Longer drives were measured on their middle 30 s.
+
+| | drives | median change | worse | uncovered frames |
+|---|---|---|---|---|
+| the bar | at least 5 | -30% or better | at most 20% | 0 |
+| round 1 | 12 | -23% | 3 (25%) | 0 |
+| round 2 | 12 | -21% | 4 (33%) | 0 |
+| round 1, without repeated frames | 7 | 0% | 3 (43%) | 0 |
+| round 2, without repeated frames | 7 | +1% | 4 (57%) | 0 |
+
+"Repeated frames" marks drives where more than one frame in ten is the same as
+the one before. They stutter rather than shake, and smoothing the stutter is where
+nearly all of the gain is. This split was added after round 1.
+
+| drive | repeated frames | jitter before | 95th percentile before | after, round 1 | after, round 2 |
+|---|---|---|---|---|---|
+| 1 | yes | 2.24 | 4.80 | 1.01 (-55%) | 0.99 (-56%) |
+| 2 | yes | 2.08 | 6.14 | 0.72 (-65%) | 0.72 (-65%) |
+| 3 | yes | 1.57 | 4.98 | 0.62 (-60%) | 0.53 (-66%) |
+| 4 | no | 1.11 | 3.25 | 1.10 (0%) | 1.14 (+3%) |
+| 5 | yes | 0.99 | 3.30 | 0.56 (-43%) | 0.54 (-46%) |
+| 6 | yes | 0.84 | 2.07 | 0.52 (-39%) | 0.46 (-45%) |
+| 7 | no | 0.82 | 2.02 | 0.54 (-34%) | 0.58 (-29%) |
+| 8 | no | 0.59 | 1.33 | 0.54 (-9%) | 0.54 (-8%) |
+| 9 | no | 0.57 | 1.24 | 0.58 (+2%) | 0.57 (0%) |
+| 10 | no | 0.53 | 1.22 | 0.59 (+12%) | 0.61 (+16%) |
+| 11 | no | 0.47 | 1.68 | 0.49 (+3%) | 0.50 (+5%) |
+| 12 | no | 0.46 | 1.08 | 0.41 (-12%) | 0.41 (-12%) |
+
+## Reading
+
+- The tool and the measurement work: on a clip with strong shake added by us the
+  jitter fell from 10.57 to 0.28, and without zoom the edge check found 218
+  uncovered frames of 300.
+- Without repeated frames these drives shake little, and the tool adds a little of
+  its own: the same clip without added shake went from 0.24 to 0.27. The 10% zoom
+  is part of that, because it enlarges every movement.
+- Round 1: `vidstabdetect=shakiness=5`, then `vidstabtransform` with
+  `optalgo=gauss:smoothing=15:maxshift=<width/50>:maxangle=0.0087:zoom=10:optzoom=0`.
+- Round 2: the same with `smoothing=30`, the best of eight settings on 13 other
+  openly licensed drives that are not in the golden set. There too it missed the
+  bar: median -16%, 6 of 13 worse.
+- Passing traffic counts partly as shake, so small changes mean little.
