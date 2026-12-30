@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the detection weights.
+# Fetch the detection weights, and the optional sound model.
 #
 # detect-2.0.pt is yolo26s trained on BDD100K (driving footage), from Hugging Face
 # shravanda/yolo26-bdd100k. Unlike the
@@ -14,14 +14,15 @@
 # Licence note: BDD100K is non-commercial (research/education). A model trained
 # on it inherits that. Fine for CaughtOnDash today; revisit before any
 # commercial use.
+#
+# sounds-mn10-as.pt is mn10_as from EfficientAT (MIT,
+# github.com/fschmid56/EfficientAT), which names sounds such as a siren. It is
+# optional: without it the analysis runs and names no sounds, so a failed
+# download is a warning here and not an error.
 set -euo pipefail
-
-URL='https://huggingface.co/shravanda/yolo26-bdd100k/resolve/main/yolo26-bdd100k.pt'
-SHA256='cb4868fa302584fedd95b0f08ef5555ae8f16999f6dcd38c18172f68846fd07e'
 
 # Land next to this script (== next to detection.py), not in the caller's cwd.
 DEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEST="${DEST_DIR}/detect-2.0.pt"
 
 checksum_of() {
     if command -v shasum >/dev/null 2>&1; then
@@ -31,26 +32,40 @@ checksum_of() {
     fi
 }
 
-if [ -f "$DEST" ] && [ "$(checksum_of "$DEST")" = "$SHA256" ]; then
-    echo "detect-2.0.pt already present and verified."
-    exit 0
-fi
+# fetch <file name> <url> <sha256>
+#
+# Every step returns its own failure: `set -e` does not apply inside a function
+# that is called as a condition.
+fetch() {
+    local dest="${DEST_DIR}/$1" tmp="${DEST_DIR}/$1.partial" actual
+    if [ -f "$dest" ] && [ "$(checksum_of "$dest")" = "$3" ]; then
+        echo "$1 already present and verified."
+        return 0
+    fi
 
-echo "Downloading detection weights (~20 MB)..."
-# Download to a temporary name so an interrupted run cannot leave a truncated
-# file that looks valid enough for the analyzer to load.
-TMP="${DEST}.partial"
-trap 'rm -f "$TMP"' EXIT
-curl -fL --retry 3 --progress-bar -o "$TMP" "$URL"
+    echo "Downloading $1 (~20 MB)..."
+    # Download to a temporary name so an interrupted run cannot leave a truncated
+    # file that looks valid enough for the analyzer to load.
+    trap 'rm -f "${DEST_DIR}"/*.pt.partial' EXIT
+    curl -fL --retry 3 --progress-bar -o "$tmp" "$2" || return 1
 
-ACTUAL="$(checksum_of "$TMP")"
-if [ "$ACTUAL" != "$SHA256" ]; then
-    echo "Checksum mismatch -- refusing to install." >&2
-    echo "  expected $SHA256" >&2
-    echo "  actual   $ACTUAL" >&2
-    exit 1
-fi
+    actual="$(checksum_of "$tmp")"
+    if [ "$actual" != "$3" ]; then
+        echo "Checksum mismatch -- refusing to install $1." >&2
+        echo "  expected $3" >&2
+        echo "  actual   $actual" >&2
+        return 1
+    fi
 
-mv "$TMP" "$DEST"
-trap - EXIT
-echo "Installed $DEST"
+    mv "$tmp" "$dest" || return 1
+    echo "Installed $dest"
+}
+
+fetch detect-2.0.pt \
+    'https://huggingface.co/shravanda/yolo26-bdd100k/resolve/main/yolo26-bdd100k.pt' \
+    'cb4868fa302584fedd95b0f08ef5555ae8f16999f6dcd38c18172f68846fd07e' || exit 1
+
+fetch sounds-mn10-as.pt \
+    'https://github.com/fschmid56/EfficientAT/releases/download/v0.0.1/mn10_as_mAP_471.pt' \
+    '0bd7dc2443af498c289a2e739f02ebb515d6aa3fd3ab9db539c86123ae368a4e' ||
+    echo 'The sound model was not installed: sounds will not be named. Run this again to retry.' >&2

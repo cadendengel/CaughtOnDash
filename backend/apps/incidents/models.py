@@ -65,6 +65,13 @@ class EvidenceRecord(models.Model):
     overlay = models.JSONField(default=dict, blank=True)
     overlay_at = models.DateTimeField(null=True, blank=True)
 
+    # Sounds the analysis named, such as a siren, as services.clean_sounds
+    # leaves them. Empty until an analysis that listened. Visitors get the list
+    # only while sounds_shared is on, which is the owner's choice for this file.
+    sounds = models.JSONField(default=dict, blank=True)
+    sounds_at = models.DateTimeField(null=True, blank=True)
+    sounds_shared = models.BooleanField(default=False)
+
     @property
     def custody_status(self) -> str:
         if not self.worker_sha256 or not self.sha256:
