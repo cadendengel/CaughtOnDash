@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import visitor_copy
+import voices
 
 HERE = Path(__file__).resolve().parent
 SECRETS = (b'SECRETCAM', b'40.712', b'74.006', b'x264 - core')
@@ -88,6 +89,18 @@ class CheckTests(unittest.TestCase):
         with mock.patch.object(visitor_copy, 'ffmpeg_path', side_effect=visitor_copy.NoFfmpeg('none')), \
                 mock.patch('sys.stderr'):
             self.assertEqual(visitor_copy.main(['--check']), visitor_copy.EXIT_NO_FFMPEG)
+
+    def test_without_the_voice_finder_the_exit_code_says_so(self):
+        with mock.patch.object(visitor_copy, '_run'), mock.patch('sys.stderr'), \
+                mock.patch.object(voices, 'load', side_effect=voices.NoVoiceFinder('none')):
+            self.assertEqual(visitor_copy.main(['--check']), visitor_copy.EXIT_NO_VOICE_FINDER)
+
+    def test_parts_that_make_no_sense_are_refused(self):
+        for text in ('x', '{}x', '3', '[1]', '[[1]]', '[[2, 1]]', '[[-1, 1]]', '[[0, Infinity]]', '[[NaN, 1]]'):
+            with self.subTest(text), self.assertRaises(visitor_copy.argparse.ArgumentTypeError):
+                visitor_copy._parts(text)
+        self.assertEqual(visitor_copy._parts('[[1, 2.5]]'), [[1.0, 2.5]])
+        self.assertEqual(visitor_copy._parts('[]'), [])
 
 
 @unittest.skipUnless(FFMPEG, 'imageio-ffmpeg is not installed')
@@ -173,6 +186,60 @@ class MadeUpClipTests(unittest.TestCase):
         self.assertLessEqual(output.stat().st_size, 130_000)
         self.assertAlmostEqual(result['duration_seconds'], 3.0, delta=0.1)
 
+    def level(self, path, start, end):
+        samples = visitor_copy.read_sound(path)[int(start * voices.RATE):int(end * voices.RATE)]
+        return max(max(samples), -min(samples))
+
+    def test_given_parts_are_silent_and_the_rest_is_heard(self):
+        late, slow = self.folder / 'late.mkv', self.folder / 'slow.mp4'
+        # Sound that starts a second after the picture, and at a rate with long sound frames.
+        self.ffmpeg(*self.picture(), '-itsoffset', '1', *self.sound(), '-map', '0', '-map', '1', str(late))
+        self.ffmpeg(*self.picture(), *self.sound(), '-ar', '8000', str(slow))
+        for source in (self.dirty, late, slow):
+            with self.subTest(source.name):
+                before = source.read_bytes()
+                result, output, _ = self.copy(source, mute=[[1.2, 1.7], [2.5, 9]])
+                self.assertEqual(result['muted'], [[1.2, 1.7], [2.5, 9]])
+                self.assertLess(self.level(output, 1.25, 1.65), 0.001)
+                self.assertLess(self.level(output, 2.55, 2.95), 0.001)
+                self.assertGreater(self.level(output, 1.05, 1.15), 0.05)
+                self.assertGreater(self.level(output, 1.75, 2.4), 0.05)
+                self.assertEqual(source.read_bytes(), before)
+
+    def test_the_second_try_for_a_small_limit_is_muted_too(self):
+        with mock.patch.object(visitor_copy, '_bits_per_second', return_value=60_000), \
+                mock.patch.object(visitor_copy, '_encode', wraps=visitor_copy._encode) as encode:
+            size = self.copy(self.dirty, mute=[[1, 2]])[0]['size_bytes']
+            encode.reset_mock()
+            _, output, _ = self.copy(self.dirty, max_bytes=size - 1, mute=[[1, 2]])
+        self.assertEqual(encode.call_count, 2)
+        self.assertLess(self.level(output, 1.05, 1.95), 0.001)
+
+    def test_found_voices_are_muted_and_a_clip_without_sound_has_none(self):
+        silent = self.folder / 'nosound.mp4'
+        self.ffmpeg(*self.picture(), str(silent))
+        with mock.patch.object(voices, 'find', return_value=[[0.5, 1.5]]) as find:
+            result, output, _ = self.copy(self.dirty, find_voices=True)
+            self.assertAlmostEqual(len(find.call_args.args[0]) / voices.RATE, 3.0, delta=0.1)
+            self.assertEqual(result['muted'], [[0.5, 1.5]])
+            self.assertLess(self.level(output, 0.55, 1.45), 0.001)
+            find.reset_mock()
+            self.assertEqual(self.copy(silent, find_voices=True)[0]['muted'], [])
+            find.assert_not_called()
+        self.assertEqual(self.copy(silent, mute=[[0, 1]])[0]['duration_seconds'], 3.0)
+
+    def test_a_copy_that_is_not_silent_is_refused(self):
+        with mock.patch.object(visitor_copy, '_mute_filters', return_value=[]), \
+                self.assertRaisesRegex(visitor_copy.CopyError, 'not silent'):
+            self.copy(self.dirty, mute=[[1, 2]])
+        self.assertFalse((self.folder / 'copy.mp4').exists())
+
+    def test_without_the_voice_finder_there_is_no_copy(self):
+        with mock.patch.object(voices, 'load', side_effect=voices.NoVoiceFinder('none')), \
+                self.assertRaises(voices.NoVoiceFinder):
+            self.copy(self.dirty, find_voices=True)
+        self.assertFalse((self.folder / 'copy.mp4').exists())
+
     def test_a_failure_leaves_no_files_behind(self):
         broken = self.folder / 'broken.mp4'
         broken.write_bytes(b'not a video')
@@ -196,7 +263,7 @@ class MadeUpClipTests(unittest.TestCase):
         done = run(self.dirty, *targets)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertGreater(json.loads(done.stdout)['size_bytes'], 0)
-        self.assertEqual(run('--check').returncode, 0)
+        self.assertIn(run('--check').returncode, (0, visitor_copy.EXIT_NO_VOICE_FINDER))
         failed = run(self.folder / 'missing.mp4', *targets)
         self.assertEqual(failed.returncode, visitor_copy.EXIT_FAILED)
         self.assertTrue(failed.stderr.strip())

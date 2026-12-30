@@ -1,6 +1,7 @@
 """Make the copy of a clip that visitors watch, and its still picture.
 
     python visitor_copy.py <video> --output copy.mp4 --poster copy.jpg [--max-bytes N]
+                           [--mute-voices | --mute '[[start, end], ...]']
     python visitor_copy.py --check
 
 The copy holds one picture track and at most one sound track, and nothing
@@ -14,24 +15,35 @@ This is the one place where the copy is made. A later change to what visitors
 see or hear belongs in PICTURE_FILTERS or SOUND_FILTERS; the still is taken
 from the finished copy, so it follows by itself.
 
-It is separate from analyze.py on purpose: it needs none of its packages, and
-a clip gets its copy whether or not it is ever analyzed. ffmpeg comes from the
+With --mute-voices the parts where people talk (voices.py) are silent in the
+copy, with --mute the parts given, in seconds. The finished copy is decoded
+again to check that they are. The uploaded video is only read.
+
+It is separate from analyze.py on purpose: it needs none of its packages, only
+--mute-voices needs torch and silero-vad, and a clip gets its copy whether or
+not it is ever analyzed. ffmpeg comes from the
 imageio-ffmpeg package and runs as a program of its own. It is not put on
 PATH, where moments.py and evidence.py would start to use it.
 
---check only says whether ffmpeg is there. Prints one JSON line on success. On failure it prints the reason to stderr and
-exits with 1, or with 3 when ffmpeg is not installed.
+--check only says whether ffmpeg and the voice finder are there. Prints one
+JSON line on success; its "muted" lists the silent parts. On failure it prints
+the reason to stderr and exits with 1, with 3 when ffmpeg is not installed, or
+with 4 when the voice finder is not.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import struct
 import subprocess
 import sys
+from array import array
 from pathlib import Path
+
+import voices
 
 # What a stored file may weigh (MAX_UPLOAD_BYTES in the backend).
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
@@ -47,6 +59,7 @@ DEFAULT_TIMEOUT_SECONDS = 1800
 
 EXIT_FAILED = 1
 EXIT_NO_FFMPEG = 3
+EXIT_NO_VOICE_FINDER = 4
 
 # Data that comes with the frames, such as HDR brightness, would be written into
 # the copy in boxes that check_copy refuses. ffmpeg turns the picture before these
@@ -55,6 +68,13 @@ EXIT_NO_FFMPEG = 3
 PICTURE_FILTERS = ['sidedata=mode=delete', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p']
 # Fills gaps and a late start with silence, so sound stays with the picture.
 SOUND_FILTERS = ['aresample=async=1:first_pts=0']
+# ffmpeg mutes whole sound frames, and at a low rate one can last 0.13 s: these
+# are 10 ms.
+MUTE_FRAME_SECONDS = 0.01
+MUTE_FRAMES = ['aresample=48000', 'asetnsamples=n=480:p=0']
+# AAC smears a sound a little into the silence beside it.
+MUTE_EDGE_SECONDS = 0.05
+MUTE_MAX_LEVEL = 0.001
 
 # Only a local file in a common video container is opened: a playlist could
 # name other files or addresses to read.
@@ -93,7 +113,7 @@ def ffmpeg_path() -> str:
         raise NoFfmpeg('ffmpeg is not installed: pip install -r requirements.txt') from exc
 
 
-def _run(arguments: list[str], timeout: float) -> str:
+def _run_bytes(arguments: list[str], timeout: float) -> bytes:
     """Run ffmpeg and return its stdout; CopyError when it fails."""
     # Below normal priority: an analysis may be running on this PC.
     flags = 0
@@ -109,7 +129,11 @@ def _run(arguments: list[str], timeout: float) -> str:
     if done.returncode != 0:
         lines = done.stderr.decode('utf-8', 'replace').strip().splitlines()
         raise CopyError(f'ffmpeg failed: {lines[-1][:300] if lines else done.returncode}')
-    return done.stdout.decode('utf-8', 'replace')
+    return done.stdout
+
+
+def _run(arguments: list[str], timeout: float) -> str:
+    return _run_bytes(arguments, timeout).decode('utf-8', 'replace')
 
 
 def played_seconds(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> float:
@@ -136,13 +160,55 @@ def played_seconds(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> floa
     return end
 
 
+def has_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> bool:
+    out = _run([
+        *INPUT_LIMITS, '-i', str(path), '-map', '0:V:0', '-map', '0:a:0?', '-c', 'copy', '-t', '0.1',
+        '-f', 'framecrc', '-',
+    ], timeout)
+    return re.search(r'^#media_type \d+: audio', out, re.MULTILINE) is not None
+
+
+def read_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> array:
+    """The sound as mono samples at voices.RATE, on the time scale of the copy.
+
+    The picture is read along and thrown away: without it ffmpeg would count
+    the time of some files from the first sound instead of the first picture.
+    """
+    samples = array('f')
+    samples.frombytes(_run_bytes([
+        *INPUT_LIMITS, '-i', str(path),
+        '-map', '0:a:0', '-af', ','.join(SOUND_FILTERS), '-ac', '1', '-ar', str(voices.RATE), '-f', 'f32le', '-',
+        '-map', '0:V:0', '-c', 'copy', '-f', 'null', '-',
+    ], timeout))
+    return samples
+
+
+def _mute_filters(muted: list) -> list[str]:
+    if not muted:
+        return []
+    inside = '+'.join(f'between(t,{start - MUTE_FRAME_SECONDS:.3f},{end:.3f})' for start, end in muted)
+    return [*MUTE_FRAMES, f"volume=0:enable='{inside}'"]
+
+
+def check_muted(path: Path, muted: list, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+    """Raise CopyError if any of the parts can be heard in the finished copy."""
+    if not muted or not has_sound(path, timeout):
+        return
+    samples = read_sound(path, timeout)
+    for start, end in muted:
+        part = samples[int((start + MUTE_EDGE_SECONDS) * voices.RATE):
+                       max(0, int((end - MUTE_EDGE_SECONDS) * voices.RATE))]
+        if part and max(max(part), -min(part)) > MUTE_MAX_LEVEL:
+            raise CopyError(f'the copy is not silent from {start:.2f} to {end:.2f} s')
+
+
 def _bits_per_second(max_bytes: int, seconds: float) -> int:
     """The highest video rate at which a clip of this length fits max_bytes."""
     room = max_bytes * 8 * SIZE_MARGIN / max(seconds, 1.0) - AUDIO_BITS_PER_SECOND
     return int(max(MIN_VIDEO_BITS_PER_SECOND, min(room, MAX_VIDEO_BITS_PER_SECOND)))
 
 
-def _encode(source: Path, output: Path, video_rate: int, timeout: float) -> None:
+def _encode(source: Path, output: Path, video_rate: int, timeout: float, muted: list) -> None:
     _run([
         '-y', *INPUT_LIMITS, '-i', str(source),
         # 0:V leaves out cover pictures, which some files list as video.
@@ -153,7 +219,7 @@ def _encode(source: Path, output: Path, video_rate: int, timeout: float) -> None
         '-maxrate', str(video_rate), '-bufsize', str(video_rate * 2),
         # No captions, and no SEI units: free text lives there.
         '-a53cc', '0', '-bsf:v', 'filter_units=remove_types=6',
-        '-af', ','.join(SOUND_FILTERS), '-c:a', 'aac', '-b:a', str(AUDIO_BITS_PER_SECOND),
+        '-af', ','.join([*SOUND_FILTERS, *_mute_filters(muted)]), '-c:a', 'aac', '-b:a', str(AUDIO_BITS_PER_SECOND),
         '-ac', '2', '-ar', '48000',
         '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
         '-write_tmcd', '0', '-movflags', '+faststart', '-f', 'mp4', str(output),
@@ -228,19 +294,27 @@ def check_still(path: Path) -> None:
 
 
 def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT_MAX_BYTES,
-              timeout: float = DEFAULT_TIMEOUT_SECONDS) -> dict:
-    """Write the visitor's copy and its still. Neither is left behind on failure."""
+              timeout: float = DEFAULT_TIMEOUT_SECONDS, mute: list | tuple = (), find_voices: bool = False) -> dict:
+    """Write the visitor's copy and its still. Neither is left behind on failure.
+
+    Silent in the copy are the parts in `mute`, or with find_voices those
+    where people talk.
+    """
     try:
+        muted = [list(part) for part in mute]
+        if find_voices:
+            muted = voices.find(read_sound(source, timeout)) if has_sound(source, timeout) else []
         seconds = played_seconds(source, timeout)
         rate = _bits_per_second(max_bytes, seconds)
-        _encode(source, output, rate, timeout)
+        _encode(source, output, rate, timeout, muted)
         size = output.stat().st_size
         if size > max_bytes:
-            _encode(source, output, int(rate * max_bytes / size * 0.9), timeout)
+            _encode(source, output, int(rate * max_bytes / size * 0.9), timeout, muted)
             size = output.stat().st_size
             if size > max_bytes:
                 raise CopyError(f'the copy is {size} bytes, over the limit of {max_bytes}')
         check_copy(output)
+        check_muted(output, muted, timeout)
         copy_seconds = played_seconds(output, timeout)
         if abs(copy_seconds - seconds) > MAX_LENGTH_DIFFERENCE_SECONDS:
             raise CopyError(f'the copy lasts {copy_seconds:.2f} s and the video {seconds:.2f} s')
@@ -250,16 +324,31 @@ def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT
         output.unlink(missing_ok=True)
         poster.unlink(missing_ok=True)
         raise
-    return {'size_bytes': size, 'duration_seconds': round(copy_seconds, 3), 'source_seconds': round(seconds, 3)}
+    return {'size_bytes': size, 'duration_seconds': round(copy_seconds, 3), 'source_seconds': round(seconds, 3),
+            'muted': muted}
+
+
+def _parts(text: str) -> list[list[float]]:
+    """The value of --mute."""
+    try:
+        parts = [[float(start), float(end)] for start, end in json.loads(text)]
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError('a list of [start, end] is needed') from exc
+    if not all(math.isfinite(end) and 0 <= start < end for start, end in parts):
+        raise argparse.ArgumentTypeError('each part must start at 0 or later and end after its start')
+    return parts
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='Make the copy of a video that visitors watch.')
     parser.add_argument('video', type=Path, nargs='?')
-    parser.add_argument('--check', action='store_true', help='only check that ffmpeg is installed')
+    parser.add_argument('--check', action='store_true', help='only check that ffmpeg and the voice finder work')
     parser.add_argument('--output', type=Path, help='where to write the MP4')
     parser.add_argument('--poster', type=Path, help='where to write the still (JPEG)')
     parser.add_argument('--max-bytes', type=int, default=DEFAULT_MAX_BYTES)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument('--mute-voices', action='store_true', help='make the parts silent where people talk')
+    which.add_argument('--mute', type=_parts, default=[], help='make these parts silent: [[start, end], ...]')
     parser.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT_SECONDS, help='seconds for each ffmpeg run')
     args = parser.parse_args(argv)
 
@@ -271,11 +360,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check:
             _run(['-version'], 60)
+            voices.load()
             return 0
-        result = make_copy(args.video, args.output, args.poster, args.max_bytes, args.timeout)
+        result = make_copy(args.video, args.output, args.poster, args.max_bytes, args.timeout,
+                           mute=args.mute, find_voices=args.mute_voices)
     except NoFfmpeg as exc:
         print(exc, file=sys.stderr)
         return EXIT_NO_FFMPEG
+    except voices.NoVoiceFinder as exc:
+        print(exc, file=sys.stderr)
+        return EXIT_NO_VOICE_FINDER
     except (CopyError, OSError) as exc:
         print(exc, file=sys.stderr)
         return EXIT_FAILED

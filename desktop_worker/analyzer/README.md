@@ -175,7 +175,9 @@ Useful when the worker reports an analyzer failure and you want the raw output:
 
 ```bash
 python visitor_copy.py clip.mp4 --output copy.mp4 --poster copy.jpg
-python visitor_copy.py --check      # exit code 0 when ffmpeg is installed
+python visitor_copy.py clip.mp4 --output copy.mp4 --poster copy.jpg --mute-voices
+python visitor_copy.py clip.mp4 --output copy.mp4 --poster copy.jpg --mute "[[5, 19.2]]"
+python visitor_copy.py --check      # exit code 0 when ffmpeg and the voice finder work
 ```
 
 The copy is an H.264 and AAC MP4 with one picture track and at most one sound
@@ -185,6 +187,15 @@ Before the copy is handed over, its boxes are compared with a list of those a
 player needs, its length must match the video's within 0.5 s, and it must fit
 the storage limit (`--max-bytes`, 50 MB). Otherwise the step fails and nothing
 is published. Text burned into the picture stays.
+
+With `--mute-voices` the parts where people talk are silent in the copy, with
+`--mute` the parts you name in seconds; the worker always passes one of them.
+The finished copy is decoded again, and the step fails if one of those parts can
+be heard. The printed line lists them as `muted`. `voices.py` finds the talk with
+[Silero VAD](https://github.com/snakers4/silero-vad) (code and model MIT), on the
+CPU, without a download at run time. If it is missing the exit code is 4 and there
+is no copy. It does not find all talk: see "Muted voices on NINA" in
+`eval/RESULTS.md`.
 
 It is not part of `analyze.py`: a clip gets its copy whether or not it is
 analyzed. Later changes to what visitors see or hear belong here, in
@@ -705,6 +716,9 @@ content: keep it local. Results for both are in `eval/RESULTS.md`.
 count right, wrong and missed names per sound. `tag --drives DIR` also scores a
 folder of unlabelled drives, of which `names` prints totals only. The set may
 test the model and never train or tune it.
+
+`eval/nina.py voices` measures how much of the labelled talk `voices.py` would
+mute, and how much of the other labelled sounds by mistake. The same rule holds.
 
 `eval/road_signs.py` measures `signs.py`, which reads route numbers and town
 names from road signs and names the state they point to. The analysis does not
