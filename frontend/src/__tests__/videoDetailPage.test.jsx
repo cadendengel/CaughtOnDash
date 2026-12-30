@@ -231,9 +231,11 @@ describe('VideoDetailPage', () => {
     expect(panel.classList.contains('max-[640px]:max-h-[52vh]')).toBe(true)
   })
 
-  it('lets a description of one long word wrap', () => {
-    const description = `Night_drive_${'x'.repeat(90)}`
-    renderPage({ video: { ...playable, description } })
+  it.each([
+    ['with underscores', `Night_drive_${'x'.repeat(90)}`],
+    ['of 120 letters', 'y'.repeat(120)],
+  ])('lets a description of one long word %s wrap', (_, description) => {
+    renderPage({ video: { ...playable, title: 'Short title', description } })
     expect(screen.getByText(description).classList.contains('wrap-anywhere')).toBe(true)
   })
 
