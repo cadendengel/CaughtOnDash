@@ -207,12 +207,17 @@ class MadeUpClipTests(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), before)
 
     def test_the_second_try_for_a_small_limit_is_muted_too(self):
-        with mock.patch.object(visitor_copy, '_bits_per_second', return_value=60_000), \
-                mock.patch.object(visitor_copy, '_encode', wraps=visitor_copy._encode) as encode:
-            size = self.copy(self.dirty, mute=[[1, 2]])[0]['size_bytes']
-            encode.reset_mock()
-            _, output, _ = self.copy(self.dirty, max_bytes=size - 1, mute=[[1, 2]])
-        self.assertEqual(encode.call_count, 2)
+        real, tries = visitor_copy._encode, []
+
+        def encode(source, output, *rest):
+            real(source, output, *rest)
+            tries.append(output.stat().st_size)
+            if len(tries) == 1:
+                output.write_bytes(bytes(2_000_000))   # the first try comes out too large
+
+        with mock.patch.object(visitor_copy, '_encode', encode):
+            _, output, _ = self.copy(self.dirty, max_bytes=1_000_000, mute=[[1, 2]])
+        self.assertEqual(len(tries), 2)
         self.assertLess(self.level(output, 1.05, 1.95), 0.001)
 
     def test_found_voices_are_muted_and_a_clip_without_sound_has_none(self):
