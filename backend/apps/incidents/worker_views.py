@@ -7,13 +7,16 @@ import logging
 import re
 import uuid
 
+from django.core.exceptions import ImproperlyConfigured
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from apps.incidents import plate_readings
 from apps.incidents.models import EvidenceArtifact
 from apps.incidents.services import sha256_hex
 from apps.storage import upload_private_bytes
+from apps.videos.media import media_urls
 from apps.videos.models import Video
 from apps.videos.worker_auth import worker_required
 from apps.videos.worker_services import current_analysis_run
@@ -150,3 +153,76 @@ def upload_artifact_view(request, job_id):
         metadata=_source_photo(video, request.POST.get('source_artifact_id')),
     )
     return JsonResponse({'success': True, 'artifact_id': str(artifact_id), 'sha256': digest})
+
+
+def _json_body(request) -> dict:
+    try:
+        data = json.loads(request.body)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@csrf_exempt
+@require_http_methods(['POST'])
+@worker_required
+def claim_plates_view(request):
+    """POST /api/videos/worker/plates/claim/ -- take the next clip whose owner asked for its plates."""
+    worker_id = str(_json_body(request).get('worker_id') or '').strip()[:255]
+    if not worker_id:
+        return _bad_request('worker_id is required')
+    reading = plate_readings.claim_next_reading(worker_id)
+    if reading is None:
+        return JsonResponse({'reading': None})
+    url = media_urls(reading.video, original=True)['playback_url']
+    if not url:
+        # Storage would not sign it. That says nothing about the video.
+        plate_readings.fail_reading(reading.video_id, str(reading.claim_id), 'download', count=False)
+        return JsonResponse({'success': False, 'error': 'Storage is not available'}, status=502)
+    return JsonResponse({'reading': {
+        'video_id': str(reading.video_id), 'claim_id': str(reading.claim_id), 'video_url': url}})
+
+
+@csrf_exempt
+@require_http_methods(['POST'])
+@worker_required
+def upload_plates_view(request, video_id):
+    """POST /api/videos/worker/plates/<video_id>/ -- multipart: claim_id, source_sha256, result, picture_1, ...
+
+    `result` is the result.json of plate_reader.py and picture_N shows its Nth
+    plate. No answer and no log line repeats what was sent.
+    """
+    pictures = []
+    for number in range(1, len(request.FILES) + 1):
+        upload = request.FILES.get(f'picture_{number}')
+        # Before read(), so an oversized file is never loaded into memory.
+        if upload is None or number > plate_readings.MAX_PLATES or upload.size > plate_readings.MAX_PICTURE_BYTES:
+            return _bad_request('The pictures are too many, too large or not numbered in order')
+        pictures.append(upload.read())
+    try:
+        plate_readings.accept_reading(
+            video_id, (request.POST.get('claim_id') or '').strip(), request.POST.get('result') or '', pictures,
+            source_sha256=(request.POST.get('source_sha256') or '').strip())
+    except plate_readings.ReadingRefused as exc:
+        return JsonResponse({'success': False, 'error': str(exc)}, status=409)
+    except ImproperlyConfigured:
+        logger.error('The plates of %s cannot be stored: incident encryption is not configured', video_id)
+        return JsonResponse({'success': False, 'error': 'Incident storage is not configured'}, status=503)
+    except Exception as exc:
+        logger.error('Storing the plates of %s failed: %s', video_id, type(exc).__name__)
+        return JsonResponse({'success': False, 'error': 'Could not store the result'}, status=502)
+    return JsonResponse({'success': True})
+
+
+@csrf_exempt
+@require_http_methods(['POST'])
+@worker_required
+def fail_plates_view(request, video_id):
+    """POST /api/videos/worker/plates/<video_id>/fail/ -- the plates could not be read."""
+    data = _json_body(request)
+    try:
+        status = plate_readings.fail_reading(
+            video_id, str(data.get('claim_id') or '').strip(), str(data.get('error') or ''))
+    except plate_readings.ReadingRefused as exc:
+        return JsonResponse({'success': False, 'error': str(exc)}, status=409)
+    return JsonResponse({'success': True, 'status': status})

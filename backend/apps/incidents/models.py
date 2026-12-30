@@ -203,6 +203,40 @@ class EvidenceArtifact(models.Model):
         ordering = ['t_seconds', 'created_at']
 
 
+class PlateReading(models.Model):
+    """Plates read from the clip because its owner asked, or the request for it.
+
+    Apart from EvidenceArtifact on purpose: a reading is a lead and not
+    evidence, so it is in neither the artifacts nor the evidence package. See
+    apps.incidents.plate_readings, which is the only place that changes a row.
+    """
+
+    STATUS_CHOICES = (
+        ('', 'Not asked for'),
+        ('pending', 'Waiting'),
+        ('processing', 'Being read'),
+        ('done', 'Done'),
+        ('failed', 'Failed'),
+    )
+
+    video = models.OneToOneField(Video, on_delete=models.CASCADE, related_name='plate_reading')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, blank=True, default='', db_index=True)
+    requested_by = models.CharField(max_length=255, blank=True, default='')
+    requested_at = models.DateTimeField(null=True, blank=True)
+    # New for each claim, so a worker that lost its claim cannot hand in a result.
+    claim_id = models.UUIDField(null=True, blank=True)
+    claimed_by = models.CharField(max_length=255, blank=True, default='')
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    error = models.CharField(max_length=20, blank=True, default='', help_text='A fixed code, never free text')
+    # JSON with the plates and their times. Loading it needs the encryption key.
+    result = EncryptedTextField(blank=True, default='')
+    # Every picture that may be in the evidence bucket, readable without the key
+    # so that a purge can always remove them.
+    pictures = models.JSONField(default=list, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+
 class IncidentAccessLog(models.Model):
     """Who read or changed a video's incident data, and when.
 
