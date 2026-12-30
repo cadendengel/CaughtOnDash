@@ -11,6 +11,7 @@ import numpy as np
 
 import moments
 import sounds
+import voices
 
 sys.path.insert(0, str(Path(__file__).parent / 'eval'))
 _spec = importlib.util.spec_from_file_location('nina', Path(__file__).parent / 'eval' / 'nina.py')
@@ -109,6 +110,41 @@ class NamedSoundTests(unittest.TestCase):
         self.assertEqual(result(6, 4), 'below the bar')
         self.assertEqual(result(9, 0), 'too few to judge')
         self.assertEqual(result(20, 0, videos=2), 'too few to judge')
+
+
+class VoicesTests(unittest.TestCase):
+    """How much labelled talk, and how much else, the voice finder mutes."""
+
+    def test_labels_are_split_and_sounds_beside_talk_left_out(self):
+        def label(start, end, cls):
+            return {'start': start, 'end': end, 'cls': cls}
+
+        talk, others = nina.split_talk([
+            label(10, 14, 'talking'), label(13, 16, 'talking81.358470'), label(16.5, 18, 'horn'),
+            label(30, 32, 'horn\\'), label(40, 40, 'door')])
+        self.assertEqual(talk, [[10, 16]])
+        self.assertEqual(others, {'horn': [[30, 32]]})
+
+    def test_seconds_are_counted_inside_the_muted_parts(self):
+        self.assertEqual(nina._seconds_in([[0, 10], [20, 30]], [[5, 22], [29, 40]]), 8)
+
+    def test_times_are_those_of_the_recording(self):
+        read = []
+
+        def read_audio(path, rate, start, seconds):
+            read.append((start, seconds))
+            return np.zeros(1, dtype=np.float32)
+
+        with mock.patch.object(moments, 'read_audio', read_audio), \
+                mock.patch.object(voices, 'find', return_value=[[1.0, 2.0]]):
+            muted = nina._muted_near(Path('x'), [[5, 6], [12, 13], [100, 101]], None)
+        self.assertEqual(read, [(0.0, 23), (90, 21)])
+        self.assertEqual(muted, [[1.0, 2.0], [91.0, 92.0]])
+
+    def test_the_likely_range_holds_the_share(self):
+        self.assertEqual(nina.likely_range([(1, 1), (1, 1)], rounds=100), (1.0, 1.0))
+        low, high = nina.likely_range([(9, 10), (5, 10), (10, 10)], rounds=1000)
+        self.assertTrue(0.5 <= low < 0.8 < high <= 1.0)
 
 
 if __name__ == '__main__':
