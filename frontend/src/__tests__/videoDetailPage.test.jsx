@@ -100,6 +100,12 @@ describe('VideoDetailPage', () => {
     expect(container.querySelector('video')).toBe(null)
   })
 
+  it('wraps a title that is one long word, so a phone does not scroll sideways', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, title } })
+    expect(screen.getByRole('heading', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+  })
+
   it('says that a new video is being prepared, and plays the original for its owner', () => {
     const { container, unmount } = renderPage({ video: { id: 'v1', title: 'New clip', views: 0, preparing: true } })
     expect(screen.getByText('This video is being prepared.')).toBeTruthy()
