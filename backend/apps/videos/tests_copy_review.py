@@ -134,3 +134,72 @@ class VisitorRuleTests(ReviewTestCase):
         with self.assertRaises(ValueError):
             relocate_media(video, to_private=False)
         self.assertEqual(self.storage.paths(PUBLIC), [])
+
+
+class DraftTests(ReviewTestCase):
+    def setUp(self):
+        super().setUp()
+        self.switch(True)
+
+    def test_a_finished_copy_stays_private_and_hidden(self):
+        for visibility in ('public', 'unlisted'):
+            with self.subTest(visibility):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.upload(visibility)
+                self.assert_hidden(video)
+                self.make_copy(video)
+
+                self.assertEqual((video.copy_status, video.copy_approved_at), ('ready', None))
+                self.assert_hidden(video)
+                self.assertEqual(self.storage.paths(PUBLIC), [])
+                self.assertEqual(self.storage.files[PRIVATE, video.video_object_path], base.COPY)
+                self.assertEqual(self.storage.files[PRIVATE, video.original_object_path], base.ORIGINAL)
+                for user in (OWNER, ADMIN):
+                    self.assertIn(video.original_object_path, self.detail(video, user)['playback_url'])
+
+    def test_a_draft_stays_private_through_every_change_of_visibility(self):
+        video = self.upload()
+        self.make_copy(video)
+        for visibility in ('unlisted', 'private', 'public', 'private', 'unlisted', 'public'):
+            with self.subTest(visibility):
+                self.assertEqual(self.set_visibility(video, visibility).status_code, 200)
+                self.assertEqual(self.storage.paths(PUBLIC), [])
+                self.assertTrue(video.video_object_path)
+                if visibility != 'private':
+                    self.assert_hidden(video)
+
+    def test_an_old_clip_gets_a_private_draft_and_loses_its_public_files(self):
+        for args in (('public', PUBLIC), ('unlisted', PRIVATE)):
+            with self.subTest(args):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.old_video(*args)
+                base.visitor_copies.queue_old_video(video)
+                self.make_copy(video)
+                self.assertEqual(self.storage.paths(PUBLIC), [])
+                self.assertEqual(self.storage.files[PRIVATE, f'videos/{video.id}/old #1.mp4'], base.ORIGINAL)
+                self.assert_hidden(video)
+
+    def test_a_new_copy_never_inherits_an_approval(self):
+        video = self.upload()
+        Video.objects.filter(id=video.id).update(copy_approved_at=timezone.now())
+        self.make_copy(video)
+        self.assertIsNone(video.copy_approved_at)
+        self.assert_hidden(video)
+        self.assertEqual(self.storage.paths(PUBLIC), [])
+
+    def test_switched_on_while_a_copy_is_stored(self):
+        self.switch(False)
+        video = self.upload()
+        self.claim()
+        real = self.storage.upload_bytes_to_supabase
+
+        def upload_then_switch(path, data, content_type=None):
+            self.switch(True)
+            return real(path, data, content_type)
+
+        with mock.patch.object(storage, 'upload_bytes_to_supabase', upload_then_switch):
+            self.assertEqual(self.send(video).status_code, 409)
+        self.assertEqual(self.storage.paths(PUBLIC), [])
+        self.assert_hidden(video)

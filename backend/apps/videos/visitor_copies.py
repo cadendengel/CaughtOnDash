@@ -5,6 +5,9 @@ uploaded original, which stays in the private bucket. This module keeps the
 state of that work on the video row and is the only place where an uploaded
 file and a visitor's file change places. See apps.videos.media for what the
 fields mean.
+
+While settings.REQUIRE_COPY_APPROVAL is on, a finished copy is a draft in the
+private bucket until the clip's owner approves it.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from apps.videos.media import (
     PRIVATE,
     check_fits,
     has_visitor_file,
+    held_back,
     is_private_media,
     own_public_path,
     relocate_media,
@@ -70,8 +74,13 @@ def _reset_visitor_files(video) -> None:
     video.poster_object_path = ''
 
 
-def _visitors_bucket(visibility: str) -> str:
-    return 'public' if visibility == 'public' else PRIVATE
+def _visitors_bucket(video, visibility: str | None = None) -> str:
+    """Where the visitor's files belong, now or once the clip has `visibility`.
+
+    Without original_object_path the next file here is a new copy, which nobody
+    can have approved: held_back says so.
+    """
+    return 'public' if (visibility or video.visibility) == 'public' and not held_back(video) else PRIVATE
 
 
 def set_original(video, video_path: str, poster_path: str) -> list[str]:
@@ -93,7 +102,7 @@ def set_original(video, video_path: str, poster_path: str) -> list[str]:
     video.original_object_path = video_path
     video.original_poster_path = poster_path
     _reset_visitor_files(video)
-    video.media_bucket = _visitors_bucket(video.visibility)
+    video.media_bucket = _visitors_bucket(video)
     _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
     return private
 
@@ -114,7 +123,7 @@ def set_visibility(video, visibility: str) -> None:
         if video.visibility == visibility:
             return
         visible = visibility in VISITOR_VISIBILITIES
-        to_private = _visitors_bucket(visibility) == PRIVATE
+        to_private = _visitors_bucket(video, visibility) == PRIVATE
 
         if has_visitor_file(video) and not video.original_object_path:
             relocate_media(video, to_private=True)
@@ -122,7 +131,7 @@ def set_visibility(video, visibility: str) -> None:
                 video.original_object_path = video.video_object_path
                 video.original_poster_path = video.poster_object_path
                 _reset_visitor_files(video)
-                video.media_bucket = _visitors_bucket(visibility)
+                video.media_bucket = _visitors_bucket(video, visibility)
                 _set_state(video, 'pending' if visible else '')
             # Otherwise its address is outside our storage: nothing to move or copy.
         else:
@@ -180,7 +189,7 @@ def hide_old_original(video) -> bool:
         video.original_object_path = original
         video.original_poster_path = poster
         _reset_visitor_files(video)
-        video.media_bucket = _visitors_bucket(video.visibility)
+        video.media_bucket = _visitors_bucket(video)
         video.replaced_public_paths = list(dict.fromkeys(leftover_public_paths(video) + old_public)) or None
         video.save(update_fields=[*_FILE_FIELDS, 'replaced_public_paths', 'updated_at'])
     return remove_old_public_files(video) if old_public else True
@@ -324,7 +333,7 @@ def _keep_original_privately(source: str, poster: str, source_sha256: str) -> tu
 
 
 def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str, source_sha256: str) -> str:
-    """Store a finished copy and show it to visitors. Returns the new state.
+    """Store a finished copy, for visitors or as a draft for its owner. Returns the new state.
 
     Raises CopyRefused when the request does not fit, and any other error when
     storage failed. Until the row is saved, visitors keep what they had; then
@@ -336,14 +345,16 @@ def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str
     _check_files(copy, still, sha256)
     _check_source(video, source_sha256)
 
-    public = _visitors_bucket(video.visibility) == 'public'
+    # Nobody has seen this copy yet, whatever was approved before it.
+    video.copy_approved_at = None
+    public = _visitors_bucket(video) == 'public'
     started_from = {name: getattr(video, name) for name in _FILE_FIELDS}
     prefix = '' if public else 'videos/'
     name = uuid.uuid4().hex
     copy_path = f'{prefix}{video.id}/copy-{name}.mp4'
     still_path = f'{prefix}{video.id}/copy-{name}.jpg'
     new = {
-        'media_bucket': _visitors_bucket(video.visibility),
+        'media_bucket': _visitors_bucket(video),
         'video_object_path': copy_path,
         'poster_object_path': still_path,
         'playback_url': storage.public_object_url(storage.SUPABASE_BUCKET, copy_path) if public else '',
@@ -380,14 +391,15 @@ def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str
 
         with transaction.atomic():
             video = _claimed(video_id, worker_id)
-            if (_visitors_bucket(video.visibility) != new['media_bucket']
+            video.copy_approved_at = None
+            if (_visitors_bucket(video) != new['media_bucket']
                     or {name: getattr(video, name) for name in _FILE_FIELDS} != started_from):
                 raise CopyRefused('The video changed while its copy was being made')
             for field, value in new.items():
                 setattr(video, field, value)
             # 'cleanup' until the old files are gone, so a stop right here is noticed.
             _set_state(video, 'cleanup' if old_public else 'ready')
-            video.save(update_fields=[*_FILE_FIELDS, *_COPY_FIELDS, 'updated_at'])
+            video.save(update_fields=[*_FILE_FIELDS, *_COPY_FIELDS, 'copy_approved_at', 'updated_at'])
     except Exception:
         _delete_quietly(stored, private=not public)
         raise
