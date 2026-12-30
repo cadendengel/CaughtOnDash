@@ -12,7 +12,7 @@ from apps.accounts.auth import admin_required
 from apps.incidents.services import photos_for_worker
 from apps.videos.media import media_urls, media_urls_for_many
 from apps.videos.models import AnalysisRun, Video, Worker
-from apps.videos.visitor_copies import CopyRefused, accept_copy, claim_next_copy, fail_copy
+from apps.videos.visitor_copies import CopyRefused, accept_copy, claim_next_copy, fail_copy, stored_areas
 from apps.videos.worker_auth import worker_required
 from apps.videos.worker_serializers import (
     WorkerStatusSerializer,
@@ -563,11 +563,16 @@ def claim_copy_view(request):
         # Storage would not sign it. That says nothing about the video.
         fail_copy(video.id, worker_id, 'The original could not be opened.', count=False)
         return JsonResponse({'error': 'Storage is not available'}, status=502)
-    return JsonResponse({'copy': {
+    answer = {
         'video_id': str(video.id),
         'video_url': url,
         'max_bytes': settings.MAX_UPLOAD_BYTES,
-    }})
+    }
+    # The version was read with the claim: if the areas change after it, the copy is refused.
+    areas = stored_areas(video)
+    if areas is not None or settings.REQUIRE_COPY_APPROVAL:
+        answer.update(areas=areas, areas_version=video.blur_version)
+    return JsonResponse({'copy': answer})
 
 
 @csrf_exempt
@@ -590,6 +595,8 @@ def upload_copy_view(request, video_id):
             still.read(),
             sha256=(request.POST.get('sha256') or '').strip(),
             source_sha256=(request.POST.get('source_sha256') or '').strip(),
+            areas_version=(request.POST.get('areas_version') or '').strip(),
+            areas=request.POST.get('areas'),
         )
     except CopyRefused as exc:
         return JsonResponse({'success': False, 'error': str(exc)}, status=409)

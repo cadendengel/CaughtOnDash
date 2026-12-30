@@ -596,3 +596,116 @@ class DeleteTests(OwnerTestCase):
             self.assertEqual(self.storage.files, {})
         video.delete()
         self.assertFalse(BlurAreas.objects.exists())
+
+
+class WorkerTests(OwnerTestCase):
+    FOUND = {**FRAME, 'fps': 30.0, 'areas': [AREA]}
+
+    def test_the_claim_names_the_areas_and_their_version(self):
+        video = self.upload()
+        claim = self.claim()
+        self.assertEqual((claim['areas'], claim['areas_version']), (None, video.blur_version))
+        self.change(video)
+        claim = self.claim()
+        self.assertEqual((claim['areas'], claim['areas_version']), ({**FRAME, 'areas': [AREA]}, video.blur_version))
+
+    def test_with_the_setting_off_the_claim_is_as_before_unless_areas_are_set(self):
+        video = self.upload()
+        self.switch(False)
+        self.assertEqual(set(self.claim()), {'video_id', 'video_url', 'max_bytes'})
+        self.switch(True)
+        self.change(video)
+        self.switch(False)
+        self.assertEqual(self.claim()['areas']['areas'], [AREA])
+
+    def test_a_copy_for_other_areas_is_refused_whatever_the_setting_says(self):
+        video = self.upload()
+        self.change(video)
+        old = video.blur_version
+        self.change(video, [])
+        self.claim()
+        files = dict(self.storage.files)
+        for on in (True, False):
+            self.switch(on)
+            for fields in ({}, {'areas_version': ''}, {'areas_version': old}, {'areas_version': 'x'}):
+                with self.subTest(on=on, fields=fields):
+                    self.assertEqual(self.send(video, **fields).status_code, 409)
+        self.assertEqual(self.storage.files, files)
+        self.assertEqual(self.send(video, areas_version=video.blur_version).status_code, 200)
+
+    def test_a_version_sent_without_stored_areas_must_match_too(self):
+        video = self.upload()
+        self.claim()
+        self.assertEqual(self.send(video, areas_version=video.blur_version + 1).status_code, 409)
+        self.assertEqual(self.send(video, areas_version=video.blur_version).status_code, 200)
+
+    def test_what_the_worker_found_is_stored_with_the_draft(self):
+        video = self.upload()
+        version = self.claim()['areas_version']
+        self.assertEqual(self.send(video, areas_version=version, areas=json.dumps(self.FOUND)).status_code, 200)
+        answer = self.review(video)
+        self.assertEqual((answer['state'], answer['areas'], answer['version']), ('to_approve', [AREA], version + 1))
+        self.assertEqual(self.approve(video).status_code, 200)
+        self.assert_shown(video)
+
+    def test_found_areas_never_replace_stored_ones(self):
+        video = self.upload()
+        self.change(video, [])
+        self.claim()
+        response = self.send(video, areas_version=video.blur_version, areas=json.dumps(self.FOUND))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.review(video)['areas'], [])
+
+    def test_found_areas_in_a_wrong_format_are_refused(self):
+        video = self.upload()
+        self.claim()
+        for areas in ('', '{', '[]', 'null', json.dumps({**self.FOUND, 'width': 0}),
+                      json.dumps({**self.FOUND, 'areas': [{**AREA, 'end': float('nan')}]})):
+            with self.subTest(areas):
+                self.assertEqual(self.send(video, areas=areas).status_code, 409)
+        self.assertFalse(BlurAreas.objects.exists())
+        self.assertEqual(video.copy_status, 'processing')
+
+    def test_found_areas_are_ignored_while_the_setting_is_off(self):
+        self.switch(False)
+        video = self.upload()
+        self.claim()
+        self.assertEqual(self.send(video, areas='{').status_code, 200)
+        self.assertFalse(BlurAreas.objects.exists())
+        self.assert_shown(video)
+
+    def test_the_longest_list_fits_in_the_hand_over(self):
+        video = self.upload()
+        self.claim()
+        area = {'start': 1234.567, 'end': 1234.767, 'box': [3810.5, 2110.5, 3839.5, 2159.5], 'kind': 'plate'}
+        found = {'width': 3840, 'height': 2160, 'fps': 29.97, 'areas': [area] * 20_000}
+        self.assertEqual(self.send(video, areas=json.dumps(found)).status_code, 200)
+        self.assertEqual(len(BlurAreas.objects.get().areas), 20_000)
+
+    def test_a_clip_that_changes_while_its_copy_is_stored_does_not_get_it(self):
+        def areas_changed(video):
+            self.change(video)
+
+        def file_replaced(video):  # the same name, so the same path
+            self.upload(video=video)
+
+        for change in (areas_changed, file_replaced):
+            with self.subTest(change.__name__):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.upload()
+                self.claim()
+                real, changed = self.storage.upload_private_bytes, []
+
+                def upload_then_change(path, data, content_type=None, *, bucket=None):
+                    if '/copy-' in path and not changed:
+                        changed.append(path)
+                        change(video)
+                        self.assertIsNotNone(self.claim())  # the same worker holds the clip again
+                    return real(path, data, content_type, bucket=bucket)
+
+                with mock.patch.object(storage, 'upload_private_bytes', upload_then_change):
+                    self.assertEqual(self.send(video).status_code, 409)
+                self.assertEqual(video.video_object_path, '')
+                self.assertFalse([path for path in self.storage.paths(PRIVATE) if '/copy-' in path])
+                self.assert_hidden(video)

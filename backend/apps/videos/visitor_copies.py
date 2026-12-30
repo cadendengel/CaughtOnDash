@@ -12,6 +12,7 @@ private bucket until the clip's owner approves it.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import re
@@ -315,6 +316,33 @@ def _check_source(video, source_sha256: str) -> None:
         raise CopyRefused('The copy was not made from the uploaded file')
 
 
+def _check_version(video, areas_version: str) -> None:
+    """Refuse a copy that was not made for the areas stored now, whatever the setting says.
+
+    A worker that knows nothing of areas sends no version. Its copy is fine
+    only while no areas are set.
+    """
+    if not areas_version and not BlurAreas.objects.filter(video=video).exists():
+        return
+    if areas_version != str(video.blur_version):
+        raise CopyRefused('The copy was not made for the areas to blur that are set now')
+
+
+def _found_areas(video, areas: str | None) -> dict | None:
+    """What the worker found and blurred by itself, checked, or None when there is nothing to store."""
+    if areas is None or not settings.REQUIRE_COPY_APPROVAL:
+        return None
+    if BlurAreas.objects.filter(video=video).exists():
+        raise CopyRefused('The areas to blur are already set')
+    try:
+        sent = json.loads(areas)
+        if not isinstance(sent, dict):
+            raise AreasInvalid('areas must be an object.')
+        return validate_areas(sent.get('width'), sent.get('height'), sent.get('areas'))
+    except ValueError as exc:
+        raise CopyRefused(f'areas: {exc}') from exc
+
+
 def _delete_quietly(paths: list[str], private: bool) -> bool:
     try:
         if private:
@@ -360,18 +388,28 @@ def _keep_original_privately(source: str, poster: str, source_sha256: str) -> tu
     return target, 'videos/' + poster
 
 
-def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str, source_sha256: str) -> str:
+def accept_copy(
+    video_id, worker_id: str, copy: bytes, still: bytes, sha256: str, source_sha256: str,
+    areas_version: str = '', areas: str | None = None,
+) -> str:
     """Store a finished copy, for visitors or as a draft for its owner. Returns the new state.
 
     Raises CopyRefused when the request does not fit, and any other error when
     storage failed. Until the row is saved, visitors keep what they had; then
     the old public files are removed. The original is never changed: an old
     public one is copied to the private bucket and compared before that.
+
+    areas_version is the one the claim named. areas (JSON as
+    analyzer/blur_areas.py writes it) is what the worker blurred in a clip
+    whose areas were never set; it is stored with the copy.
     """
     with transaction.atomic():
         video = _claimed(video_id, worker_id)
     _check_files(copy, still, sha256)
     _check_source(video, source_sha256)
+    _check_version(video, areas_version)
+    found = _found_areas(video, areas)
+    started_version = video.blur_version
 
     # Nobody has seen this copy yet, whatever was approved before it.
     video.copy_approved_at = None
@@ -420,14 +458,19 @@ def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str
         with transaction.atomic():
             video = _claimed(video_id, worker_id)
             video.copy_approved_at = None
+            _check_version(video, areas_version)
             if (_visitors_bucket(video) != new['media_bucket']
+                    or video.blur_version != started_version
                     or {name: getattr(video, name) for name in _FILE_FIELDS} != started_from):
                 raise CopyRefused('The video changed while its copy was being made')
             for field, value in new.items():
                 setattr(video, field, value)
             # 'cleanup' until the old files are gone, so a stop right here is noticed.
             _set_state(video, 'cleanup' if old_public else 'ready')
-            video.save(update_fields=[*_FILE_FIELDS, *_COPY_FIELDS, 'copy_approved_at', 'updated_at'])
+            if found is not None:
+                BlurAreas.objects.create(video=video, **found)
+                video.blur_version += 1
+            video.save(update_fields=[*_FILE_FIELDS, *_COPY_FIELDS, *_REVIEW_FIELDS, 'updated_at'])
     except Exception:
         _delete_quietly(stored, private=not public)
         raise
