@@ -215,6 +215,13 @@ describe('VideoDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Working...' }).disabled).toBe(true)
   })
 
+  // jsdom does no layout, so this only guards the class that lets the title wrap.
+  it('lets a one-word title break instead of widening the page', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, title } })
+    expect(screen.getByRole('heading', { level: 2, name: title }).classList.contains('wrap-anywhere')).toBe(true)
+  })
+
   it('keeps the narrow-screen player and comments panel limits', () => {
     const { container } = renderPage({ video: playable })
     const video = container.querySelector('video')
