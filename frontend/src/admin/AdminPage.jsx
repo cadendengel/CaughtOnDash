@@ -115,9 +115,9 @@ export function AdminPage({
 
               <div className={VIDEO_META}>
                 <span>{post.duration_seconds ? `${post.duration_seconds}s` : 'Duration unavailable'}</span>
-                <span>{post.views || 0} views</span>
-                <span>{post.likes_count || 0} likes</span>
-                <span>{post.comments_count || 0} comments</span>
+                <span>{post.views || 0} view{post.views === 1 ? '' : 's'}</span>
+                <span>{post.likes_count || 0} like{post.likes_count === 1 ? '' : 's'}</span>
+                <span>{post.comments_count || 0} comment{post.comments_count === 1 ? '' : 's'}</span>
               </div>
 
               <div className={`${ACTION_ROW} mt-0`}>
