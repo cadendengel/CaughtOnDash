@@ -1,6 +1,7 @@
 """Make the copy of a clip that visitors watch, and its still picture.
 
     python visitor_copy.py <video> --output copy.mp4 --poster copy.jpg [--max-bytes N]
+                           [--areas areas.json]
     python visitor_copy.py --check
 
 The copy holds one picture track and at most one sound track, and nothing
@@ -14,6 +15,10 @@ This is the one place where the copy is made. A later change to what visitors
 see or hear belongs in PICTURE_FILTERS or SOUND_FILTERS; the still is taken
 from the finished copy, so it follows by itself.
 
+With --areas the places in that list, as blur_areas.py writes it, are blurred
+for as long as the list says. A list that cannot be read or drawn fails the
+step: a copy without its blur is never left behind. The video is only read.
+
 It is separate from analyze.py on purpose: it needs none of its packages, and
 a clip gets its copy whether or not it is ever analyzed. ffmpeg comes from the
 imageio-ffmpeg package and runs as a program of its own. It is not put on
@@ -26,12 +31,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import struct
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from typing import Iterable, Iterator
 
 # What a stored file may weigh (MAX_UPLOAD_BYTES in the backend).
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
@@ -55,6 +63,16 @@ EXIT_NO_FFMPEG = 3
 PICTURE_FILTERS = ['sidedata=mode=delete', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p']
 # Fills gaps and a late start with silence, so sound stays with the picture.
 SOUND_FILTERS = ['aresample=async=1:first_pts=0']
+
+# The blur: the picture is reduced to this many cells along its longer side, and
+# the listed areas show that. A plate 400 of 1920 pixels wide is under 7 cells.
+BLUR_CELLS = 32
+# The mask that says where to blur: one cell for this many pixels, and this many
+# masks a second. An area is widened to whole cells and whole masks.
+MASK_CELL = 8
+MASKS_PER_SECOND = 10
+# Frame times are rounded in the file, so an area counts for a moment longer.
+MASK_TIME_MARGIN = 0.02
 
 # Only a local file in a common video container is opened: a playlist could
 # name other files or addresses to read.
@@ -93,15 +111,18 @@ def ffmpeg_path() -> str:
         raise NoFfmpeg('ffmpeg is not installed: pip install -r requirements.txt') from exc
 
 
-def _run(arguments: list[str], timeout: float) -> str:
-    """Run ffmpeg and return its stdout; CopyError when it fails."""
+def _run(arguments: list[str], timeout: float, feed: Iterable[bytes] | None = None) -> str:
+    """Run ffmpeg and return its stdout; CopyError when it fails. `feed` is written to its stdin."""
     # Below normal priority: an analysis may be running on this PC.
     flags = 0
     if os.name == 'nt':
         flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
     command = [ffmpeg_path(), '-hide_banner', '-nostdin', '-loglevel', 'error', *arguments]
     try:
-        done = subprocess.run(command, capture_output=True, timeout=timeout, check=False, creationflags=flags)
+        if feed is None:
+            done = subprocess.run(command, capture_output=True, timeout=timeout, check=False, creationflags=flags)
+        else:
+            done = _run_fed(command, timeout, flags, feed)
     except subprocess.TimeoutExpired as exc:
         raise CopyError(f'ffmpeg did not finish within {timeout:.0f} seconds') from exc
     except OSError as exc:
@@ -110,6 +131,45 @@ def _run(arguments: list[str], timeout: float) -> str:
         lines = done.stderr.decode('utf-8', 'replace').strip().splitlines()
         raise CopyError(f'ffmpeg failed: {lines[-1][:300] if lines else done.returncode}')
     return done.stdout.decode('utf-8', 'replace')
+
+
+def _run_fed(command: list[str], timeout: float, flags: int, feed: Iterable[bytes]) -> subprocess.CompletedProcess:
+    """subprocess.run that writes `feed` to stdin piece by piece while it reads the output."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               creationflags=flags)
+    # Taken from the process, because communicate() would close it at once.
+    pipe, process.stdin = process.stdin, None
+    failures: list[Exception] = []
+
+    def write() -> None:
+        try:
+            for piece in feed:
+                try:
+                    pipe.write(piece)
+                except OSError:
+                    break  # ffmpeg stopped reading: it is done, or its exit code says why
+        except Exception as exc:
+            failures.append(exc)
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except BaseException:
+        process.kill()
+        process.communicate()
+        raise
+    finally:
+        writer.join()
+    if failures:
+        # ffmpeg goes on with the last mask it got, so its exit code would not tell.
+        raise CopyError(f'the areas to blur could not be drawn: {failures[0]!r}') from failures[0]
+    return subprocess.CompletedProcess(command, process.returncode, out, err)
 
 
 def played_seconds(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> float:
@@ -142,13 +202,107 @@ def _bits_per_second(max_bytes: int, seconds: float) -> int:
     return int(max(MIN_VIDEO_BITS_PER_SECOND, min(room, MAX_VIDEO_BITS_PER_SECOND)))
 
 
-def _encode(source: Path, output: Path, video_rate: int, timeout: float) -> None:
+def read_areas(path: Path) -> dict:
+    """The list in `path`, in the format of blur_areas.py and the backend; CopyError when it is damaged."""
+    def number(value) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f'{value!r} is not a number')
+        return value
+
+    try:
+        found = json.loads(path.read_text(encoding='utf-8'))
+        width, height = number(found['width']), number(found['height'])
+        areas = []
+        if not isinstance(found['areas'], list):
+            raise ValueError('areas is not a list')
+        for area in found['areas']:
+            start, end = number(area['start']), number(area['end'])
+            x1, y1, x2, y2 = box = [number(value) for value in area['box']]
+            if not (0 <= start < end and 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+                raise ValueError(f'{area} is not inside the video')
+            areas.append({'start': start, 'end': end, 'box': box})
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        raise CopyError(f'the list of areas to blur is damaged: {str(exc)[:200]}') from exc
+    return {'width': width, 'height': height, 'areas': areas}
+
+
+def _copy_dimensions(source: Path, timeout: float) -> tuple[int, int]:
+    """Width and height of the copy: after turning the picture and cutting an odd edge."""
+    out = _run([
+        *INPUT_LIMITS, '-i', str(source), '-map', '0:V:0', '-vf', ','.join(PICTURE_FILTERS),
+        '-frames:v', '1', '-f', 'framecrc', '-',
+    ], timeout)
+    size = re.search(r'^#dimensions 0: (\d+)x(\d+)', out, re.MULTILINE)
+    if not size:
+        raise CopyError('the size of the video could not be read')
+    return int(size[1]), int(size[2])
+
+
+def _mask_size(width: int, height: int) -> tuple[int, int]:
+    return -(-width // MASK_CELL), -(-height // MASK_CELL)
+
+
+def _masks(blur: dict, columns: int, rows: int, seconds: float) -> Iterator[bytes]:
+    """One grey picture for each tenth of a second, white where the copy is blurred.
+
+    Mask i shows every area that is there at any time while it does. The masks
+    run on for a second after the clip, so that ffmpeg never waits for one.
+    """
+    across, down = columns / blur['width'], rows / blur['height']
+    starting: dict[int, list] = {}
+    for area in blur['areas']:
+        first = max(0, math.floor((area['start'] - MASK_TIME_MARGIN) * MASKS_PER_SECOND))
+        last = math.floor((area['end'] + MASK_TIME_MARGIN) * MASKS_PER_SECOND)
+        x1, y1, x2, y2 = area['box']
+        starting.setdefault(first, []).append((
+            last, math.floor(x1 * across), math.floor(y1 * down),
+            min(columns, math.ceil(x2 * across)), min(rows, math.ceil(y2 * down))))
+
+    shown: list = []
+    mask = bytes(columns * rows)
+    for index in range(math.ceil((seconds + 1) * MASKS_PER_SECOND)):
+        now = [area for area in shown if area[0] >= index] + starting.get(index, [])
+        if now != shown:
+            shown = now
+            drawn = bytearray(columns * rows)
+            for _last, left, top, right, bottom in shown:
+                line = b'\xff' * (right - left)
+                for row in range(top, bottom):
+                    drawn[row * columns + left:row * columns + right] = line
+            mask = bytes(drawn)
+        yield mask
+
+
+def _blur_graph(width: int, height: int) -> str:
+    """The picture filters, then a coarse version of the picture laid over it where the mask is white."""
+    longer = max(width, height)
+    cells = f'{max(1, round(width * BLUR_CELLS / longer))}:{max(1, round(height * BLUR_CELLS / longer))}'
+    return (
+        f"[0:V:0]{','.join(PICTURE_FILTERS)},split=2[sharp][copy];"
+        f'[copy]scale={cells}:flags=area,scale={width}:{height}:flags=bilinear[coarse];'
+        f'[1:v]scale={width}:{height}:flags=neighbor,format=gray[mask];'
+        '[coarse][mask]alphamerge[patches];'
+        # shortest: without it the copy gets extra frames while masks are left.
+        '[sharp][patches]overlay=format=yuv420:shortest=1,format=yuv420p[v]')
+
+
+def _encode(source: Path, output: Path, video_rate: int, timeout: float,
+            blur: dict | None = None, seconds: float = 0.0) -> None:
+    """Write the copy, with the areas of `blur` blurred in a clip that is `seconds` long."""
+    # 0:V leaves out cover pictures, which some files list as video.
+    masks, mask_input, track, filters = None, [], '0:V:0', ['-vf', ','.join(PICTURE_FILTERS)]
+    if blur and blur['areas']:
+        width, height = _copy_dimensions(source, timeout)
+        columns, rows = _mask_size(width, height)
+        masks = _masks(blur, columns, rows, seconds)
+        mask_input = ['-f', 'rawvideo', '-pixel_format', 'gray', '-video_size', f'{columns}x{rows}',
+                      '-framerate', str(MASKS_PER_SECOND), '-i', 'pipe:0']
+        track, filters = '[v]', ['-filter_complex', _blur_graph(width, height)]
     _run([
-        '-y', *INPUT_LIMITS, '-i', str(source),
-        # 0:V leaves out cover pictures, which some files list as video.
-        '-map', '0:V:0', '-map', '0:a:0?', '-dn', '-sn',
+        '-y', *INPUT_LIMITS, '-i', str(source), *mask_input,
+        '-map', track, '-map', '0:a:0?', '-dn', '-sn',
         '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
-        '-vf', ','.join(PICTURE_FILTERS), '-fps_mode', 'passthrough',
+        *filters, '-fps_mode', 'passthrough',
         '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
         '-maxrate', str(video_rate), '-bufsize', str(video_rate * 2),
         # No captions, and no SEI units: free text lives there.
@@ -157,7 +311,7 @@ def _encode(source: Path, output: Path, video_rate: int, timeout: float) -> None
         '-ac', '2', '-ar', '48000',
         '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
         '-write_tmcd', '0', '-movflags', '+faststart', '-f', 'mp4', str(output),
-    ], timeout)
+    ], timeout, masks)
 
 
 def _still(copy: Path, poster: Path, seconds: float, timeout: float) -> None:
@@ -228,15 +382,19 @@ def check_still(path: Path) -> None:
 
 
 def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT_MAX_BYTES,
-              timeout: float = DEFAULT_TIMEOUT_SECONDS) -> dict:
-    """Write the visitor's copy and its still. Neither is left behind on failure."""
+              timeout: float = DEFAULT_TIMEOUT_SECONDS, areas: Path | None = None) -> dict:
+    """Write the visitor's copy and its still. Neither is left behind on failure.
+
+    `areas` is a file with the areas to blur in both.
+    """
     try:
+        blur = read_areas(areas) if areas else None
         seconds = played_seconds(source, timeout)
         rate = _bits_per_second(max_bytes, seconds)
-        _encode(source, output, rate, timeout)
+        _encode(source, output, rate, timeout, blur, seconds)
         size = output.stat().st_size
         if size > max_bytes:
-            _encode(source, output, int(rate * max_bytes / size * 0.9), timeout)
+            _encode(source, output, int(rate * max_bytes / size * 0.9), timeout, blur, seconds)
             size = output.stat().st_size
             if size > max_bytes:
                 raise CopyError(f'the copy is {size} bytes, over the limit of {max_bytes}')
@@ -260,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--output', type=Path, help='where to write the MP4')
     parser.add_argument('--poster', type=Path, help='where to write the still (JPEG)')
     parser.add_argument('--max-bytes', type=int, default=DEFAULT_MAX_BYTES)
+    parser.add_argument('--areas', type=Path, help='blur the areas in this file (JSON as blur_areas.py writes it)')
     parser.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT_SECONDS, help='seconds for each ffmpeg run')
     args = parser.parse_args(argv)
 
@@ -272,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.check:
             _run(['-version'], 60)
             return 0
-        result = make_copy(args.video, args.output, args.poster, args.max_bytes, args.timeout)
+        result = make_copy(args.video, args.output, args.poster, args.max_bytes, args.timeout, args.areas)
     except NoFfmpeg as exc:
         print(exc, file=sys.stderr)
         return EXIT_NO_FFMPEG

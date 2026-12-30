@@ -8,9 +8,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 import visitor_copy
 
@@ -83,6 +86,43 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(visitor_copy._bits_per_second(50_000_000, 5), visitor_copy.MAX_VIDEO_BITS_PER_SECOND)
         rate = visitor_copy._bits_per_second(50_000_000, 300)
         self.assertLess((rate + visitor_copy.AUDIO_BITS_PER_SECOND) * 300 / 8, 50_000_000)
+
+    def test_a_damaged_list_is_refused(self):
+        area = {'start': 0, 'end': 1, 'box': [0, 0, 8, 8], 'kind': 'face'}
+        good = {'width': 64, 'height': 48, 'areas': [area]}
+        self.path.write_text(json.dumps(good))
+        self.assertEqual(len(visitor_copy.read_areas(self.path)['areas']), 1)
+        for change in ({'width': 0}, {'width': '64'}, {'areas': None}, {'areas': {}}, {'areas': ''}, {'areas': ['x']},
+                       {'areas': [{**area, 'end': 0}]}, {'areas': [{**area, 'start': float('nan')}]},
+                       {'areas': [{**area, 'box': [0, 0, 65, 8]}]}, {'areas': [{**area, 'box': [0, 0, 8]}]},
+                       {'areas': [{'box': area['box']}]}):
+            self.path.write_text(json.dumps({**good, **change}))
+            with self.subTest(change), self.assertRaises(visitor_copy.CopyError):
+                visitor_copy.read_areas(self.path)
+        for text in ('', '[]', 'null', '{'):
+            self.path.write_text(text)
+            with self.subTest(text), self.assertRaises(visitor_copy.CopyError):
+                visitor_copy.read_areas(self.path)
+
+    def test_masks_cover_whole_cells_and_all_of_an_areas_time(self):
+        blur = {'width': 32, 'height': 16, 'areas': [
+            {'start': 0.35, 'end': 0.5, 'box': [9, 0, 15, 7]},
+            {'start': 0.0, 'end': 0.05, 'box': [16, 8, 32, 16]}, {'start': 0.0, 'end': 9, 'box': [24, 8, 25, 9]}]}
+        masks = list(visitor_copy._masks(blur, 4, 2, 1.0))
+        self.assertEqual(len(masks), 20)
+        self.assertEqual({len(mask) for mask in masks}, {8})
+        self.assertEqual([i for i, mask in enumerate(masks) if mask[1]], [3, 4, 5])
+        self.assertEqual([i for i, mask in enumerate(masks) if mask[6]], [0])
+        self.assertTrue(all(mask[7] == 255 for mask in masks))
+        self.assertFalse(any(mask[0] or mask[2] or mask[4] for mask in masks))
+
+    def test_a_list_of_the_largest_size_is_drawn_quickly(self):
+        blur = {'width': 1920, 'height': 1080, 'areas': [
+            {'start': i / 70, 'end': i / 70 + 0.2, 'box': [i % 1800, i % 1000, i % 1800 + 60, i % 1000 + 30]}
+            for i in range(20_000)]}
+        started = time.monotonic()
+        self.assertEqual(sum(1 for _ in visitor_copy._masks(blur, 240, 135, 300)), 3010)
+        self.assertLess(time.monotonic() - started, 20)
 
     def test_without_ffmpeg_the_exit_code_says_so(self):
         with mock.patch.object(visitor_copy, 'ffmpeg_path', side_effect=visitor_copy.NoFfmpeg('none')), \
@@ -184,6 +224,125 @@ class MadeUpClipTests(unittest.TestCase):
         with mock.patch.object(visitor_copy, 'check_still', side_effect=visitor_copy.CopyError('x')), \
                 self.assertRaises(visitor_copy.CopyError):
             self.copy(self.dirty)
+        self.assertFalse((self.folder / 'copy.mp4').exists())
+        self.assertFalse((self.folder / 'copy.jpg').exists())
+
+    # --- Blurred areas ---
+
+    def pattern(self, name, size='320x180', filters='', extra=()):
+        """A clip of fine black and white squares, with sound: only a blur makes any of it grey."""
+        path = self.folder / name
+        squares = f"nullsrc=size={size}:rate=15:duration=3,geq=lum='255*mod(floor(X/4)+floor(Y/4),2)':cb=128:cr=128"
+        self.ffmpeg('-f', 'lavfi', '-i', squares + filters, *self.sound(),
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', *extra, str(path))
+        return path
+
+    def areas(self, *areas, width=320, height=180):
+        path = self.folder / 'areas.json'
+        path.write_text(json.dumps({'width': width, 'height': height, 'areas': [
+            {'start': start, 'end': end, 'box': box, 'kind': 'plate'} for start, end, box in areas]}))
+        return path
+
+    def frames(self, path, width, height):
+        """(time, brightness) of every picture of a finished copy or still."""
+        times = subprocess.run([FFMPEG, '-loglevel', 'error', '-i', str(path), '-map', '0:v', '-c', 'copy',
+                                '-f', 'framecrc', '-'], capture_output=True, text=True, check=True).stdout
+        unit = next(line for line in times.splitlines() if line.startswith('#tb 0')).split(': ')[1].split('/')
+        shown = sorted(int(line.split(',')[2]) * int(unit[0]) / int(unit[1])
+                       for line in times.splitlines() if not line.startswith('#'))
+        raw = subprocess.run([FFMPEG, '-loglevel', 'error', '-i', str(path), '-map', '0:v', '-fps_mode', 'passthrough',
+                              '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], capture_output=True, check=True).stdout
+        pictures = np.frombuffer(raw, np.uint8).reshape(-1, height, width).astype(int)
+        self.assertEqual(len(shown), len(pictures))
+        return list(zip(shown, pictures))
+
+    @staticmethod
+    def blurred(picture, box):
+        x1, y1, x2, y2 = box
+        part = picture[y1:y2, x1:x2]
+        return part.max() - part.min() < 60
+
+    def test_the_listed_areas_are_blurred_in_the_copy_and_its_still(self):
+        source = self.pattern('squares.mp4')
+        before = hashlib.sha256(source.read_bytes()).digest()
+        early, late, always, clear = (40, 40, 88, 64), (200, 100, 264, 140), (0, 160, 40, 180), (120, 20, 180, 80)
+        areas = self.areas((0, 1.5, early), (1.5, 3, late), (0, 60, always))
+        plain = [time for time, _ in self.frames(self.copy(source)[1], 320, 180)]
+
+        result, output, poster = self.copy(source, areas=areas)
+
+        frames = self.frames(output, 320, 180)
+        self.assertEqual([time for time, _ in frames], plain)
+        self.assertAlmostEqual(result['duration_seconds'], 3.0, delta=0.1)
+        for time_, picture in frames:
+            with self.subTest(time_):
+                self.assertTrue(self.blurred(picture, always))
+                self.assertFalse(self.blurred(picture, clear))
+                self.assertTrue(self.blurred(picture, early) or time_ > 1.5)
+                self.assertFalse(self.blurred(picture, early) and time_ > 1.7)
+                self.assertTrue(self.blurred(picture, late) or time_ < 1.5)
+                self.assertFalse(self.blurred(picture, late) and time_ < 1.3)
+        [(_, still)] = self.frames(poster, 320, 180)
+        self.assertTrue(self.blurred(still, early) and self.blurred(still, always))
+        self.assertFalse(self.blurred(still, late) or self.blurred(still, clear))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), before)
+
+    def test_the_blur_is_in_the_right_place_whatever_the_clip(self):
+        squares = self.pattern('plain.mp4')
+        turned = self.folder / 'turned-squares.mp4'
+        self.ffmpeg('-display_rotation', '90', '-i', str(squares), '-c', 'copy', str(turned))
+        hdr = self.pattern('hdr-squares.mp4', extra=[
+            '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1', '-x265-params',
+            'log-level=0:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=1000,400:master-display='
+            'G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)'])
+        odd = self.pattern('odd.mkv', size='323x181', extra=['-pix_fmt', 'yuv444p'])
+        uneven = self.pattern('uneven.mp4', filters=",select='not(between(n,10,22))+0',setpts='PTS+0.4/TB'",
+                              extra=['-fps_mode', 'vfr'])
+        cases = [(squares, 320, 180), (turned, 180, 320), (hdr, 320, 180), (odd, 322, 180), (uneven, 320, 180)]
+        for source, width, height in cases:
+            with self.subTest(source.name):
+                # The list has another size than the copy: it is twice as large.
+                box = (width - 80, 40, width - 24, 72)
+                areas = self.areas((1, 2, [2 * value for value in box]), width=2 * width, height=2 * height)
+                plain = [time for time, _ in self.frames(self.copy(source)[1], width, height)]
+                frames = self.frames(self.copy(source, areas=areas)[1], width, height)
+                self.assertEqual([time for time, _ in frames], plain)
+                states = {self.blurred(picture, box) for time, picture in frames if 1 <= time <= 2}
+                self.assertEqual(states, {True})
+                self.assertFalse(any(self.blurred(picture, box) for time, picture in frames if not 0.8 < time < 2.2))
+                self.assertFalse(any(self.blurred(picture, (24, height - 72, 80, height - 40)) for _, picture in frames))
+
+    def test_a_smaller_second_try_is_blurred_too(self):
+        source, box = self.pattern('noise.mp4', filters=',noise=alls=40:allf=t'), (40, 40, 104, 88)
+        areas = self.areas((0, 3, box))
+        size = self.copy(source, areas=areas)[0]['size_bytes']
+        with mock.patch.object(visitor_copy, '_bits_per_second', return_value=size * 4 // 3), \
+                mock.patch.object(visitor_copy, '_encode', wraps=visitor_copy._encode) as encode:
+            _, output, _ = self.copy(source, areas=areas, max_bytes=int(size * 0.6))
+        self.assertEqual(encode.call_count, 2)
+        self.assertTrue(all(self.blurred(picture, box) for _, picture in self.frames(output, 320, 180)))
+
+    def test_an_empty_list_gives_the_same_copy_as_none(self):
+        _, output, _ = self.copy(self.dirty)
+        plain = output.read_bytes()
+        self.copy(self.dirty, areas=self.areas())
+        self.assertEqual(output.read_bytes(), plain)
+
+    def test_a_blur_that_fails_leaves_no_copy(self):
+        def stops_early(*_arguments):
+            yield bytes(40 * 23)
+            raise RuntimeError('the mask broke')
+
+        source = self.pattern('squares.mp4')
+        areas = self.areas((0, 3, (40, 40, 88, 64)))
+        with mock.patch.object(visitor_copy, '_masks', stops_early), \
+                self.assertRaisesRegex(visitor_copy.CopyError, 'the mask broke'):
+            self.copy(source, areas=areas)
+        areas.write_text('{"areas": 1}')
+        with self.assertRaisesRegex(visitor_copy.CopyError, 'damaged'):
+            self.copy(source, areas=areas)
+        with self.assertRaises(OSError):
+            self.copy(source, areas=self.folder / 'missing.json')
         self.assertFalse((self.folder / 'copy.mp4').exists())
         self.assertFalse((self.folder / 'copy.jpg').exists())
 
