@@ -227,13 +227,14 @@ Only `--find-areas` needs it, and it needs an NVIDIA GPU:
 
 1. Make a virtualenv of its own and install `requirements-blur.txt` as its first
    lines say.
-2. Download the two models by hand into one folder outside the repo, under these
-   names, and check their SHA-256:
+2. Download the models by hand into one folder outside the repo, under these
+   names, and check their SHA-256. The last one only reads plates (see below):
 
    | File | From | SHA-256 | License |
    |---|---|---|---|
    | `centerface_bnmerged.onnx` | [Star-Clouds/CenterFace](https://github.com/Star-Clouds/CenterFace), `models/onnx/` at commit `b82ec0c4844e89fd5a0305986aed9bdf33c72585` | `09189deaaf8646c5c51a68447e3c744ea1e211798155d4728c20507b9f5aefbc` | MIT |
    | `plate_tinylens.onnx` | [tinylens/license-plate-detector-base](https://huggingface.co/tinylens/license-plate-detector-base), `onnx/model.onnx` at revision `ed709402b28728add4d6a39d64850ad4ba4b4865` | `7d39a2fb552c5c36f61af8c8618a74a77ea058dca48b38612d784389e1fd50e0` | Apache-2.0 |
+   | `cct_s_v2_global.onnx` | [ankandrew/fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr), release `arg-plates` | `384bbbd2cea3ef54761d3df70822ef3a349ee1a112aeafddbe0e3ba06bc6e47b` | MIT ([issue 97](https://github.com/ankandrew/fast-plate-ocr/issues/97)) |
 
 3. Try it on a clip with the second command above.
 4. For the worker, set `BlurPython`, `BlurModels` and `BlurCudaLibraries` in
@@ -242,6 +243,22 @@ Only `--find-areas` needs it, and it needs an NVIDIA GPU:
 It is not part of `analyze.py`: a clip gets its copy whether or not it is
 analyzed. Later changes to what visitors see or hear belong here, in
 `PICTURE_FILTERS` and `SOUND_FILTERS`.
+
+## Reading plates (optional)
+
+`plate_reader.py` reads the license plates in one clip, as a lead for its owner. It
+uses the virtualenv and the models folder of the blur tool, but not the face model:
+
+```bash
+python plate_reader.py clip.mp4 --models ~/datasets/blur/models --output out/ \
+    --cuda-libraries C:/path/to/torch/lib
+python plate_reader.py --check --models ~/datasets/blur/models --cuda-libraries C:/path/to/torch/lib
+```
+
+It writes `result.json` and one picture for each reading: at most the 10 clearest
+plates, with "?" for each character in doubt. It prints a count and never a reading.
+Exit code 3 means that a model or a package is missing. `analyze.py` does not call it.
+`eval/plate_trial.py` measures it; the numbers are in `eval/RESULTS.md`.
 
 ## Protocol
 
