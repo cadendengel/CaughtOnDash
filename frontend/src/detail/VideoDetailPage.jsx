@@ -125,7 +125,7 @@ export function VideoDetailPage({
           <span className={AUTHOR_NAME}>{getDisplayName(video)}</span>
           <span className={AUTHOR_HANDLE}>@{getHandle(video)}</span>
         </div>
-        <h2>{video.title}</h2>
+        <h2 className="wrap-anywhere">{video.title}</h2>
       </div>
 
       <AnalysisStatus post={video} />
