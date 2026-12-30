@@ -195,6 +195,18 @@ class Video(models.Model):
         blank=True,
         help_text="Public files of a replaced upload not known to be deleted; never sent to clients",
     )
+    # Set only for the copy the visitor fields name now: a new copy, new areas
+    # or a new upload clears it. Not approval_status, which is about analysis.
+    copy_approved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the owner approved the current copy for visitors",
+    )
+    blur_version = models.PositiveIntegerField(
+        default=0,
+        db_default=0,
+        help_text="Raised whenever the areas to blur, or the file they belong to, change",
+    )
     duration_seconds = models.IntegerField(
         default=0,
         help_text="Video duration in seconds",
@@ -470,6 +482,34 @@ class Video(models.Model):
 
     def set_tags(self, tags, default_source='user'):
         self.tags = normalize_video_tags(tags, default_source=default_source)
+
+
+class BlurAreas(models.Model):
+    """The areas of a clip to blur in the copy made for visitors.
+
+    A table of its own because a clip can have thousands of areas, and the feed
+    and search load every column of Video. No row means the areas were never
+    set; an empty list means that nothing is to be blurred.
+    """
+
+    video = models.OneToOneField(
+        Video,
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name="blur_areas",
+        help_text="The clip these areas belong to",
+    )
+    width = models.PositiveIntegerField(help_text="Width of the frame the boxes refer to, in pixels")
+    height = models.PositiveIntegerField(help_text="Height of the frame the boxes refer to, in pixels")
+    areas = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of {start, end, box: [x1, y1, x2, y2], kind}; seconds and pixels",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Blur areas of {self.video_id}"
 
 
 class AnalysisRun(models.Model):
