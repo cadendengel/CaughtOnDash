@@ -209,6 +209,12 @@ describe('VideoDetailPage', () => {
     expect(panel.classList.contains('max-[640px]:max-h-[52vh]')).toBe(true)
   })
 
+  it('lets a description of one long word wrap', () => {
+    const description = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, description } })
+    expect(screen.getByText(description).classList.contains('wrap-anywhere')).toBe(true)
+  })
+
   it('renders comments through CommentNode and wires the comment form', () => {
     const comments = fakeComments({
       commentsByPostId: { v1: [{ id: 'c1', text: 'Great dashcam', username: 'alice', likes_count: 0 }] },
