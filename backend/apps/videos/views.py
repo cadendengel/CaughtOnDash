@@ -50,7 +50,16 @@ from apps.incidents.services import record_upload, sounds_for
 from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_private_bytes
 from apps.videos.cleanup import delete_video_storage
 from apps.videos.media import media_urls
-from apps.videos.visitor_copies import UPLOAD_FIELDS, remove_replaced, set_original, set_visibility
+from apps.videos.visitor_copies import (
+    UPLOAD_FIELDS,
+    can_mute,
+    clean_voice_choice,
+    remove_replaced,
+    set_original,
+    set_visibility,
+    set_voices,
+    voices_for,
+)
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
 
@@ -469,9 +478,10 @@ def video_detail_view(request, video_id):
         comments_count=VideoComment.objects.filter(video_id=video_uuid).count(),
     )
     video_data['shares_count'] = 0
-    # Only here: the feed, search and the live updates never carry the sounds.
-    video_data['sounds'] = sounds_for(
-        video, full=_can_view_private(current_clerk_user_id, video.owner_clerk_user_id))
+    # Only here: the feed, search and the live updates never carry these.
+    full = _can_view_private(current_clerk_user_id, video.owner_clerk_user_id)
+    video_data['sounds'] = sounds_for(video, full=full)
+    video_data['voices'] = voices_for(video, full=full)
 
     return JsonResponse(response_envelope('video', {'video': video_data}), status=200)
 
@@ -1073,6 +1083,15 @@ def video_update_delete_view(request, video_id):
             if share_sounds and not (sounds_for(video, full=True) or {}).get('items'):
                 return JsonResponse({'detail': 'This video has no list of sounds to show.'}, status=400)
 
+        voices = None
+        if 'voices' in payload:
+            try:
+                voices = clean_voice_choice(payload['voices'])
+            except ValueError as exc:
+                return JsonResponse({'detail': str(exc)}, status=400)
+            if not can_mute(video):
+                return JsonResponse({'detail': 'The sound of this video cannot be changed here.'}, status=409)
+
         if 'visibility' in payload:
             visibility = str(payload['visibility']).strip()
             if visibility not in dict(Video.VISIBILITY_CHOICES):
@@ -1105,8 +1124,12 @@ def video_update_delete_view(request, video_id):
             video.save(update_fields=updated_fields)
         if share_sounds is not None:
             EvidenceRecord.objects.filter(video=video).update(sounds_shared=share_sounds)
+        if voices is not None:
+            set_voices(video, voices)
 
-        return JsonResponse(response_envelope('video', {'video': video.to_dict(for_owner=True)}), status=200)
+        video_data = video.to_dict(for_owner=True)
+        video_data['voices'] = voices_for(video, full=True)
+        return JsonResponse(response_envelope('video', {'video': video_data}), status=200)
 
     # DELETE - soft delete
     video.deleted_at = timezone.now()

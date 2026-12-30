@@ -83,7 +83,7 @@ class KeySetTests(EndpointMixin, TestCase):
     def test_detail_keys(self):
         item = self.detail(self.video)
 
-        self.assertEqual(set(item), self.to_dict_keys | AUTHOR_AND_ENGAGEMENT_KEYS | {'shares_count', 'sounds'})
+        self.assertEqual(set(item), self.to_dict_keys | AUTHOR_AND_ENGAGEMENT_KEYS | {'shares_count', 'sounds', 'voices'})
         self.assertIsNone(item['sounds'])
         self.assertEqual(item['shares_count'], 0)
 

@@ -169,12 +169,13 @@ class CopyTestCase(TestCase):
             HTTP_AUTHORIZATION=f'Bearer {TOKEN}')
 
     def claim(self, worker=WORKER):
-        return self.worker('claim/', {'worker_id': worker}).json()['copy']
+        return self.worker('claim/', {'worker_id': worker, 'mutes_voices': True}).json()['copy']
 
     def send(self, video, worker=WORKER, copy=COPY, still=STILL, **fields):
         body = {
             'worker_id': worker, 'sha256': sha256(copy), 'source_sha256': sha256(ORIGINAL),
             'file': SimpleUploadedFile('copy.mp4', copy), 'poster': SimpleUploadedFile('copy.jpg', still),
+            'muted': '[]',
         }
         body.update(fields)
         response = self.client.post(
@@ -182,9 +183,9 @@ class CopyTestCase(TestCase):
         video.refresh_from_db()
         return response
 
-    def make_copy(self, video):
+    def make_copy(self, video, **fields):
         self.assertEqual(self.claim()['video_id'], str(video.id))
-        response = self.send(video)
+        response = self.send(video, **fields)
         self.assertEqual(response.status_code, 200, response.content)
 
     def assert_only_copies_are_public(self):
@@ -338,7 +339,7 @@ class HandOverTests(CopyTestCase):
     def test_storage_being_down_does_not_use_up_an_attempt(self):
         video = self.upload()
         self.storage.refuse = {'sign'}
-        self.assertEqual(self.worker('claim/', {'worker_id': WORKER}).status_code, 502)
+        self.assertEqual(self.worker('claim/', {'worker_id': WORKER, 'mutes_voices': True}).status_code, 502)
         video.refresh_from_db()
         self.assertEqual((video.copy_status, video.copy_attempts), ('pending', 0))
 
@@ -440,6 +441,222 @@ class VisibilityTests(CopyTestCase):
         video = self.old_video('private', PRIVATE)
         with self.assertRaises(ValueError):
             relocate_media(video, to_private=False)
+
+
+class MutedVoicesTests(CopyTestCase):
+    FOUND = [[5.0, 19.2], [30.0, 31.5]]
+
+    def choose(self, video, user=OWNER, **voices):
+        response = self.client.patch(
+            f'/api/videos/{video.id}/manage/', data=json.dumps({'voices': voices}),
+            content_type='application/json', HTTP_X_CLERK_USER_ID=user)
+        video.refresh_from_db()
+        return response
+
+    def part(self, start, end, muted=True):
+        return {'start': start, 'end': end, 'muted': muted}
+
+    def muted_clip(self, visibility='public'):
+        video = self.upload(visibility)
+        self.make_copy(video, muted=json.dumps(self.FOUND))
+        return video
+
+    def test_the_worker_finds_the_voices_of_a_new_clip_and_the_page_gets_the_times(self):
+        video = self.upload()
+        self.assertEqual(self.detail(video, OWNER)['voices'], {'choice': None, 'muted': None, 'state': 'waiting'})
+        self.assertIsNone(self.detail(video)['voices'])
+        self.assertEqual(self.claim()['voices'], {'find': True})
+        self.assertEqual(self.send(video, muted=json.dumps(self.FOUND)).status_code, 200)
+
+        for user in (None, STRANGER):
+            answers = self.visitor_answers(video, user)
+            self.assertEqual(answers['detail']['voices'], {'muted': self.FOUND})
+            for where in ('feed', 'search'):
+                self.assertNotIn('voices', answers[where])
+                self.assertNotIn('19.2', json.dumps(answers[where]))
+        for user in (OWNER, ADMIN):
+            self.assertEqual(self.detail(video, user)['voices'], {
+                'choice': {'off': False, 'parts': [self.part(5.0, 19.2), self.part(30.0, 31.5)]},
+                'muted': self.FOUND, 'state': 'ready'})
+
+    def test_a_clip_without_voices_says_nothing_to_visitors(self):
+        video = self.upload()
+        self.make_copy(video)
+        self.assertIsNone(self.detail(video)['voices'])
+        self.assertEqual(self.detail(video, OWNER)['voices']['muted'], [])
+
+    def test_a_worker_that_cannot_mute_gets_no_work(self):
+        video = self.upload()
+        for body in ({}, {'mutes_voices': False}, {'mutes_voices': 'true'}):
+            answer = self.worker('claim/', {'worker_id': WORKER, **body})
+            self.assertEqual((answer.status_code, answer.json()), (200, {'copy': None}))
+        video.refresh_from_db()
+        self.assertEqual((video.copy_status, video.copy_attempts), ('pending', 0))
+
+    def test_a_changed_part_gives_a_new_copy_and_the_old_one_is_deleted(self):
+        for visibility, bucket in (('public', PUBLIC), ('unlisted', PRIVATE)):
+            with self.subTest(visibility):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.muted_clip(visibility)
+                old = [path for path in self.storage.paths(bucket) if '/copy-' in path]
+                parts = [self.part(30, 31.5), self.part(5, 19.2, False), self.part(10, 12)]
+
+                answer = self.choose(video, off=False, parts=parts)
+
+                self.assertEqual(answer.status_code, 200)
+                self.assertEqual(answer.json()['video']['voices']['state'], 'waiting')
+                self.assertEqual(self.detail(video)['voices'], {'muted': self.FOUND}, 'the old copy still plays')
+                self.assertIn(old[1], self.detail(video)['playback_url'])
+
+                self.assertEqual(self.claim()['voices'], {'mute': [[10.0, 12.0], [30.0, 31.5]]})
+                self.assertEqual(self.send(video, muted='[[10, 12], [30, 31.5]]').status_code, 200)
+
+                left = [path for path in self.storage.paths(bucket) if '/copy-' in path]
+                self.assertEqual(len(left), 2)
+                self.assertFalse(set(left) & set(old))
+                self.assertEqual(self.storage.files[PRIVATE, video.original_object_path], ORIGINAL)
+                self.assertEqual(self.detail(video)['voices'], {'muted': [[10, 12], [30, 31.5]]})
+                self.assertEqual(len(video.voice_choice['parts']), 3, 'the unmuted part can be muted again')
+                self.assertIsNone(video.replaced_public_paths)
+
+    def test_an_old_copy_that_storage_does_not_delete_stays_noted(self):
+        video = self.muted_clip()
+        old = self.storage.paths(PUBLIC)
+        self.choose(video, off=True, parts=None)
+        self.claim()
+        self.storage.refuse = {'delete'}
+        self.assertEqual(self.send(video).json()['copy_status'], 'ready')
+        self.assertEqual(sorted(video.replaced_public_paths), old)
+
+        self.storage.refuse = set()
+        call_command('queue_visitor_copies', '--apply', stdout=StringIO())
+        self.assertFalse(set(self.storage.paths(PUBLIC)) & set(old))
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 2)
+
+    def test_off_and_on_again(self):
+        video = self.muted_clip()
+        parts = video.voice_choice['parts']
+        self.choose(video, off=True, parts=parts)
+        self.assertEqual(self.claim()['voices'], {'mute': []})
+        self.send(video)
+        self.assertIsNone(self.detail(video)['voices'])
+        self.choose(video, off=False, parts=parts)
+        self.assertEqual(self.claim()['voices'], {'mute': self.FOUND})
+
+    def test_a_choice_taken_back_needs_no_new_copy(self):
+        video = self.muted_clip()
+        parts = video.voice_choice['parts']
+        self.choose(video, off=True, parts=parts)
+        self.choose(video, off=False, parts=parts)
+        self.assertEqual(video.copy_status, 'ready')
+        self.assertIsNone(self.claim())
+
+    def test_a_copy_under_way_is_refused_when_the_owner_changes_the_parts(self):
+        video = self.muted_clip()
+        self.choose(video, off=True, parts=None)
+        self.claim()
+        self.choose(video, off=False, parts=[self.part(1, 2)])
+        self.assertEqual(self.send(video).status_code, 409)
+        self.claim()
+        for muted in ('[]', '[[1, 3]]', '', 'x', '{}', '[1]', '[[2, 1]]', '[[NaN, 2]]', '[["1", 2]]'):
+            with self.subTest(muted):
+                self.assertEqual(self.send(video, muted=muted).status_code, 409)
+        self.assertEqual(video.copy_muted, self.FOUND)
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 2)
+        self.assertEqual(self.send(video, muted='[[1, 2]]').status_code, 200)
+
+    def test_only_the_owner_changes_them_and_nonsense_saves_nothing(self):
+        video = self.muted_clip()
+        before = video.voice_choice
+        for user in (STRANGER, ADMIN):
+            self.assertEqual(self.choose(video, user=user, off=True, parts=None).status_code, 403)
+        good = self.part(1, 2)
+        bad = [{}, {'off': 1}, {'off': False, 'parts': 'x'}, {'off': False, 'parts': [good] * 201}] + [
+            {'off': False, 'parts': [part]} for part in (
+                1, {}, {**good, 'muted': 1}, {**good, 'start': 2}, {**good, 'start': -1}, {**good, 'end': '2'},
+                {**good, 'end': True}, {**good, 'end': 10 ** 400}, {**good, 'end': float('nan')},
+                {**good, 'end': float('inf')}, {**good, 'start': None})]
+        for voices in bad:
+            with self.subTest(str(voices)[:80]):
+                self.assertEqual(self.choose(video, **voices).status_code, 400)
+        response = self.client.patch(
+            f'/api/videos/{video.id}/manage/', data=json.dumps({'voices': None, 'visibility': 'private'}),
+            content_type='application/json', HTTP_X_CLERK_USER_ID=OWNER)
+        self.assertEqual(response.status_code, 400)
+        video.refresh_from_db()
+        self.assertEqual((video.voice_choice, video.visibility, video.copy_status), (before, 'public', 'ready'))
+
+    def test_a_change_while_the_clip_is_private_counts_when_it_is_shown_again(self):
+        video = self.muted_clip()
+        self.set_visibility(video, 'private')
+        self.choose(video, off=False, parts=[self.part(1, 2)])
+        self.assertEqual((video.copy_status, video.copy_muted), ('', None))
+        self.assertFalse([path for _, path in self.storage.files if '/copy-' in path])
+        self.assertIsNone(self.claim())
+        self.set_visibility(video, 'public')
+        self.assertTrue(self.detail(video)['preparing'])
+        self.assertEqual(self.claim()['voices'], {'mute': [[1, 2]]})
+
+    def test_a_new_file_starts_without_the_old_choice(self):
+        video = self.muted_clip()
+        self.upload(video=video, name='other.mp4')
+        self.assertEqual((video.voice_choice, video.copy_muted), (None, None))
+        self.assertEqual(self.claim()['voices'], {'find': True})
+
+    def test_a_copy_from_before_this_stays_until_the_owner_turns_muting_on(self):
+        video = self.muted_clip()
+        Video.objects.filter(id=video.id).update(voice_choice=None, copy_muted=None)
+        self.assertIsNone(self.detail(video)['voices'])
+        self.assertIsNone(self.claim())
+        self.choose(video, off=False, parts=None)
+        self.assertEqual(self.claim()['voices'], {'find': True})
+
+    def test_an_old_clip_keeps_its_original_when_the_choice_changes(self):
+        for visibility, bucket in (('public', PUBLIC), ('unlisted', PRIVATE), ('private', PRIVATE)):
+            with self.subTest(visibility):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.old_video(visibility, bucket)
+                before = dict(self.storage.files)
+                self.assertEqual(self.choose(video, off=False, parts=None).status_code, 200)
+                self.assertEqual(self.storage.files, before)
+                self.assertEqual(video.copy_status, '' if visibility == 'private' else 'pending')
+                if visibility != 'private':
+                    self.make_copy(video, muted='[[1, 2]]')
+                    self.assertEqual(self.storage.files[PRIVATE, video.original_object_path], ORIGINAL)
+                    self.assert_only_copies_are_public()
+
+    def test_old_files_still_to_delete_are_not_forgotten(self):
+        video = self.old_video()
+        visitor_copies.queue_old_video(video)
+        self.claim()
+        self.storage.refuse = {'delete'}
+        self.send(video)
+        self.assertEqual(video.copy_status, 'cleanup')
+        self.choose(video, off=False, parts=[self.part(1, 2)])
+        self.assertIn(f'{video.id}/old #1.mp4', video.replaced_public_paths)
+        self.storage.refuse = set()
+        self.make_copy(video, muted='[[1, 2]]')
+        self.assert_only_copies_are_public()
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 2)
+
+    def test_a_file_outside_our_storage_answers_409(self):
+        video = Video.objects.create(
+            owner_clerk_user_id=OWNER, status='ready', playback_url='http://localhost/x.mp4')
+        self.assertEqual(self.choose(video, off=True, parts=None).status_code, 409)
+        self.assertIsNone(video.voice_choice)
+
+    def test_changed_copies_come_after_clips_nobody_can_watch_and_before_old_ones(self):
+        old = self.old_video()
+        visitor_copies.queue_old_video(old)
+        changed = self.upload()
+        Video.objects.filter(id=old.id).update(copy_status='')
+        self.make_copy(changed)
+        visitor_copies.queue_old_video(Video.objects.get(id=old.id))
+        self.choose(changed, off=False, parts=[self.part(1, 2)])
+        new = self.upload()
+        self.assertEqual([self.claim()['video_id'] for _ in range(3)], [str(v.id) for v in (new, changed, old)])
 
 
 class OldClipTests(CopyTestCase):

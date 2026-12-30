@@ -9,6 +9,7 @@ fields mean.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import uuid
 from datetime import timedelta
@@ -42,11 +43,15 @@ RETRY_AFTER = timedelta(minutes=10)
 MAX_ATTEMPTS = 3
 MAX_STILL_BYTES = 5 * 1024 * 1024
 MAX_ERROR_LENGTH = 1000
+# The worker joins the parts it finds until they are no more than this.
+MAX_MUTED_PARTS = 200
+MAX_PART_SECONDS = 24 * 3600
 
 _FILE_FIELDS = [
     'original_object_path', 'original_poster_path', 'media_bucket', 'video_object_path',
     'poster_object_path', 'playback_url', 'thumbnail_url',
 ]
+_VOICE_FIELDS = ['voice_choice', 'copy_muted']
 _COPY_FIELDS = ['copy_status', 'copy_claimed_by', 'copy_claimed_at', 'copy_attempts', 'copy_error']
 
 
@@ -70,8 +75,125 @@ def _reset_visitor_files(video) -> None:
     video.poster_object_path = ''
 
 
+def _clean_part(start, end) -> list[float]:
+    """[start, end] in hundredths of a second; ValueError when it is no part of a clip."""
+    for value in (start, end):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= MAX_PART_SECONDS:
+            raise ValueError('Each part needs a start and an end in seconds.')
+    start, end = round(float(start), 2), round(float(end), 2)
+    if start >= end:
+        raise ValueError('Each part must end after it starts.')
+    return [start, end]
+
+
+def _clean_list(parts) -> list:
+    if not isinstance(parts, list) or len(parts) > MAX_MUTED_PARTS:
+        raise ValueError(f'parts must be a list of at most {MAX_MUTED_PARTS}.')
+    return parts
+
+
+def clean_voice_choice(value) -> dict:
+    """The owner's choice as it is stored; ValueError when it does not make sense."""
+    if not isinstance(value, dict) or not isinstance(value.get('off'), bool):
+        raise ValueError('voices needs "off", true or false.')
+    if value.get('parts') is None:
+        return {'off': value['off'], 'parts': None}
+    parts = []
+    for part in _clean_list(value['parts']):
+        if not isinstance(part, dict) or not isinstance(part.get('muted'), bool):
+            raise ValueError('Each part needs "muted", true or false.')
+        start, end = _clean_part(part.get('start'), part.get('end'))
+        parts.append({'start': start, 'end': end, 'muted': part['muted']})
+    return {'off': value['off'], 'parts': sorted(parts, key=lambda part: (part['start'], part['end']))}
+
+
+def wanted_mutes(video) -> list | None:
+    """The parts the next copy must be silent in; None when the worker is to find them."""
+    choice = video.voice_choice or {}
+    if choice.get('off'):
+        return []
+    if choice.get('parts') is None:
+        return None
+    return [[part['start'], part['end']] for part in choice['parts'] if part['muted']]
+
+
+def _muted_by_worker(video, text: str) -> list:
+    """What the worker says is silent in its copy; CopyRefused unless it is what was asked for."""
+    try:
+        muted = [_clean_part(start, end) for start, end in _clean_list(json.loads(text or ''))]
+    except (TypeError, ValueError) as exc:
+        raise CopyRefused('muted must list the silent parts') from exc
+    wanted = wanted_mutes(video)
+    if wanted is not None and muted != wanted:
+        raise CopyRefused('Other parts are to be silent')
+    return muted
+
+
+def voices_for(video, *, full: bool) -> dict | None:
+    """What the clip's page says about muted voices.
+
+    Visitors get only the times that are silent in the copy they hear, and
+    None when there are none. The owner and the admins (full) get everything.
+    """
+    if not full:
+        return {'muted': video.copy_muted} if video.copy_muted else None
+    states = {'pending': 'waiting', 'processing': 'waiting', 'ready': 'ready', 'cleanup': 'ready', 'failed': 'failed'}
+    return {
+        'choice': video.voice_choice,
+        'muted': video.copy_muted,
+        'state': states.get(video.copy_status, ''),
+    }
+
+
 def _visitors_bucket(visibility: str) -> str:
     return 'public' if visibility == 'public' else PRIVATE
+
+
+def _copy_paths(video) -> tuple[list[str], list[str]]:
+    """(public, private) paths of the clip's copy; none on an old row, whose files are the original."""
+    if not video.original_object_path:
+        return [], []
+    if is_private_media(video):
+        return [], [path for path in (video.video_object_path, video.poster_object_path) if path]
+    urls = (video.playback_url, video.thumbnail_url)
+    return [path for path in map(own_public_path, urls) if path], []
+
+
+def can_mute(video) -> bool:
+    """False when the clip has no file in our storage to make a copy from."""
+    if video.original_object_path:
+        return True
+    return bool(video.video_object_path if is_private_media(video) else own_public_path(video.playback_url))
+
+
+def set_voices(video, choice: dict) -> None:
+    """Save the owner's choice, and ask for a new copy if visitors would hear a difference.
+
+    `choice` comes from clean_voice_choice. Visitors keep the copy they have
+    until the new one is accepted. A copy being made right now is refused.
+    """
+    dropped = []
+    with transaction.atomic():
+        video.refresh_from_db(from_queryset=Video.objects.select_for_update())
+        video.voice_choice = choice
+        # Leaving 'cleanup' would forget which old files are still to be deleted.
+        video.replaced_public_paths = leftover_public_paths(video) or None
+        wanted = wanted_mutes(video)
+        if has_visitor_file(video) and wanted is not None and wanted == video.copy_muted:
+            _set_state(video, 'ready')
+        elif video.visibility in VISITOR_VISIBILITIES:
+            _set_state(video, 'pending')
+        else:
+            # Nobody hears it now: the next copy is made when the clip is shown.
+            if video.original_object_path:
+                public, dropped = _copy_paths(video)
+                video.replaced_public_paths = [*(video.replaced_public_paths or []), *public] or None
+                _reset_visitor_files(video)
+                video.copy_muted = None
+            _set_state(video, '')
+        video.save(update_fields=[
+            *_FILE_FIELDS, *_COPY_FIELDS, *_VOICE_FIELDS, 'replaced_public_paths', 'updated_at'])
+    remove_replaced(video, dropped)
 
 
 def set_original(video, video_path: str, poster_path: str) -> list[str]:
@@ -90,6 +212,9 @@ def set_original(video, video_path: str, poster_path: str) -> list[str]:
     if video.original_object_path and is_private_media(video):
         private = [path for path in (video.video_object_path, video.poster_object_path) if path]
     video.replaced_public_paths = list(dict.fromkeys(public)) or None
+    # The times belong to the replaced file.
+    video.voice_choice = None
+    video.copy_muted = None
     video.original_object_path = video_path
     video.original_poster_path = poster_path
     _reset_visitor_files(video)
@@ -98,7 +223,7 @@ def set_original(video, video_path: str, poster_path: str) -> list[str]:
     return private
 
 
-UPLOAD_FIELDS = [*_FILE_FIELDS, *_COPY_FIELDS, 'replaced_public_paths']
+UPLOAD_FIELDS = [*_FILE_FIELDS, *_COPY_FIELDS, *_VOICE_FIELDS, 'replaced_public_paths']
 
 
 def set_visibility(video, visibility: str) -> None:
@@ -146,9 +271,7 @@ def queue_old_video(video) -> bool:
 
 def shows_old_original(video) -> bool:
     """True while visitors are still sent the file uploaded before copies existed."""
-    if video.original_object_path:
-        return False
-    return bool(video.video_object_path if is_private_media(video) else own_public_path(video.playback_url))
+    return not video.original_object_path and can_mute(video)
 
 
 def hide_old_original(video) -> bool:
@@ -196,8 +319,8 @@ def shown_to_visitors():
 def claim_next_copy(worker_id: str, now=None) -> Video | None:
     """Give the worker the next video that needs a copy, or None.
 
-    Clips that visitors cannot watch yet come before those that still play
-    from their old file. A claim that ran out is given again; after
+    Clips that visitors cannot watch yet come first, then those whose muted
+    parts changed, then those that still play from their old file. A claim that ran out is given again; after
     MAX_ATTEMPTS the video is marked failed instead.
     """
     now = now or timezone.now()
@@ -218,7 +341,10 @@ def claim_next_copy(worker_id: str, now=None) -> Video | None:
                 | Q(copy_status='pending', copy_claimed_at__isnull=True)
                 | Q(copy_status='pending', copy_claimed_at__lt=now - RETRY_AFTER))
             .order_by(
-                Case(When(original_object_path='', then=Value(1)), default=Value(0), output_field=IntegerField()),
+                Case(
+                    When(original_object_path='', then=Value(2)),
+                    When(playback_url='', video_object_path='', then=Value(0)),
+                    default=Value(1), output_field=IntegerField()),
                 'created_at',
             )
             .first()
@@ -298,7 +424,8 @@ def remove_replaced(video, private: list[str]) -> None:
     """
     if leftover_public_paths(video):
         remove_old_public_files(video)
-    _delete_quietly(private, private=True)
+    if private:
+        _delete_quietly(private, private=True)
 
 
 def _keep_original_privately(source: str, poster: str, source_sha256: str) -> tuple[str, str]:
@@ -323,18 +450,21 @@ def _keep_original_privately(source: str, poster: str, source_sha256: str) -> tu
     return target, 'videos/' + poster
 
 
-def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str, source_sha256: str) -> str:
+def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str, source_sha256: str,
+                muted: str) -> str:
     """Store a finished copy and show it to visitors. Returns the new state.
 
     Raises CopyRefused when the request does not fit, and any other error when
-    storage failed. Until the row is saved, visitors keep what they had; then
-    the old public files are removed. The original is never changed: an old
+    storage failed. `muted` is JSON: the parts that are silent in this copy.
+    Until the row is saved, visitors keep what they had; then the old public
+    files, or the copy this one replaces, are removed. The original is never changed: an old
     public one is copied to the private bucket and compared before that.
     """
     with transaction.atomic():
         video = _claimed(video_id, worker_id)
     _check_files(copy, still, sha256)
     _check_source(video, source_sha256)
+    _muted_by_worker(video, muted)
 
     public = _visitors_bucket(video.visibility) == 'public'
     started_from = {name: getattr(video, name) for name in _FILE_FIELDS}
@@ -383,17 +513,28 @@ def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str
             if (_visitors_bucket(video.visibility) != new['media_bucket']
                     or {name: getattr(video, name) for name in _FILE_FIELDS} != started_from):
                 raise CopyRefused('The video changed while its copy was being made')
+            video.copy_muted = _muted_by_worker(video, muted)
+            if wanted_mutes(video) is None:
+                video.voice_choice = {'off': False, 'parts': [
+                    {'start': start, 'end': end, 'muted': True} for start, end in video.copy_muted]}
+            replaced_public, replaced_private = _copy_paths(video)
+            if replaced_public:
+                video.replaced_public_paths = list(dict.fromkeys(
+                    [*(video.replaced_public_paths or []), *replaced_public]))
             for field, value in new.items():
                 setattr(video, field, value)
             # 'cleanup' until the old files are gone, so a stop right here is noticed.
             _set_state(video, 'cleanup' if old_public else 'ready')
-            video.save(update_fields=[*_FILE_FIELDS, *_COPY_FIELDS, 'updated_at'])
+            video.save(update_fields=[
+                *_FILE_FIELDS, *_COPY_FIELDS, *_VOICE_FIELDS, 'replaced_public_paths', 'updated_at'])
     except Exception:
         _delete_quietly(stored, private=not public)
         raise
 
-    if old_public:
+    if old_public or replaced_public:
         remove_old_public_files(video)
+    if replaced_private:
+        _delete_quietly(replaced_private, private=True)
     return video.copy_status
 
 

@@ -12,7 +12,7 @@ from apps.accounts.auth import admin_required
 from apps.incidents.services import photos_for_worker
 from apps.videos.media import media_urls, media_urls_for_many
 from apps.videos.models import AnalysisRun, Video, Worker
-from apps.videos.visitor_copies import CopyRefused, accept_copy, claim_next_copy, fail_copy
+from apps.videos.visitor_copies import CopyRefused, accept_copy, claim_next_copy, fail_copy, wanted_mutes
 from apps.videos.worker_auth import worker_required
 from apps.videos.worker_serializers import (
     WorkerStatusSerializer,
@@ -554,6 +554,10 @@ def claim_copy_view(request):
     if not worker_id:
         return JsonResponse({'error': 'worker_id is required'}, status=400)
 
+    # A worker from before voices were muted would publish what people say.
+    if data.get('mutes_voices') is not True:
+        return JsonResponse({'copy': None})
+
     video = claim_next_copy(worker_id)
     if video is None:
         return JsonResponse({'copy': None})
@@ -563,10 +567,12 @@ def claim_copy_view(request):
         # Storage would not sign it. That says nothing about the video.
         fail_copy(video.id, worker_id, 'The original could not be opened.', count=False)
         return JsonResponse({'error': 'Storage is not available'}, status=502)
+    mute = wanted_mutes(video)
     return JsonResponse({'copy': {
         'video_id': str(video.id),
         'video_url': url,
         'max_bytes': settings.MAX_UPLOAD_BYTES,
+        'voices': {'find': True} if mute is None else {'mute': mute},
     }})
 
 
@@ -590,6 +596,7 @@ def upload_copy_view(request, video_id):
             still.read(),
             sha256=(request.POST.get('sha256') or '').strip(),
             source_sha256=(request.POST.get('source_sha256') or '').strip(),
+            muted=request.POST.get('muted') or '',
         )
     except CopyRefused as exc:
         return JsonResponse({'success': False, 'error': str(exc)}, status=409)

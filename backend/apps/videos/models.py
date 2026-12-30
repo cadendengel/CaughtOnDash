@@ -195,6 +195,20 @@ class Video(models.Model):
         blank=True,
         help_text="Public files of a replaced upload not known to be deleted; never sent to clients",
     )
+    # Which parts of the sound visitors do not hear (apps.videos.visitor_copies).
+    # voice_choice is {"off": bool, "parts": [{"start", "end", "muted"}] or null};
+    # None, like null parts, means: mute the voices the worker finds.
+    voice_choice = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The owner's choice of parts to mute; only sent to the owner and admins",
+    )
+    # None on a copy from before voices were muted, whose sound nobody checked.
+    copy_muted = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="[[start, end], ...] in seconds: what is silent in the current copy",
+    )
     duration_seconds = models.IntegerField(
         default=0,
         help_text="Video duration in seconds",

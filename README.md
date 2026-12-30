@@ -210,6 +210,18 @@ A new public or unlisted clip shows "This video is being prepared." until its co
 no worker is connected, or while the PC runs a worker from before this change.** A private clip gets its copy when it
 is made public or unlisted.
 
+### Muted voices
+
+The parts of a new clip where people talk are silent in the visitors' copy, and the clip's page lists their times.
+Some talk may still be heard. The owner can mute or unmute single parts, add one or turn it off on the clip's page;
+each save makes a new copy, and the old one is deleted when it is accepted. The original keeps its sound. Copies made
+before this keep theirs until the owner turns muting on.
+
+**Update the PC first, then deploy:** install the packages
+(`pip install -r desktop_worker/analyzer/requirements.txt`), check that `python visitor_copy.py --check` ends with exit
+code 0, and start the new worker. The backend gives no copies to a worker that cannot mute voices, so new clips keep
+waiting until the PC is updated.
+
 ### Clips that were online before copies existed
 
 They keep playing from the uploaded file until their copy is made. A person queues them once:
