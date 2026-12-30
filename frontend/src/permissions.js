@@ -34,6 +34,11 @@ export const canOpenOriginal = (post, userId, isAdmin) =>
 // list without the choice, as the backend answers them 403.
 export const canShareSounds = (post, userId) => Boolean(post && userId && post.owner_clerk_user_id === userId)
 
+// The page where the owner checks the blurring. The server sends the flag only
+// to the owner, and only while clips need an approval.
+export const canCheckBlurring = (post, userId) =>
+  Boolean(userId && post?.owner_clerk_user_id === userId && post.can_review_copy === true)
+
 export const canReview = (post, userId, isAdmin) => {
   if (!post || !userId) {
     return false

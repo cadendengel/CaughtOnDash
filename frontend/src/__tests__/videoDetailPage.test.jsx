@@ -121,6 +121,16 @@ describe('VideoDetailPage', () => {
     expect(screen.getByText('Could not open it.')).toBeTruthy()
   })
 
+  it('offers the blurring check only where it is allowed', () => {
+    const { unmount } = renderPage({ video: playable })
+    expect(screen.queryByRole('button', { name: 'Check the blurring' })).toBe(null)
+    unmount()
+    const onCheckBlurring = vi.fn()
+    renderPage({ video: playable, canCheckBlurring: true, onCheckBlurring })
+    fireEvent.click(screen.getByRole('button', { name: 'Check the blurring' }))
+    expect(onCheckBlurring).toHaveBeenCalledTimes(1)
+  })
+
   it('seeks and plays at once when the player has metadata', () => {
     const { container } = renderPage({ video: playable })
     const video = stubPlayer(container.querySelector('video'), 1)
