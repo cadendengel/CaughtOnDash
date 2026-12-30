@@ -89,6 +89,8 @@ class FakeStorage:
         return sorted(path for held, path in self.files if held == bucket)
 
 
+# The site as it behaves with approval switched off; tests_copy_review covers it on.
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class CopyTestCase(TestCase):
     def setUp(self):
         self._patch(mock.patch.dict('os.environ', {'WORKER_API_TOKEN': TOKEN}))

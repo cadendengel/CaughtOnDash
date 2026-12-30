@@ -85,11 +85,11 @@ export function AdminPage({
           {posts.map((post) => (
             <article key={post.id} className={`${CARD} grid grid-cols-1 gap-3 overflow-hidden p-5 max-[640px]:p-5`}>
               <div className="flex items-start justify-between gap-2 pb-0.5 max-[640px]:flex-col max-[640px]:gap-3">
-                <div className="grid gap-0.5">
+                <div className="grid gap-0.5 wrap-anywhere">
                   <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
                   <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
                 </div>
-                <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
+                <span className="shrink-0 text-muted">{formatTimestamp(post.created_at, now)}</span>
               </div>
 
               <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={`${TITLE_LINK} wrap-anywhere`} onClick={() => onOpenDetail(post.id)}>{post.title}</button></h2>
@@ -115,9 +115,9 @@ export function AdminPage({
 
               <div className={VIDEO_META}>
                 <span>{post.duration_seconds ? `${post.duration_seconds}s` : 'Duration unavailable'}</span>
-                <span>{post.views || 0} views</span>
-                <span>{post.likes_count || 0} likes</span>
-                <span>{post.comments_count || 0} comments</span>
+                <span>{post.views || 0} view{post.views === 1 ? '' : 's'}</span>
+                <span>{post.likes_count || 0} like{post.likes_count === 1 ? '' : 's'}</span>
+                <span>{post.comments_count || 0} comment{post.comments_count === 1 ? '' : 's'}</span>
               </div>
 
               <div className={`${ACTION_ROW} mt-0`}>

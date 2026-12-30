@@ -30,6 +30,9 @@ namespace CaughtOnDash.Worker.Services
         /// <summary>Its exit code when the package that finds voices is not installed.</summary>
         private const int ExitNoVoiceFinder = 4;
 
+        /// <summary>visitor_copy.py's exit code when faces and plates cannot be found on this PC.</summary>
+        private const int ExitNoBlurTool = 5;
+
         /// <summary>For one clip. Shorter than the 30 minutes after which the backend gives it out again.</summary>
         private static readonly TimeSpan CopyTimeout = TimeSpan.FromMinutes(25);
         private static readonly TimeSpan CheckTimeout = TimeSpan.FromMinutes(2);
@@ -38,6 +41,9 @@ namespace CaughtOnDash.Worker.Services
         private readonly WorkerApiClient _apiClient;
         private readonly LocalVideoStorageService _storageService;
         private readonly TimeSpan _idleDelay;
+
+        /// <summary>Set once the blur tool turned out to be missing: then every clip that needs it would fail.</summary>
+        private bool _blurToolMissing;
 
         public VisitorCopyService(
             WorkerConfig config, WorkerApiClient apiClient, LocalVideoStorageService storageService, TimeSpan? idleDelay = null)
@@ -82,7 +88,7 @@ namespace CaughtOnDash.Worker.Services
                     return;
                 }
 
-                while (!cancellationToken.IsCancellationRequested)
+                while (!cancellationToken.IsCancellationRequested && !_blurToolMissing)
                 {
                     var worked = false;
                     try
@@ -93,10 +99,16 @@ namespace CaughtOnDash.Worker.Services
                     {
                         Logger.Log($"Visitor copy loop error: {ex.Message}", Logger.LogLevel.Error);
                     }
-                    if (!worked)
+                    if (!worked && !_blurToolMissing)
                     {
                         await Task.Delay(_idleDelay, cancellationToken);
                     }
+                }
+                if (_blurToolMissing)
+                {
+                    // Going on would use up the attempts of every waiting clip.
+                    Logger.Log("No more copies for visitors until the blur tool is set up (see analyzer/README.md) " +
+                        "and the worker is restarted and connected again. Analysis goes on.", Logger.LogLevel.Warning);
                 }
             }
             catch (OperationCanceledException)
@@ -125,20 +137,36 @@ namespace CaughtOnDash.Worker.Services
                 var source = Path.Combine(directory, "original");
                 var copy = Path.Combine(directory, "copy.mp4");
                 var still = Path.Combine(directory, "copy.jpg");
+                var areas = Path.Combine(directory, "areas.json");
+                var findAreas = job.AreasVersion != null && job.Areas == null;
+                if (findAreas && (string.IsNullOrWhiteSpace(_config.BlurPython) || string.IsNullOrWhiteSpace(_config.BlurModels)))
+                {
+                    throw new BlurToolMissingException("BlurPython and BlurModels are not set in appsettings.json");
+                }
 
                 var sourceSha256 = await _apiClient.DownloadVideo(job.VideoUrl, source, null, cancellationToken);
-                var muted = await RunScriptAsync(source, copy, still, job, cancellationToken);
+                if (job.Areas != null)
+                {
+                    await File.WriteAllTextAsync(areas, job.Areas.ToString(Formatting.None), cancellationToken);
+                }
+                var muted = await RunScriptAsync(source, copy, still, job, areas, cancellationToken);
+                var foundAreas = findAreas ? await File.ReadAllTextAsync(areas, cancellationToken) : null;
                 var error = await _apiClient.UploadCopy(
-                    job.VideoId, _config.WorkerId, copy, still, sourceSha256, muted, cancellationToken);
+                    job.VideoId, _config.WorkerId, copy, still, sourceSha256, muted,
+                    job.AreasVersion, foundAreas, cancellationToken);
                 if (error != null)
                 {
                     throw new InvalidOperationException(error);
                 }
-                Logger.Log($"Visitors can now watch {job.VideoId}");
+                Logger.Log(job.AreasVersion == null
+                    ? $"The visitors' copy of {job.VideoId} is stored"
+                    : $"The visitors' copy of {job.VideoId} is stored; its owner may have to approve it first");
                 return true;
             }
             catch (Exception ex)
             {
+                // Before the report, so that the loop also ends when that fails.
+                _blurToolMissing |= ex is BlurToolMissingException;
                 var cancelled = cancellationToken.IsCancellationRequested;
                 var reason = cancelled ? "The worker was stopped." : ex.Message;
                 Logger.Log($"No visitors' copy of {job.VideoId}: {reason}", Logger.LogLevel.Warning);
@@ -172,13 +200,28 @@ namespace CaughtOnDash.Worker.Services
 
         /// <summary>Make the copy and return the parts that are silent in it, as JSON.</summary>
         private async Task<string> RunScriptAsync(
-            string source, string copy, string still, CopyJob job, CancellationToken cancellationToken)
+            string source, string copy, string still, CopyJob job, string areas, CancellationToken cancellationToken)
         {
             var arguments = new List<string>
             {
                 source, "--output", copy, "--poster", still,
                 "--max-bytes", job.MaxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture),
             };
+            if (job.Areas != null)
+            {
+                arguments.AddRange(new[] { "--areas", areas });
+            }
+            else if (job.AreasVersion != null)
+            {
+                arguments.AddRange(new[]
+                {
+                    "--find-areas", areas, "--blur-python", _config.BlurPython, "--blur-models", _config.BlurModels,
+                });
+                if (!string.IsNullOrWhiteSpace(_config.BlurCudaLibraries))
+                {
+                    arguments.AddRange(new[] { "--cuda-libraries", _config.BlurCudaLibraries });
+                }
+            }
             if (job.Voices?.Mute == null)
             {
                 arguments.Add("--mute-voices");
@@ -189,6 +232,10 @@ namespace CaughtOnDash.Worker.Services
                 arguments.Add(JsonConvert.SerializeObject(job.Voices.Mute));
             }
             var (exitCode, stdout, stderr) = await RunPythonAsync(arguments.ToArray(), CopyTimeout, cancellationToken);
+            if (exitCode == ExitNoBlurTool)
+            {
+                throw new BlurToolMissingException(DescribeFailure(exitCode, stderr));
+            }
             if (exitCode != 0 || !File.Exists(copy) || !File.Exists(still))
             {
                 throw new InvalidOperationException(DescribeFailure(exitCode, stderr));
@@ -210,6 +257,14 @@ namespace CaughtOnDash.Worker.Services
             }
             return result?.Muted
                 ?? throw new InvalidOperationException($"{ScriptName} did not say what is silent in the copy");
+        }
+
+        /// <summary>Faces and plates cannot be found on this PC, whatever the clip.</summary>
+        private sealed class BlurToolMissingException : InvalidOperationException
+        {
+            public BlurToolMissingException(string reason) : base($"The blur tool is missing: {reason}")
+            {
+            }
         }
 
         public static string DescribeFailure(int exitCode, string stderr)

@@ -36,6 +36,8 @@ export function VideoDetailPage({
   onBackToFeed,
   onOpenIncident,
   canOpenIncident,
+  onCheckBlurring,
+  canCheckBlurring,
   onOpenOriginal,
   canOpenOriginal,
   originalError,
@@ -122,13 +124,15 @@ export function VideoDetailPage({
   }
 
   return (
-    <section className={`${PAGE_CONTENT} video-detail-page mx-auto mt-6 max-w-[900px] px-4 max-[640px]:px-3`}>
+    // grid-cols-1 is minmax(0, 1fr): without it the grid's column grows to its
+    // widest content, such as a one-word title, and pushes the page sideways.
+    <section className={`${PAGE_CONTENT} grid-cols-1 video-detail-page mx-auto mt-6 max-w-[900px] px-4 max-[640px]:px-3`}>
       <div className={PAGE_HEADING}>
-        <div className="grid gap-0.5 mb-2">
+        <div className="grid gap-0.5 mb-2 wrap-anywhere">
           <span className={AUTHOR_NAME}>{getDisplayName(video)}</span>
           <span className={AUTHOR_HANDLE}>@{getHandle(video)}</span>
         </div>
-        <h2>{video.title}</h2>
+        <h2 className="wrap-anywhere">{video.title}</h2>
       </div>
 
       <AnalysisStatus post={video} />
@@ -162,14 +166,14 @@ export function VideoDetailPage({
         error={voicesError}
       />
 
-      <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>
+      <p className="mt-4 text-[1.02rem] leading-[1.65] wrap-anywhere text-body">{video.description}</p>
 
       <div className={`${VIDEO_META} mt-4`}>
         <span>{video.duration_seconds ? `${video.duration_seconds}s` : 'Duration unavailable'}</span>
-        <span>{video.views} views</span>
-        <span>{video.likes_count || 0} likes</span>
-        <span>{video.comments_count || 0} comments</span>
-        <span>{video.shares_count || 0} shares</span>
+        <span>{video.views} view{video.views === 1 ? '' : 's'}</span>
+        <span>{video.likes_count || 0} like{video.likes_count === 1 ? '' : 's'}</span>
+        <span>{video.comments_count || 0} comment{video.comments_count === 1 ? '' : 's'}</span>
+        <span>{video.shares_count || 0} share{video.shares_count === 1 ? '' : 's'}</span>
       </div>
 
       <div className={ACTION_ROW}>
@@ -179,6 +183,11 @@ export function VideoDetailPage({
         {canOpenIncident ? (
           <button type="button" className={GHOST_BTN} onClick={() => onOpenIncident()}>
             Incident report
+          </button>
+        ) : null}
+        {canCheckBlurring ? (
+          <button type="button" className={GHOST_BTN} onClick={() => onCheckBlurring()}>
+            Check the blurring
           </button>
         ) : null}
         {canOpenOriginal ? (

@@ -6,7 +6,7 @@ network call is ever made.
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps import storage
 from apps.videos import media
@@ -208,6 +208,7 @@ class IsPrivateMediaTests(SimpleTestCase):
                 self.assertFalse(media.is_private_media(row))
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class MediaUrlsTests(_StoragePatched, TestCase):
     def test_private_row_is_signed_in_one_batch_request(self):
         self.sign_answers()
@@ -280,6 +281,7 @@ class MediaUrlsTests(_StoragePatched, TestCase):
         self.assertEqual(urls, {'playback_url': '', 'thumbnail_url': ''})
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class MediaUrlsForManyTests(_StoragePatched, TestCase):
     def test_mixed_rows_sign_private_paths_in_one_request(self):
         self.sign_answers()
@@ -327,6 +329,7 @@ class MediaUrlsForManyTests(_StoragePatched, TestCase):
         self.assertEqual(result[str(UUID(int=9))], {'playback_url': 'p', 'thumbnail_url': ''})
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class ToDictTests(_StoragePatched, TestCase):
     def test_private_media_is_signed_and_object_paths_stay_hidden(self):
         self.sign_answers()

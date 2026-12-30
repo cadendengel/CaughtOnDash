@@ -5,8 +5,10 @@ its storage in memory is used here too.
 """
 
 import json
+from pathlib import Path
 from unittest import mock
 
+from django.conf import settings
 from django.db import connection
 from django.test import override_settings
 from django.utils import timezone
@@ -233,6 +235,11 @@ class OwnerTestCase(ReviewTestCase):
         body = {'version': video.blur_version if version is None else version, **FRAME, 'areas': list(areas)}
         return self.call('put', video, user=user, body={**body, **fields})
 
+    def waiting(self, user=OWNER):
+        response = self.get('/api/videos/waiting-for-check/', user)
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()['videos']
+
     def approve(self, video, copy_id=None, user=OWNER):
         return self.call('post', video, 'approve/', user, {'copy_id': copy_id or self.review(video)['copy_id']})
 
@@ -323,6 +330,24 @@ class ReadTests(OwnerTestCase):
         for gone in ({'deleted_at': timezone.now()}, {'deleted_at': None, 'status': 'pending'}):
             Video.objects.filter(id=video.id).update(**gone)
             all_refused(OWNER)
+
+    def test_only_the_owner_is_told_that_there_is_a_copy_to_check(self):
+        video = self.upload()
+        self.assertIs(self.detail(video, OWNER)['can_review_copy'], True)  # being made
+        self.make_copy(video)
+        self.assertIs(self.detail(video, OWNER)['can_review_copy'], True)
+        self.approve(video)
+        self.assertIs(self.detail(video, OWNER)['can_review_copy'], True)
+        for user in (ADMIN, STRANGER, None):
+            self.assertNotIn('can_review_copy', self.detail(video, user), user)
+        self.switch(False)
+        for user in (OWNER, ADMIN, STRANGER, None):
+            self.assertNotIn('can_review_copy', self.detail(video, user), user)
+        self.switch(True)
+        self.assertIs(self.detail(self.upload('private'), OWNER)['can_review_copy'], False)
+        failed = self.upload()
+        Video.objects.filter(id=failed.id).update(copy_status='failed')
+        self.assertIs(self.detail(failed, OWNER)['can_review_copy'], True)
 
     def test_other_methods_are_refused(self):
         video = self.draft()
@@ -788,7 +813,14 @@ class SwitchOnTests(ReviewTestCase):
         base.call_command('move_private_media', '--apply', stdout=base.StringIO())
         self.assertEqual(self.storage.paths(PUBLIC), [])
         base.call_command('queue_visitor_copies', '--apply', stdout=base.StringIO())
-        self.make_copy(old)
+        # The old clip gets its first copy, and the one made without blurring is made again.
+        claimed = []
+        while claim := self.claim():
+            video = Video.objects.get(id=claim['video_id'])
+            self.assertEqual(self.send(video, areas=json.dumps({**FRAME, 'areas': [AREA]}),
+                                       areas_version=str(claim['areas_version'])).status_code, 200)
+            claimed.append(video.id)
+        self.assertCountEqual(claimed, [old.id, copied.id])
 
         for video in (old, copied):
             video.refresh_from_db()
@@ -814,3 +846,129 @@ class SwitchOnTests(ReviewTestCase):
         self.assertEqual(len(self.storage.paths(PUBLIC)), 1)
         base.call_command('queue_visitor_copies', '--apply', stdout=base.StringIO())
         self.assertEqual(self.storage.paths(PUBLIC), [])
+
+
+class RuleOnByDefaultTests(OwnerTestCase):
+    def test_the_rule_is_on_unless_the_environment_says_otherwise(self):
+        source = Path(settings.BASE_DIR, 'caughtondash', 'settings.py').read_text(encoding='utf-8')
+        self.assertIn("get_bool('REQUIRE_COPY_APPROVAL', default=True)", source)
+
+    def test_an_upload_is_blurred_checked_edited_and_approved_and_the_original_never_changes(self):
+        video = self.upload()
+        self.assert_hidden(video)
+        self.assertEqual(self.waiting(), [])
+
+        claim = self.claim()
+        self.assertIsNone(claim['areas'])  # the worker has to look for faces and plates
+        found = {**FRAME, 'areas': [AREA]}
+        first = self.send(video, areas=json.dumps(found), areas_version=str(claim['areas_version']))
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assert_hidden(video)
+        self.assertEqual(self.waiting(), [{'id': str(video.id), 'title': 'Highway'}])
+        self.assertEqual(self.review(video)['areas'], [AREA])
+
+        edited = [AREA, {**AREA, 'kind': 'other', 'start': 4, 'end': 5}]
+        self.assertEqual(self.change(video, edited).status_code, 200)
+        self.assert_hidden(video)
+        self.assertEqual(self.waiting(), [])
+        claim = self.claim()
+        self.assertEqual(len(claim['areas']['areas']), 2)
+        second = base.COPY + b'blurred again'
+        sent = self.send(video, copy=second, sha256=base.sha256(second), areas_version=str(claim['areas_version']))
+        self.assertEqual(sent.status_code, 200, sent.content)
+        self.assert_hidden(video)
+
+        self.assertEqual(self.approve(video).status_code, 200)
+        self.assert_shown(video)
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.storage.files[PUBLIC, video.video_object_path], second)
+        self.assert_only_copies_are_public()
+        self.assert_original_untouched(video)
+
+
+class WaitingForCheckTests(OwnerTestCase):
+    def test_only_the_callers_own_drafts_that_visitors_wait_for(self):
+        public = self.draft()
+        unlisted = self.draft('unlisted')
+        self.approved()
+        private = self.draft()
+        self.set_visibility(private, 'private')
+        deleted = self.draft()
+        Video.objects.filter(id=deleted.id).update(deleted_at=timezone.now())
+        self.upload()  # no copy yet
+
+        self.assertEqual([item['id'] for item in self.waiting()], [str(unlisted.id), str(public.id)])
+        for user in (STRANGER, ADMIN):
+            self.assertEqual(self.waiting(user), [])
+        self.assertEqual(self.get('/api/videos/waiting-for-check/').status_code, 401)
+        self.assertEqual(self.client.post('/api/videos/waiting-for-check/').status_code, 405)
+
+    def test_nothing_waits_while_the_setting_is_off(self):
+        self.draft()
+        self.switch(False)
+        self.assertEqual(self.waiting(), [])
+
+
+class UncheckedCopyTests(OwnerTestCase):
+    """Copies made before the rule was on were never looked over for faces and plates."""
+
+    def published_before_the_switch(self, visibility='public'):
+        self.switch(False)
+        video = self.draft(visibility)
+        self.switch(True)
+        return video
+
+    def queue(self, *args):
+        out = base.StringIO()
+        base.call_command('queue_visitor_copies', *args, stdout=out)
+        return out.getvalue()
+
+    def test_an_unchecked_copy_is_removed_and_made_again(self):
+        video = self.published_before_the_switch()
+        old_copy = video.video_object_path
+        base.call_command('move_private_media', '--apply', stdout=base.StringIO())
+
+        self.assertIn('1 unchecked copy(ies) would be removed', self.queue())
+        video.refresh_from_db()
+        self.assertTrue(video.video_object_path)  # a dry run changes nothing
+
+        self.assertIn('1 unchecked copy(ies) removed', self.queue('--apply'))
+        video.refresh_from_db()
+        self.assertEqual((video.video_object_path, video.copy_status), ('', 'pending'))
+        self.assertIsNone(video.copy_muted)  # it said what was silent in the removed copy
+        self.assertFalse([path for _bucket, path in self.storage.files if old_copy.rsplit('/')[-1] in path])
+        self.assertIsNone(self.claim()['areas'])
+        self.assert_original_untouched(video)
+
+    def test_a_public_one_leaves_the_public_bucket_without_the_move(self):
+        video = self.published_before_the_switch()
+        self.queue('--apply')
+        self.assertEqual(self.storage.paths(PUBLIC), [])
+        video.refresh_from_db()
+        self.assert_hidden(video)
+
+    def test_a_private_clip_waits_until_it_is_shown(self):
+        video = self.published_before_the_switch()
+        self.set_visibility(video, 'private')
+        self.queue('--apply')
+        video.refresh_from_db()
+        self.assertEqual((video.video_object_path, video.copy_status), ('', ''))
+        self.set_visibility(video, 'public')
+        self.assertIsNotNone(self.claim())
+
+    def test_checked_and_approved_copies_stay(self):
+        checked = self.upload()
+        claim = self.claim()
+        self.send(checked, areas=json.dumps({**FRAME, 'areas': []}), areas_version=str(claim['areas_version']))
+        approved = self.approved()
+        before = [(row.video_object_path, row.copy_status) for row in Video.objects.order_by('id')]
+        self.assertNotIn('unchecked', self.queue('--apply'))
+        self.assertEqual([(row.video_object_path, row.copy_status) for row in Video.objects.order_by('id')], before)
+        self.assertEqual({checked.id, approved.id}, set(Video.objects.values_list('id', flat=True)))
+
+    def test_nothing_is_remade_while_the_setting_is_off(self):
+        video = self.published_before_the_switch()
+        self.switch(False)
+        self.assertNotIn('unchecked', self.queue('--apply'))
+        video.refresh_from_db()
+        self.assertTrue(video.video_object_path)

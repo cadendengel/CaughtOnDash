@@ -68,6 +68,7 @@ from apps.videos.visitor_copies import (
     stored_areas,
     validate_areas,
     voices_for,
+    waiting_for_check,
 )
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
@@ -491,6 +492,9 @@ def video_detail_view(request, video_id):
     full = _can_view_private(current_clerk_user_id, video.owner_clerk_user_id)
     video_data['sounds'] = sounds_for(video, full=full)
     video_data['voices'] = voices_for(video, full=full)
+    # Only for the owner, as in _video_to_review: whether there is a copy to check, or will be.
+    if settings.REQUIRE_COPY_APPROVAL and _is_owner(current_clerk_user_id, video.owner_clerk_user_id):
+        video_data['can_review_copy'] = review_state(video) != 'none'
 
     return JsonResponse(response_envelope('video', {'video': video_data}), status=200)
 
@@ -509,6 +513,21 @@ def video_original_view(request, video_id):
     if not url:
         return JsonResponse({'detail': 'Could not open the original. Please try again later.'}, status=502)
     response = JsonResponse(response_envelope('video-original', {'url': url}), status=200)
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+def videos_waiting_for_check_view(request):
+    # GET /api/videos/waiting-for-check/ - the caller's own clips whose copy waits for their approval.
+    if request.method != 'GET':
+        return _method_not_allowed('GET')
+    user_id = resolve_current_clerk_user_id(request)
+    if not user_id:
+        return _auth_required()
+    videos = waiting_for_check(user_id) if settings.REQUIRE_COPY_APPROVAL else []
+    response = JsonResponse(response_envelope('videos-waiting-for-check', {
+        'videos': [{'id': str(video.id), 'title': video.title} for video in videos],
+    }), status=200)
     response['Cache-Control'] = 'no-store'
     return response
 

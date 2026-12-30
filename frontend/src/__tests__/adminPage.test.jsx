@@ -118,6 +118,19 @@ describe('AdminPage', () => {
     expect(screen.queryByText('No posts available')).toBeNull()
   })
 
+  it.each([
+    [0, ['0 views', '0 likes', '0 comments']],
+    [1, ['1 view', '1 like', '1 comment']],
+    [2, ['2 views', '2 likes', '2 comments']],
+    [null, ['0 views', '0 likes', '0 comments']],
+  ])('words the counts of a post for a count of %s', (count, texts) => {
+    setup({ posts: [{ ...OLD_POST, views: count, likes_count: count, comments_count: count }] })
+
+    for (const text of texts) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+  })
+
   it('adds, removes and saves tags with one PATCH', async () => {
     let resolvePatch
     const authFetch = vi.fn(
@@ -322,6 +335,17 @@ describe('AdminPage', () => {
 
     expect(screen.getByRole('button', { name: title }).className.split(' ')).toContain('wrap-anywhere')
     expect(container.querySelector('article').className.split(' ')).toContain('grid-cols-1')
+  })
+
+  it('wraps a one-word poster name instead of letting it widen the card', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    setup({ posts: [{ ...OLD_POST, display_name: name, username: name }] })
+
+    for (const text of [name, `@${name}`]) {
+      expect(screen.getByText(text).parentElement.className.split(' ')).toContain('wrap-anywhere')
+    }
+    // The time beside the name keeps its one line.
+    expect(screen.getByText(name).parentElement.nextElementSibling.className.split(' ')).toContain('shrink-0')
   })
 
   it('shows the load error only on the post whose comments failed, and retries just that post', () => {

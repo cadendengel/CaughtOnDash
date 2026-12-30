@@ -73,6 +73,7 @@ class _StoragePatched:
         return video_update_delete_view(request, video.id)
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
     def test_making_a_public_video_private_moves_its_files(self):
         video = self.public_video()
@@ -267,6 +268,7 @@ class OwnerPatchMovesFilesTests(_StoragePatched, TestCase):
         self.assertEqual((video.media_bucket, video.playback_url, video.copy_status), ('public', '', 'pending'))
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class MovePrivateMediaCommandTests(_StoragePatched, TestCase):
     def setUp(self):
         super().setUp()

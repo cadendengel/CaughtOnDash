@@ -32,10 +32,10 @@ export function CommentNode({ comment, videoId, depth = 0, showAdminActions = fa
           <span className={style.name}>{getDisplayName(comment)}</span>
           <span className={style.handle}>@{handle}</span>
         </div>
-        <span className="text-[0.82rem] text-muted">{formatTimestamp(comment.created_at, now)}</span>
+        <span className="shrink-0 text-[0.82rem] text-muted">{formatTimestamp(comment.created_at, now)}</span>
       </div>
 
-      <p className="mt-2 leading-[1.55] text-body">{comment.text}</p>
+      <p className="mt-2 leading-[1.55] wrap-anywhere text-body">{comment.text}</p>
 
       <div className="mt-2 flex flex-wrap gap-2">
         <button

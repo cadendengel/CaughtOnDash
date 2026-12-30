@@ -65,6 +65,35 @@ describe('PostCard', () => {
     expect(callbacks.onPlay).toHaveBeenCalledWith('p1')
   })
 
+  // jsdom has no layout, so this checks the class that wraps a one-word title
+  // (a file name) inside the card instead of clipping it on a phone.
+  it('lets a long one-word title wrap inside the card', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderCard({ ...fullPost, title })
+    expect(screen.getByRole('button', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+  })
+
+  // Same for the poster's name and handle above the title.
+  it('lets a long one-word poster name wrap inside the card', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    renderCard({ ...fullPost, display_name: name, username: name })
+    for (const text of [name, `@${name}`]) {
+      expect(screen.getByText(text).parentElement.className.split(' ')).toContain('wrap-anywhere')
+    }
+    // The time beside the name keeps its one line.
+    expect(screen.getByText(name).parentElement.nextElementSibling.className.split(' ')).toContain('shrink-0')
+  })
+
+  it('lets a long one-word author name and handle wrap inside the card', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    renderCard({ ...fullPost, display_name: name, username: name })
+    const block = screen.getByText(name).parentElement
+    expect(screen.getByText(`@${name}`).parentElement).toBe(block)
+    expect(block.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'wrap-anywhere']))
+    // On a wide screen the header is a row: the time must not be squeezed.
+    expect(block.nextElementSibling.className.split(' ')).toContain('shrink-0')
+  })
+
   it('opens the detail from the title and the Comment button', () => {
     const { callbacks } = renderCard(fullPost)
     fireEvent.click(screen.getByRole('button', { name: 'Red light runner' }))

@@ -76,6 +76,15 @@ const stubPlayer = (video, readyState) => {
 }
 
 describe('VideoDetailPage', () => {
+  it('lets a title of one long word wrap instead of widening the page', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    const { container } = renderPage({ video: { ...playable, title } })
+
+    // jsdom does no layout, so this checks the classes that do the wrapping.
+    expect(screen.getByRole('heading', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+    expect(container.querySelector('section').className.split(' ')).toContain('grid-cols-1')
+  })
+
   it('shows the loading state', () => {
     renderPage({ loading: true })
     expect(screen.getByText('Loading video details…')).toBeTruthy()
@@ -98,6 +107,35 @@ describe('VideoDetailPage', () => {
     expect(screen.getByText('Duration unavailable')).toBeTruthy()
     expect(screen.queryByText('What the analysis saw')).toBe(null)
     expect(container.querySelector('video')).toBe(null)
+  })
+
+  it.each([
+    [1, ['1 view', '1 like', '1 comment', '1 share']],
+    [0, ['0 views', '0 likes', '0 comments', '0 shares']],
+    [2, ['2 views', '2 likes', '2 comments', '2 shares']],
+  ])('words the counts for a count of %i', (count, texts) => {
+    renderPage({
+      video: { ...playable, views: count, likes_count: count, comments_count: count, shares_count: count },
+    })
+    for (const text of texts) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+  })
+
+  it.each([
+    ['missing', {}],
+    ['null', { likes_count: null, comments_count: null, shares_count: null }],
+  ])('shows 0 with the plural when the like, comment and share counts are %s', (_, fields) => {
+    renderPage({ video: { ...playable, ...fields } })
+    for (const text of ['0 likes', '0 comments', '0 shares']) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+  })
+
+  it('wraps a title that is one long word, so a phone does not scroll sideways', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, title } })
+    expect(screen.getByRole('heading', { name: title }).className.split(' ')).toContain('wrap-anywhere')
   })
 
   it('says that a new video is being prepared, and plays the original for its owner', () => {
@@ -136,6 +174,16 @@ describe('VideoDetailPage', () => {
     const player = stubPlayer(container.querySelector('video'), 1)
     fireEvent.click(screen.getByRole('button', { name: 'Listen from 0:10' }))
     expect(player.currentTime).toBe(8)
+  })
+
+  it('offers the blurring check only where it is allowed', () => {
+    const { unmount } = renderPage({ video: playable })
+    expect(screen.queryByRole('button', { name: 'Check the blurring' })).toBe(null)
+    unmount()
+    const onCheckBlurring = vi.fn()
+    renderPage({ video: playable, canCheckBlurring: true, onCheckBlurring })
+    fireEvent.click(screen.getByRole('button', { name: 'Check the blurring' }))
+    expect(onCheckBlurring).toHaveBeenCalledTimes(1)
   })
 
   it('seeks and plays at once when the player has metadata', () => {
@@ -207,6 +255,13 @@ describe('VideoDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Working...' }).disabled).toBe(true)
   })
 
+  // jsdom does no layout, so this only guards the class that lets the title wrap.
+  it('lets a one-word title break instead of widening the page', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, title } })
+    expect(screen.getByRole('heading', { level: 2, name: title }).classList.contains('wrap-anywhere')).toBe(true)
+  })
+
   it('keeps the narrow-screen player and comments panel limits', () => {
     const { container } = renderPage({ video: playable })
     const video = container.querySelector('video')
@@ -214,6 +269,24 @@ describe('VideoDetailPage', () => {
     expect(video.classList.contains('max-[640px]:max-h-[360px]')).toBe(true)
     const panel = screen.getByText('No comments yet. Be the first to reply.').parentElement
     expect(panel.classList.contains('max-[640px]:max-h-[52vh]')).toBe(true)
+  })
+
+  it.each([
+    ['with underscores', `Night_drive_${'x'.repeat(90)}`],
+    ['of 120 letters', 'y'.repeat(120)],
+  ])('lets a description of one long word %s wrap', (_, description) => {
+    renderPage({ video: { ...playable, title: 'Short title', description } })
+    expect(screen.getByText(description).classList.contains('wrap-anywhere')).toBe(true)
+  })
+
+  it('lets an author name and handle of one long word wrap', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, display_name: name, username: name } })
+    // Both lines inherit the wrapping from the author block.
+    for (const text of [name, `@${name}`]) {
+      expect(screen.getByText((_, node) => node.tagName === 'SPAN' && node.textContent === text)
+        .closest('.wrap-anywhere')).toBeTruthy()
+    }
   })
 
   it('renders comments through CommentNode and wires the comment form', () => {
