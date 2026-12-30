@@ -5,7 +5,7 @@ import uuid
 from django.db import models
 
 from apps.videos.classification import dashcam_classification
-from apps.videos.media import has_visitor_file, is_preparing, media_urls
+from apps.videos.media import is_preparing, media_urls, visitors_may_play
 from apps.videos.tagging import normalize_video_tags, serialize_video_tags
 
 
@@ -424,11 +424,11 @@ class Video(models.Model):
         """Serialize to API response format.
 
         for_owner is for answers only the owner or an admin gets: a clip with
-        no copy yet then plays from the uploaded file.
+        no copy for visitors yet then plays from the uploaded file.
         """
         # Private media is signed here at read time; the object paths and
         # media_bucket stay server-side and are not in the output.
-        urls = media_urls(self, original=for_owner and not has_visitor_file(self))
+        urls = media_urls(self, original=for_owner and not visitors_may_play(self))
         return {
             "id": str(self.id),
             "owner_clerk_user_id": self.owner_clerk_user_id,

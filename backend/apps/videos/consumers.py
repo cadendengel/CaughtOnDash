@@ -20,7 +20,7 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.layers import get_channel_layer
 
-from apps.videos.media import is_private_media
+from apps.videos.media import held_back, is_private_media
 
 # One group for everything. The feed shows every video, so per-video groups
 # would mean the client joining and leaving constantly as it scrolls, for no
@@ -201,8 +201,10 @@ def publish_analysis_state(video) -> None:
         # None, not a signed link, for a video whose files are in the private
         # bucket: the socket is anonymous. None (not '') because the frontend
         # keeps the URL it already has on null and would blank it on ''. None
-        # too while a new clip has no copy, and so no thumbnail, for visitors.
-        'thumbnail_url': None if is_private_media(video) else (video.thumbnail_url or None),
+        # too while a new clip has no copy, and so no thumbnail, for visitors,
+        # or while its owner still has to approve the copy.
+        'thumbnail_url': (
+            None if is_private_media(video) or held_back(video) else (video.thumbnail_url or None)),
     }
 
     try:

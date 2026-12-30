@@ -283,6 +283,11 @@ INCIDENT_ENCRYPTION_KEYS = [
 # is the Supabase free plan's object limit; raise it only with the bucket's.
 MAX_UPLOAD_BYTES = get_int('MAX_UPLOAD_BYTES', 50 * 1024 * 1024)
 
+# With this on, visitors get a clip only after its owner approved the finished
+# copy (apps.videos.media.visitors_may_play). Turning it on hides every clip
+# until then: follow the steps in README.md first.
+REQUIRE_COPY_APPROVAL = get_bool('REQUIRE_COPY_APPROVAL', default=False)
+
 CORS_ALLOW_HEADERS = list(default_headers) + [
     'x-clerk-user-id',
     'x-skip-view-count',
