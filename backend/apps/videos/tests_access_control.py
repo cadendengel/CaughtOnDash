@@ -6,11 +6,13 @@ unsupported method returning 500 instead of 405.
 """
 
 import json
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
 from apps.accounts.models import AdminUser
+from apps.incidents.models import EvidenceRecord
 from apps.videos.models import Video, VideoComment, VideoCommentLike, VideoLike
 
 OWNER = 'user_owner'
@@ -459,3 +461,95 @@ class CompleteUploadEndpointRemovedTests(TestCase):
                 self.assertEqual(response.status_code, 404)
                 self.video.refresh_from_db()
                 self.assertEqual(self.video.status, 'ready')
+
+
+class NamedSoundsTests(TestCase):
+    """Who gets the list of named sounds, and who may turn it on for visitors."""
+
+    ITEM = {'sound': 'siren', 't_seconds': 12.0, 'score': 0.81}
+    CALLERS = ('', STRANGER, OWNER, ADMIN)
+
+    def setUp(self):
+        cache.clear()
+        AdminUser.objects.create(clerk_user_id=ADMIN)
+        self.video = Video.objects.create(
+            owner_clerk_user_id=OWNER, title='Clip', status='ready', visibility='public',
+            approval_status='approved')
+
+    def _record(self, shared=False, items=(ITEM,)):
+        return EvidenceRecord.objects.create(
+            video=self.video, sounds={'available': True, 'items': list(items)}, sounds_shared=shared)
+
+    def _sounds(self, caller=''):
+        response = self.client.get(f'/api/videos/{self.video.id}/', HTTP_X_CLERK_USER_ID=caller)
+        self.assertEqual(response.status_code, 200)
+        return response.json()['video']['sounds']
+
+    def _patch(self, payload, caller=OWNER):
+        return self.client.patch(f'/api/videos/{self.video.id}/manage/', data=json.dumps(payload),
+                                 content_type='application/json', HTTP_X_CLERK_USER_ID=caller)
+
+    def test_visitors_get_nothing_until_the_owner_turns_it_on(self):
+        self._record()
+        full = {'available': True, 'items': [self.ITEM], 'shared': False}
+        for visibility in ('public', 'unlisted'):
+            Video.objects.filter(id=self.video.id).update(visibility=visibility)
+            self.assertEqual([self._sounds(caller) for caller in self.CALLERS], [None, None, full, full])
+
+        self.assertEqual(self._patch({'share_sounds': True}).status_code, 200)
+        self.assertEqual(self._sounds(), {'items': [self.ITEM]})
+        self.assertEqual(self._sounds(STRANGER), {'items': [self.ITEM]})
+        self.assertTrue(self._sounds(OWNER)['shared'])
+
+        self.assertEqual(self._patch({'share_sounds': False}).status_code, 200)
+        self.assertIsNone(self._sounds())
+
+    def test_a_shared_list_does_not_open_a_private_video(self):
+        self._record(shared=True)
+        Video.objects.filter(id=self.video.id).update(visibility='private')
+        for caller in ('', STRANGER):
+            response = self.client.get(f'/api/videos/{self.video.id}/', HTTP_X_CLERK_USER_ID=caller)
+            self.assertEqual(response.status_code, 404)
+
+    def test_no_record_an_empty_list_and_a_damaged_or_old_row(self):
+        self.assertEqual([self._sounds(caller) for caller in self.CALLERS], [None] * 4)
+        record = self._record(shared=True, items=())
+        self.assertIsNone(self._sounds())
+        self.assertEqual(self._sounds(OWNER), {'available': True, 'items': [], 'shared': True})
+        # The last is a sound, and a word about a person, that is not allowed.
+        for stored in ({}, [], 'x', {'available': True, 'items': [{**self.ITEM, 'sound': 'speech'}]}):
+            with self.subTest(stored=stored):
+                record.sounds = stored
+                record.save()
+                self.assertIsNone(self._sounds())
+                self.assertEqual(self._sounds(OWNER)['items'], [])
+
+    def test_only_the_owner_turns_it_on(self):
+        record = self._record()
+        for caller in ('', STRANGER, ADMIN):
+            self.assertEqual(self._patch({'share_sounds': True}, caller).status_code, 403)
+        record.refresh_from_db()
+        self.assertFalse(record.sounds_shared)
+
+    def test_a_bad_value_or_a_missing_list_is_refused_and_saves_nothing(self):
+        self.assertEqual(self._patch({'share_sounds': True}).status_code, 400)   # no list
+        record = self._record()
+        with patch('apps.videos.views.relocate_media') as relocate:
+            for value in ('true', 1, None, []):
+                with self.subTest(value=value):
+                    response = self._patch({'share_sounds': value, 'title': 'New', 'visibility': 'private'})
+                    self.assertEqual(response.status_code, 400)
+        relocate.assert_not_called()
+        record.refresh_from_db()
+        self.video.refresh_from_db()
+        self.assertEqual((record.sounds_shared, self.video.title, self.video.visibility), (False, 'Clip', 'public'))
+
+    def test_the_sounds_are_in_no_other_answer(self):
+        self._record(shared=True)
+        answers = [self.client.get('/api/feed/', HTTP_X_CLERK_USER_ID=OWNER),
+                   self.client.get('/api/videos/search/', {'q': 'Clip'}, HTTP_X_CLERK_USER_ID=OWNER),
+                   self._patch({'share_sounds': True})]
+        for response in answers:
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(str(self.video.id), response.content.decode())
+            self.assertNotIn('siren', response.content.decode())

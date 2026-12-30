@@ -33,6 +33,7 @@ import sys
 import time
 
 import risk
+import sounds
 
 # The version without the video risk score. Results made on a host that could
 # not run BADAS-Open carry this, so "requeue outdated" re-runs them elsewhere.
@@ -94,6 +95,24 @@ def risk_stage(video_path: str, enabled: bool, log=log) -> tuple[list[dict] | No
         reason = str(exc) or type(exc).__name__
     log(f'Video risk score skipped: {reason}')
     return None, reason, {'available': False, 'reason': reason}, BASE_VERSION
+
+
+def sounds_stage(video_path: str, enabled: bool, log=log) -> dict:
+    """The named sounds for the private result, or the reason there are none.
+
+    Private, so only a count is logged. Never raises.
+    """
+    if not enabled:
+        return {'available': False, 'reason': 'detection disabled'}
+    try:
+        found = sounds.find(video_path)
+    except Exception as exc:
+        found = {'available': False, 'reason': str(exc) or type(exc).__name__}
+    if found['available']:
+        log(f"Named {len(found['items'])} sound(s)")
+    else:
+        log(f"Naming sounds skipped: {found['reason']}")
+    return found
 
 
 def summary_stage(story: _Guarded | None, metadata: dict, started: float, log=log) -> str | None:
@@ -499,6 +518,10 @@ def main(argv: list[str]) -> int:
     except Exception as exc:
         log(f'Moment detection skipped: {exc}')
         private['moments'] = {'available': False, 'reason': str(exc)}
+
+    # Named sounds, such as a siren. The owner decides whether visitors see
+    # them, so private too. Its model is gone again when this returns.
+    private['sounds'] = sounds_stage(args.video_path, detecting)
 
     # The dashcam's own overlay: clock, speed, position. The uploader's
     # location and speed, so private like the rest. Never fails the job.

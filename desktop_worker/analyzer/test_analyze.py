@@ -24,6 +24,7 @@ import evidence
 import moments
 import overlay
 import risk
+import sounds
 import tracking
 from test_eval_nexar import _knocked_clip
 from capture_recording import RecordingCapture
@@ -95,6 +96,7 @@ class AnalyzeMainTests(unittest.TestCase):
                     (detection, 'content_box', self.content_box),
                     (risk, 'load_risk_model', mock.Mock(return_value=(None, 'CUDA not available'))),
                     (moments, 'read_audio', mock.Mock(return_value=None)),
+                    (sounds, 'load_model', mock.Mock(return_value=(None, 'sound model not installed'))),
                     # A Tesseract that reads nothing: the overlay sampler joins
                     # the pass on any host, and the overlay is 'not found'.
                     (overlay, 'find_tesseract', mock.Mock(return_value='tesseract' if tesseract else None)),
@@ -134,7 +136,7 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertEqual(result['metadata']['detection']['batch_size'], 16)
         self.assertEqual(result['metadata']['detection']['device'], 'cpu')
         self.assertIn('looks_like_dashcam', result['metadata']['classification'])
-        self.assertTrue({'provenance', 'moments', 'overlay', 'risk'} <= set(result['private']))
+        self.assertTrue({'provenance', 'moments', 'overlay', 'risk', 'sounds'} <= set(result['private']))
         sheets = [a for a in result['artifacts'] if a['kind'] == 'contact_sheet']
         self.assertEqual(len(sheets), 1)
         self.assertEqual(os.path.dirname(os.path.abspath(sheets[0]['path'])), os.path.abspath(self.out))
@@ -153,6 +155,35 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertIs(find.call_args.kwargs['model'], self.model)
         self.assertIs(sampler_for.call_args.args[1], self.model)
         self.assertEqual(run.result['private']['moments']['signals']['closest_vehicle'], 'measured')
+
+    def test_named_sounds_are_private_and_only_counted_in_the_log(self):
+        found = {'available': True, 'items': [{'sound': 'siren', 't_seconds': 12.0, 'score': 0.81}]}
+        run = self.run_main(patches=((sounds, 'find', mock.Mock(return_value=found)),))
+        self.assertEqual(run.code, 0, run.stderr)
+        result = run.result
+        self.assertEqual(result['private'].pop('sounds'), found)
+        self.assertNotIn('siren', json.dumps(result))
+        self.assertIn('Named 1 sound(s)', run.stderr)
+        self.assertNotIn('siren', run.stderr)
+
+    def test_sounds_that_cannot_be_named_cost_only_themselves(self):
+        with_reason = {
+            'sound model not installed': (),
+            'no sound could be read': ((sounds, 'load_model', mock.Mock(return_value=(object(), None))),),
+            'broken': ((sounds, 'find', mock.Mock(side_effect=RuntimeError('broken'))),),
+        }
+        for reason, patches in with_reason.items():
+            with self.subTest(reason=reason):
+                run = self.run_main(patches=patches)
+                self.assertEqual(run.code, 0, run.stderr)
+                self.assertEqual(run.result['private']['sounds'], {'available': False, 'reason': reason})
+                self.assertTrue(run.result['private']['moments']['available'])
+
+    def test_no_detect_names_no_sounds(self):
+        find = mock.Mock()
+        run = self.run_main('--no-detect', patches=((sounds, 'find', find),))
+        find.assert_not_called()
+        self.assertFalse(run.result['private']['sounds']['available'])
 
     def test_no_detect_never_loads_the_model(self):
         run = self.run_main('--no-detect', '--out-dir', self.out)

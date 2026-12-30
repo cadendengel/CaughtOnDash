@@ -13,7 +13,7 @@ import {
   statusTone,
   STATUS_TONE,
 } from '../videoFormat'
-import { canOpenIncident, canRequestAnalysis, canReview } from '../permissions'
+import { canOpenIncident, canRequestAnalysis, canReview, canShareSounds } from '../permissions'
 import { TAG_VARIANT } from '../ui'
 
 const NOW = Date.parse('2026-06-15T12:00:00Z')
@@ -147,6 +147,12 @@ describe('permissions', () => {
     expect(canOpenIncident(video(), OTHER, true)).toBe(true)
     expect(canOpenIncident(video(), OTHER, false)).toBe(false)
     expect(canOpenIncident(null, OWNER, true)).toBe(false)
+  })
+
+  it('offers the choice to share the sounds to the owner only', () => {
+    expect(canShareSounds(video(), OWNER)).toBe(true)
+    expect(canShareSounds(video(), OTHER)).toBe(false)
+    expect(canShareSounds({}, undefined)).toBe(false)
   })
 
   it('returns false from all three when there is no user id', () => {

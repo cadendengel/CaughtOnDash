@@ -63,8 +63,9 @@ Keep the versions pinned to `requirements.txt`: an unpinned or older CUDA index
 ### ffmpeg (recommended)
 
 The analyzer calls `ffprobe` to read where a file came from (see *Private
-evidence* below). Without it analysis still runs and the report says provenance
-was unavailable.
+evidence* below), and `ffmpeg` to read the sound for the moments and the named sounds.
+Without them analysis still runs: the report says provenance was unavailable,
+and no sounds are named.
 
 ```bash
 brew install ffmpeg          # macOS
@@ -178,7 +179,8 @@ One JSON object per line on stdout:
 
 `metadata` is published with the video. `private` and `artifacts` are not: the
 worker sends them to the backend's private evidence store, readable only by the
-video's owner and admins. Anything that could identify a person or place goes
+video's owner and admins, except that the owner can show the list of named
+sounds to visitors. Anything that could identify a person or place goes
 there, never in `metadata`. Artifact paths are always inside `--out-dir`, and
 the worker refuses to upload any that are not.
 
@@ -431,6 +433,29 @@ risk peak within 2 s of either (the model anticipates, so its peak can lead the
 impact). A risk peak with no sound or jolt is a `possible` candidate, never a
 moment. The curve is private, never in the published metadata.
 
+## Named sounds (optional)
+
+`sounds.py` lists sounds with their time, such as "possible siren at 0:12", in
+`private.sounds`. The owner sees the list and can show it to visitors. It
+listens to 2 s windows, one each second, on this host only.
+
+```json
+{"available": true, "items": [{"sound": "siren", "t_seconds": 12.0, "score": 0.81}]}
+{"available": false, "reason": "sound model not installed"}
+```
+
+- The model is `mn10_as` from [EfficientAT](https://github.com/fschmid56/EfficientAT)
+  (code MIT; the weights are published in the same MIT project). Its network is
+  in `sounds_model.py`. `fetch-weights` installs the weights as
+  `sounds-mn10-as.pt`; a job never downloads them.
+- It needs torch and `ffmpeg`. Without them, without the weights or without a
+  sound track, no sounds are named and the rest of the analysis is unchanged.
+- Only sounds that passed the trial in `eval/RESULTS.md` are reported
+  (`NAMED` in `sounds.py`; the backend and the page have the same list). The
+  model also knows speech and other words about people: those scores are never
+  read.
+- A sound that is not listed may still have happened.
+
 ## Summary model (optional)
 
 A vision-language model that runs on this host and describes the road, the light
@@ -552,6 +577,9 @@ fallback would produce plausible-looking results stamped with the
 `detect-2.0` analyzer version, and "Requeue outdated" would then mark the
 corpus as current on a model that never ran.
 
+They also fetch `sounds-mn10-as.pt` (~20 MB, see "Named sounds"). That one is
+optional: if its download fails, the scripts warn and still succeed.
+
 **Licence:** BDD100K is non-commercial (research/education), and a model
 trained on it inherits that. Fine for CaughtOnDash as a personal project;
 revisit before any commercial use.
@@ -646,6 +674,11 @@ sounds (crashes, horns, potholes, doors, sirens, driving). Clone that repository
 to `~/datasets/nina`, then `fetch` (audio from YouTube via yt-dlp, which needs
 Node or another JavaScript runtime), `measure`, `score`. The audio is YouTube
 content: keep it local. Results for both are in `eval/RESULTS.md`.
+
+`eval/nina.py tag` and `names` try the sound model on the same recordings and
+count right, wrong and missed names per sound. `tag --drives DIR` also scores a
+folder of unlabelled drives, of which `names` prints totals only. The set may
+test the model and never train or tune it.
 
 `eval/road_signs.py` measures `signs.py`, which reads route numbers and town
 names from road signs and names the state they point to. The analysis does not

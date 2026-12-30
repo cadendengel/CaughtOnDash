@@ -11,11 +11,20 @@ The full audio of each video is measured rather than NINA's trimmed clips:
 audio_rises compares each 100 ms peak to the surrounding 3 s, so it needs the
 continuous track to behave as it does on real footage.
 
-Three steps, each resumable:
+The first three steps are each resumable:
 
     python eval/nina.py fetch     # audio only, via yt-dlp, throttled
     python eval/nina.py measure   # audio_rises per video, cached
     python eval/nina.py score     # per-class rates; with Nexar measured, a combined estimate
+
+Two more try the sound model (sounds.py) on the same recordings. They may test
+it and never train it, and its settings are not tuned on them:
+
+    python eval/nina.py tag       # scores per 2 s window, cached; needs the sound model
+    python eval/nina.py names     # right, wrong and missed names per sound
+
+With `--drives DIR`, `tag` also scores a folder of unlabelled drives, and
+`names` then prints how often each sound was named there, as totals only.
 
 Labels come from a clone of the NINA repository (default ~/datasets/nina).
 The audio is YouTube content: it stays local and is never redistributed.
@@ -25,8 +34,10 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import hashlib
 import json
 import math
+import shutil
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -44,6 +55,21 @@ DEFAULT_NEXAR = Path.home() / 'datasets' / 'nexar'
 SWEEP_DB = (3, 4, 5, 6, 8, 10, 12)
 # A labelled segment's edges are hand-placed; allow this much either side.
 SEGMENT_SLACK_SECONDS = 0.5
+
+# The labels that make each named sound of sounds.py right.
+SOUND_LABELS = {
+    'horn': {'horn'},
+    'skid': {'tire'},
+    'siren': {'ambulance', 'firetruck', 'police'},
+    'impact': {'crash'},
+}
+# A sound is kept when this share of its judged names is right, and it can only
+# be judged on this many names from this many videos.
+MIN_PRECISION = 0.7
+MIN_JUDGED = 10
+MIN_JUDGED_VIDEOS = 3
+# `tag` reads this much of a recording at a time.
+TAG_PART_SECONDS = 1800
 
 
 # --- Labels -----------------------------------------------------------------
@@ -277,17 +303,164 @@ def score(data: Path, nexar: Path) -> None:
     (data / 'score.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
 
 
+# --- Named sounds -----------------------------------------------------------
+
+def _scored(model, path: Path) -> tuple[float, list]:
+    """(duration, windows) of a recording, read in parts: one of NINA's runs for ten hours.
+
+    Each part is a second longer than the step to the next, so the windows
+    continue across parts as they would in one piece.
+    """
+    import moments
+    import sounds
+
+    seconds, windows, offset = 0.0, [], 0
+    while True:
+        samples = moments.read_audio(str(path), sounds.RATE, start=offset, seconds=TAG_PART_SECONDS + 1)
+        # Up to a second is the overlap with the part before, already scored.
+        if samples is None or (offset and len(samples) <= sounds.RATE):
+            break
+        seconds = offset + len(samples) / sounds.RATE
+        windows += [[offset + start, scored] for start, scored in sounds.scores(model, samples)]
+        if len(samples) < (TAG_PART_SECONDS + 1) * sounds.RATE:
+            break
+        offset += TAG_PART_SECONDS
+    return seconds, windows
+
+
+def _tag_into(cache: Path, files: dict[str, Path]) -> None:
+    """Score each file's windows with the sound model into cache/<name>.json; resumable."""
+    import numpy as np
+
+    import sounds
+
+    todo = {name: path for name, path in files.items() if not (cache / f'{name}.json').exists()}
+    print(f'{len(files)} files; {len(todo)} to tag.', flush=True)
+    if not todo:
+        return
+    if shutil.which('ffmpeg') is None:
+        raise SystemExit('ffmpeg is not on PATH.')
+    model, reason = sounds.load_model()
+    if model is None:
+        raise SystemExit(f'{reason}: run fetch-weights first.')
+    # Silence must name nothing; if it does, no other number here means anything.
+    if sounds.name_sounds(sounds.scores(model, np.zeros(12 * sounds.RATE, dtype=np.float32)), sounds.CLASSES):
+        raise SystemExit('The sound model names sounds in silence; not tagging.')
+    cache.mkdir(parents=True, exist_ok=True)
+    for name, path in todo.items():
+        duration, windows = _scored(model, path)
+        record = ({'id': name, 'duration': duration, 'windows': windows} if windows
+                  else {'id': name, 'error': 'no audio decoded'})
+        (cache / f'{name}.json').write_text(json.dumps(record), encoding='utf-8')
+    print(f'Tagged {len(todo)} new files.')
+
+
+def tag(data: Path, drives: Path | None) -> None:
+    found = {video_id: _audio_file(data / 'audio', video_id) for video_id in read_labels(data / 'labels')}
+    _tag_into(data / 'tagged', {name: path for name, path in found.items() if path})
+    if drives:
+        # Only finished files (a download still running has another suffix), and
+        # each once: the same drive can be there under two names.
+        unique = {}
+        for path in sorted(drives.iterdir()):
+            if path.suffix.lower() in youtube.MEDIA_SUFFIXES:
+                with path.open('rb') as file:
+                    unique.setdefault(hashlib.file_digest(file, 'sha256').digest(), path)
+        _tag_into(data / 'tagged-drives', {path.stem: path for path in unique.values()})
+
+
+def _tagged(cache: Path) -> dict[str, dict]:
+    records = (json.loads(path.read_text(encoding='utf-8')) for path in sorted(cache.glob('*.json')))
+    return {record['id']: record for record in records if 'error' not in record}
+
+
+def _overlaps(start: float, segment: dict) -> bool:
+    import sounds
+
+    return start < segment['end'] and start + sounds.WINDOW_SECONDS > segment['start']
+
+
+def count_names(sound: str, tagged: dict[str, dict], labels: dict[str, list[dict]]) -> dict:
+    """Right, wrong, not judged and missed names of one sound over the labelled videos.
+
+    A name is judged by its strongest window: right when that overlaps a
+    matching label, wrong when it overlaps only other labels, and not judged
+    where nothing is labelled, because the labels have gaps. A matching label
+    is missed when no window naming the sound overlaps it.
+    """
+    import sounds
+
+    counts = {'right': 0, 'wrong': 0, 'not_judged': 0, 'missed': 0, 'labelled': 0}
+    videos = set()
+    for video_id, record in tagged.items():
+        segments = labels.get(video_id, [])
+        matching = [s for s in segments if s['cls'] in SOUND_LABELS[sound]]
+        runs = sounds.named_runs(record['windows'], sound)
+        for run in runs:
+            strongest = max(run, key=lambda window: window[1])[0]
+            touched = [s for s in segments if _overlaps(strongest, s)]
+            if not touched:
+                counts['not_judged'] += 1
+                continue
+            videos.add(video_id)
+            counts['right' if any(s in matching for s in touched) else 'wrong'] += 1
+        starts = [start for run in runs for start, _ in run]
+        counts['labelled'] += len(matching)
+        counts['missed'] += sum(1 for s in matching if not any(_overlaps(start, s) for start in starts))
+    return {**counts, 'videos': len(videos)}
+
+
+def verdict(counts: dict) -> str:
+    judged = counts['right'] + counts['wrong']
+    if judged < MIN_JUDGED or counts['videos'] < MIN_JUDGED_VIDEOS:
+        return 'too few to judge'
+    return 'passes' if counts['right'] / judged >= MIN_PRECISION else 'below the bar'
+
+
+def names(data: Path) -> None:
+    import sounds
+
+    tagged = _tagged(data / 'tagged')
+    if not tagged:
+        raise SystemExit('Nothing tagged yet: run `fetch` and `tag` first.')
+    labels = read_labels(data / 'labels')
+    print(f'{len(tagged)} videos tagged, a sound is named at {sounds.NAMED_SCORE} or more.\n')
+    print('| sound | right | wrong | right share | missed | labelled | not judged | videos judged | result |')
+    print('|---|---|---|---|---|---|---|---|---|')
+    for sound in sounds.CLASSES:
+        c = count_names(sound, tagged, labels)
+        judged = c['right'] + c['wrong']
+        share = f"{100 * c['right'] / judged:.0f}%" if judged else 'n/a'
+        print(f"| {sound} | {c['right']} | {c['wrong']} | {share} | {c['missed']} | {c['labelled']} "
+              f"| {c['not_judged']} | {c['videos']} | {verdict(c)} |")
+
+    drives = _tagged(data / 'tagged-drives')
+    hours = sum(record['duration'] for record in drives.values()) / 3600
+    if hours:
+        print(f'\nUnlabelled drives: {len(drives)} files, {hours:.2f} hours. Names, right or not:\n')
+        print('| sound | names | per hour | files with one |')
+        print('|---|---|---|---|')
+        for sound in sounds.CLASSES:
+            found = [len(sounds.named_runs(record['windows'], sound)) for record in drives.values()]
+            print(f'| {sound} | {sum(found)} | {sum(found) / hours:.1f} | {sum(1 for n in found if n)} |')
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('command', choices=('fetch', 'measure', 'score'))
+    parser.add_argument('command', choices=('fetch', 'measure', 'score', 'tag', 'names'))
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--nexar', type=Path, default=DEFAULT_NEXAR)
     parser.add_argument('--pause', type=float, default=8.0, help='fetch: seconds between downloads')
+    parser.add_argument('--drives', type=Path, help='tag: also score the drives in this folder')
     args = parser.parse_args(argv)
     if args.command == 'fetch':
         fetch(args.data, args.pause)
     elif args.command == 'measure':
         measure(args.data)
+    elif args.command == 'tag':
+        tag(args.data, args.drives)
+    elif args.command == 'names':
+        names(args.data)
     else:
         score(args.data, args.nexar)
 

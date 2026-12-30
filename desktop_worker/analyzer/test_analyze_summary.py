@@ -24,6 +24,7 @@ import moments
 import narrative
 import overlay
 import risk
+import sounds
 from capture_recording import RecordingCapture
 from test_analyze import _Run, _smooth_clip
 
@@ -91,6 +92,7 @@ class SummaryRunTests(unittest.TestCase):
                     (detection, 'classify_footage', mock.Mock(return_value={'looks_like_dashcam': dashcam})),
                     (risk, 'load_risk_model', mock.Mock(return_value=(None, 'CUDA not available'))),
                     (moments, 'read_audio', mock.Mock(return_value=None)),
+                    (sounds, 'load_model', mock.Mock(return_value=(None, 'sound model not installed'))),
                     (overlay, 'find_tesseract', mock.Mock(return_value='tesseract')),
                     (overlay, '_ocr', mock.Mock(return_value='')),
                     *patches):

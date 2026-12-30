@@ -45,7 +45,8 @@ logger = logging.getLogger(__name__)
 
 def _auth_required() -> JsonResponse:
     return JsonResponse({'detail': 'Authentication required.'}, status=401)
-from apps.incidents.services import record_upload
+from apps.incidents.models import EvidenceRecord
+from apps.incidents.services import record_upload, sounds_for
 from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_bytes_to_supabase, upload_private_bytes
 from apps.videos.cleanup import delete_video_storage
 from apps.videos.media import relocate_media
@@ -480,6 +481,9 @@ def video_detail_view(request, video_id):
         comments_count=VideoComment.objects.filter(video_id=video_uuid).count(),
     )
     video_data['shares_count'] = 0
+    # Only here: the feed, search and the live updates never carry the sounds.
+    video_data['sounds'] = sounds_for(
+        video, full=_can_view_private(current_clerk_user_id, video.owner_clerk_user_id))
 
     return JsonResponse(response_envelope('video', {'video': video_data}), status=200)
 
@@ -1056,6 +1060,13 @@ def video_update_delete_view(request, video_id):
             if len(description) > DESCRIPTION_MAX_LENGTH:
                 return JsonResponse({'detail': _DESCRIPTION_TOO_LONG}, status=400)
 
+        share_sounds = payload.get('share_sounds')
+        if 'share_sounds' in payload:
+            if not isinstance(share_sounds, bool):
+                return JsonResponse({'detail': 'share_sounds must be true or false.'}, status=400)
+            if share_sounds and not (sounds_for(video, full=True) or {}).get('items'):
+                return JsonResponse({'detail': 'This video has no list of sounds to show.'}, status=400)
+
         if 'visibility' in payload:
             visibility = str(payload['visibility']).strip()
             if visibility not in dict(Video.VISIBILITY_CHOICES):
@@ -1088,6 +1099,8 @@ def video_update_delete_view(request, video_id):
         if updated_fields:
             updated_fields.append('updated_at')
             video.save(update_fields=updated_fields)
+        if share_sounds is not None:
+            EvidenceRecord.objects.filter(video=video).update(sounds_shared=share_sounds)
 
         return JsonResponse(response_envelope('video', {'video': video.to_dict()}), status=200)
 

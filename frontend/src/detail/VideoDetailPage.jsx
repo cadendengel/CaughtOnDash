@@ -4,7 +4,7 @@
 import { useRef } from 'react'
 import { CommentNode } from '../comments/CommentNode'
 import { CommentsLoadError } from '../comments/CommentsLoadError'
-import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from '../components/VideoInfo'
+import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, SoundList, TagPills } from '../components/VideoInfo'
 import { COMMENT_MAX_LENGTH } from '../textLimits'
 import { getDisplayName, getHandle } from '../videoFormat'
 import {
@@ -41,6 +41,10 @@ export function VideoDetailPage({
   analysisError,
   onRequestAnalysis,
   onDecideApproval,
+  canShareSounds,
+  shareSoundsLoading,
+  shareSoundsError,
+  onShareSounds,
   tagsExpanded,
   onToggleTags,
 }) {
@@ -134,6 +138,13 @@ export function VideoDetailPage({
       <TagPills tags={video.tags || []} expanded={tagsExpanded} onToggle={() => onToggleTags(video.id)} />
       <DashcamBadge post={video} />
       <DetectionTimeline video={video} onSeek={seek} />
+      <SoundList
+        video={video}
+        onSeek={seek}
+        onShare={canShareSounds ? (share) => onShareSounds(video.id, share) : undefined}
+        shareLoading={shareSoundsLoading}
+        shareError={shareSoundsError}
+      />
 
       <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>
 
