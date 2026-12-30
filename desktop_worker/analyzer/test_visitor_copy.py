@@ -3,6 +3,7 @@
 Clips are made up here with ffmpeg: no real footage is used.
 """
 import hashlib
+import io
 import json
 import struct
 import subprocess
@@ -18,6 +19,19 @@ import numpy as np
 import visitor_copy
 
 HERE = Path(__file__).resolve().parent
+# blur_areas.py with a stand-in for its models: it finds what is nearly white.
+STAND_IN_FINDER = f"""
+import sys
+sys.path.insert(0, {str(HERE)!r})
+import blur_areas, numpy
+
+def find(frame):
+    rows, columns = numpy.where(frame.min(axis=2) > 200)
+    return [('plate', 0.9, (columns.min(), rows.min(), columns.max() + 1, rows.max() + 1))] if len(rows) else []
+
+blur_areas.Finder = lambda *_arguments: find
+sys.exit(blur_areas.main())
+"""
 SECRETS = (b'SECRETCAM', b'40.712', b'74.006', b'x264 - core')
 
 try:
@@ -162,7 +176,12 @@ class MadeUpClipTests(unittest.TestCase):
     def sound():
         return ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=3']
 
+    def clear(self):
+        for name in ('copy.mp4', 'copy.jpg', 'found.json'):
+            (self.folder / name).unlink(missing_ok=True)
+
     def copy(self, source, **options):
+        self.clear()
         output, poster = self.folder / 'copy.mp4', self.folder / 'copy.jpg'
         return visitor_copy.make_copy(source, output, poster, **options), output, poster
 
@@ -345,6 +364,77 @@ class MadeUpClipTests(unittest.TestCase):
             self.copy(source, areas=self.folder / 'missing.json')
         self.assertFalse((self.folder / 'copy.mp4').exists())
         self.assertFalse((self.folder / 'copy.jpg').exists())
+
+    # --- Finding the areas ---
+
+    def finder(self, code):
+        script = self.folder / 'finder.py'
+        script.write_text(code, encoding='utf-8')
+        return [sys.executable, str(script), '--models', str(self.folder)]
+
+    def left_behind(self):
+        return sorted(path.name for path in self.folder.glob('*')
+                      if path.name.startswith(('copy.', 'found.json')))
+
+    def test_a_moving_thing_is_found_and_covered_in_every_picture(self):
+        mark = (",geq=lum='if(between(X,20+T*70,43+T*70)*between(Y,60,75),255*mod(floor(X/4)+floor(Y/4),2),110)'"
+                ':cb=128:cr=128')
+        steady = self.pattern('mark.mp4', filters=mark)
+        uneven = self.pattern('mark-uneven.mp4', filters=mark + ",select='not(between(n,10,22))',setpts='PTS+0.4/TB'",
+                              extra=['-fps_mode', 'vfr'])
+        turned = self.folder / 'mark-turned.mp4'
+        self.ffmpeg('-display_rotation', '90', '-i', str(steady), '-c', 'copy', str(turned))
+        found = self.folder / 'found.json'
+        for source, width, height in ((steady, 320, 180), (uneven, 320, 180), (turned, 180, 320)):
+            with self.subTest(source.name):
+                before = hashlib.sha256(source.read_bytes()).digest()
+                plain = self.frames(self.copy(source)[1], width, height)
+                self.assertTrue(all(picture.max() > 220 for _, picture in plain))
+                _, output, poster = self.copy(source, areas=found, finder=self.finder(STAND_IN_FINDER))
+                frames = self.frames(output, width, height)
+                self.assertEqual([time for time, _ in frames], [time for time, _ in plain])
+                self.assertLess(max(picture.max() for _, picture in frames), 200)
+                self.assertLess(self.frames(poster, width, height)[0][1].max(), 200)
+                sent = json.loads(found.read_text())
+                self.assertEqual((sent['width'], sent['height'], sent['fps']), (width, height, 5.0))
+                self.assertGreater(len(sent['areas']), 5)
+                self.assertEqual(self.left_behind(), ['copy.jpg', 'copy.mp4', 'found.json'])
+                self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), before)
+
+    def test_a_finder_that_fails_leaves_nothing_behind(self):
+        found = self.folder / 'found.json'
+        half = "import sys; from pathlib import Path; Path(sys.argv[4]).write_text('{\"width\": 1'); "
+        cases = {
+            'crashes halfway': (half + 'raise ValueError("out of memory")', 'out of memory', visitor_copy.CopyError),
+            'writes half a list': (half, 'damaged', visitor_copy.CopyError),
+            'is not installed': ('import sys; print("no model", file=sys.stderr); sys.exit(3)', 'no model',
+                                 visitor_copy.NoBlurTool),
+        }
+        for name, (code, reason, kind) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(visitor_copy.CopyError, reason) as raised:
+                self.copy(self.dirty, areas=found, finder=self.finder(code))
+            self.assertIs(type(raised.exception), kind)
+            self.assertEqual(self.left_behind(), [])
+        with self.assertRaises(visitor_copy.NoBlurTool):
+            self.copy(self.dirty, areas=found, finder=[str(self.folder / 'no-python.exe')])
+        with self.assertRaisesRegex(visitor_copy.CopyError, 'did not finish'), \
+                mock.patch.object(visitor_copy, '_run'):
+            visitor_copy.find_areas(self.dirty, found, self.finder('import time; time.sleep(60)'), 0.5)
+        self.assertEqual(self.left_behind(), [])
+
+    def test_the_program_says_when_the_blur_tool_is_missing(self):
+        targets = ['--output', str(self.folder / 'copy.mp4'), '--poster', str(self.folder / 'copy.jpg')]
+        find = [str(self.dirty), *targets, '--find-areas', str(self.folder / 'found.json')]
+        # The folder exists, but holds no model: the real blur_areas.py says so.
+        self.clear()
+        for tool in ([], ['--blur-python', sys.executable, '--blur-models', str(self.folder)]):
+            with mock.patch('sys.stderr', new_callable=io.StringIO) as said:
+                self.assertEqual(visitor_copy.main([*find, *tool]), visitor_copy.EXIT_NO_BLUR_TOOL)
+            self.assertIn('centerface' if tool else '--blur-python', said.getvalue())
+            self.assertEqual(self.left_behind(), [])
+        for wrong in ([*find, '--areas', 'x.json'], [str(self.dirty), *targets, '--find-areas', str(self.dirty)]):
+            with mock.patch('sys.stderr'), self.assertRaises(SystemExit):
+                visitor_copy.main(wrong)
 
     def test_the_program_prints_its_result_or_its_reason(self):
         def run(*arguments):

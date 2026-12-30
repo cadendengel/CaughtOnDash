@@ -1,7 +1,8 @@
 """Make the copy of a clip that visitors watch, and its still picture.
 
     python visitor_copy.py <video> --output copy.mp4 --poster copy.jpg [--max-bytes N]
-                           [--areas areas.json]
+                           [--areas areas.json |
+                            --find-areas areas.json --blur-python PYTHON --blur-models DIR]
     python visitor_copy.py --check
 
 The copy holds one picture track and at most one sound track, and nothing
@@ -18,6 +19,8 @@ from the finished copy, so it follows by itself.
 With --areas the places in that list, as blur_areas.py writes it, are blurred
 for as long as the list says. A list that cannot be read or drawn fails the
 step: a copy without its blur is never left behind. The video is only read.
+With --find-areas blur_areas.py looks for faces and plates first, in a small
+temporary sample of the clip; they are written to that file and blurred.
 
 It is separate from analyze.py on purpose: it needs none of its packages, and
 a clip gets its copy whether or not it is ever analyzed. ffmpeg comes from the
@@ -25,7 +28,8 @@ imageio-ffmpeg package and runs as a program of its own. It is not put on
 PATH, where moments.py and evidence.py would start to use it.
 
 --check only says whether ffmpeg is there. Prints one JSON line on success. On failure it prints the reason to stderr and
-exits with 1, or with 3 when ffmpeg is not installed.
+exits with 1, with 3 when ffmpeg is not installed, or with 5 when the finder of
+faces and plates, its packages or its models are not.
 """
 from __future__ import annotations
 
@@ -55,6 +59,11 @@ DEFAULT_TIMEOUT_SECONDS = 1800
 
 EXIT_FAILED = 1
 EXIT_NO_FFMPEG = 3
+EXIT_NO_BLUR_TOOL = 5
+
+# Runs with a Python of its own: its packages do not go together with the analyzer's.
+FINDER_SCRIPT = Path(__file__).resolve().with_name('blur_areas.py')
+FINDER_EXIT_NOT_INSTALLED = 3  # blur_areas.EXIT_NOT_INSTALLED
 
 # Data that comes with the frames, such as HDR brightness, would be written into
 # the copy in boxes that check_copy refuses. ffmpeg turns the picture before these
@@ -73,6 +82,11 @@ MASK_CELL = 8
 MASKS_PER_SECOND = 10
 # Frame times are rounded in the file, so an area counts for a moment longer.
 MASK_TIME_MARGIN = 0.02
+
+# The finder counts frames and trusts the frame rate in the header, so it gets
+# samples at a steady rate on the copy's own clock: picture k is what the copy
+# shows at k/5 s. tpad comes first, or the last sample repeats an older picture.
+SAMPLE_FILTERS = ['tpad=stop_mode=clone:stop_duration=0.4', 'fps=5:round=up:start_time=0']
 
 # Only a local file in a common video container is opened: a playlist could
 # name other files or addresses to read.
@@ -103,6 +117,10 @@ class NoFfmpeg(CopyError):
     """imageio-ffmpeg, or the ffmpeg program in it, is not installed."""
 
 
+class NoBlurTool(CopyError):
+    """The finder of faces and plates cannot run on this PC, whatever the clip."""
+
+
 def ffmpeg_path() -> str:
     try:
         import imageio_ffmpeg
@@ -111,12 +129,16 @@ def ffmpeg_path() -> str:
         raise NoFfmpeg('ffmpeg is not installed: pip install -r requirements.txt') from exc
 
 
+def _process_flags() -> int:
+    """Below normal priority: an analysis may be running on this PC."""
+    if os.name == 'nt':
+        return subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
+    return 0
+
+
 def _run(arguments: list[str], timeout: float, feed: Iterable[bytes] | None = None) -> str:
     """Run ffmpeg and return its stdout; CopyError when it fails. `feed` is written to its stdin."""
-    # Below normal priority: an analysis may be running on this PC.
-    flags = 0
-    if os.name == 'nt':
-        flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW
+    flags = _process_flags()
     command = [ffmpeg_path(), '-hide_banner', '-nostdin', '-loglevel', 'error', *arguments]
     try:
         if feed is None:
@@ -224,6 +246,39 @@ def read_areas(path: Path) -> dict:
     except (ValueError, TypeError, KeyError, OverflowError) as exc:
         raise CopyError(f'the list of areas to blur is damaged: {str(exc)[:200]}') from exc
     return {'width': width, 'height': height, 'areas': areas}
+
+
+def finder_command(python: str | None, models: str | None, cuda_libraries: str | None = None) -> list[str]:
+    """How to start blur_areas.py, up to the clip and the output; NoBlurTool when it is not set up."""
+    if not python or not models:
+        raise NoBlurTool('finding faces and plates needs --blur-python and --blur-models')
+    command = [python, str(FINDER_SCRIPT), '--models', models]
+    return command + (['--cuda-libraries', cuda_libraries] if cuda_libraries else [])
+
+
+def find_areas(source: Path, areas: Path, finder: list[str], timeout: float) -> None:
+    """Look for faces and plates in the clip and write them to `areas`, in times and pixels of the copy."""
+    samples = areas.with_name(areas.name + '.samples.mp4')
+    try:
+        _run([
+            '-y', *INPUT_LIMITS, '-i', str(source), '-map', '0:V:0', '-map_metadata', '-1',
+            '-vf', ','.join(PICTURE_FILTERS + SAMPLE_FILTERS),
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '10', '-f', 'mp4', str(samples),
+        ], timeout)
+        try:
+            done = subprocess.run([*finder, '--output', str(areas), str(samples)], stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=timeout, check=False, creationflags=_process_flags())
+        except subprocess.TimeoutExpired as exc:
+            raise CopyError(f'finding faces and plates did not finish within {timeout:.0f} seconds') from exc
+        except OSError as exc:
+            raise NoBlurTool(f'the Python for finding faces and plates could not be started: {exc}') from exc
+    finally:
+        samples.unlink(missing_ok=True)
+    if done.returncode != 0:
+        lines = done.stderr.decode('utf-8', 'replace').strip().splitlines()
+        reason = lines[-1][:300] if lines else f'exit code {done.returncode}'
+        kind = NoBlurTool if done.returncode == FINDER_EXIT_NOT_INSTALLED else CopyError
+        raise kind(f'finding faces and plates failed: {reason}')
 
 
 def _copy_dimensions(source: Path, timeout: float) -> tuple[int, int]:
@@ -382,12 +437,16 @@ def check_still(path: Path) -> None:
 
 
 def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT_MAX_BYTES,
-              timeout: float = DEFAULT_TIMEOUT_SECONDS, areas: Path | None = None) -> dict:
+              timeout: float = DEFAULT_TIMEOUT_SECONDS, areas: Path | None = None,
+              finder: list[str] | None = None) -> dict:
     """Write the visitor's copy and its still. Neither is left behind on failure.
 
-    `areas` is a file with the areas to blur in both.
+    `areas` is a file with the areas to blur in both. With `finder` (see
+    finder_command) they are looked for and written there first.
     """
     try:
+        if finder:
+            find_areas(source, areas, finder, timeout)
         blur = read_areas(areas) if areas else None
         seconds = played_seconds(source, timeout)
         rate = _bits_per_second(max_bytes, seconds)
@@ -407,6 +466,8 @@ def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT
     except BaseException:
         output.unlink(missing_ok=True)
         poster.unlink(missing_ok=True)
+        if finder:
+            areas.unlink(missing_ok=True)
         raise
     return {'size_bytes': size, 'duration_seconds': round(copy_seconds, 3), 'source_seconds': round(seconds, 3)}
 
@@ -418,23 +479,36 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--output', type=Path, help='where to write the MP4')
     parser.add_argument('--poster', type=Path, help='where to write the still (JPEG)')
     parser.add_argument('--max-bytes', type=int, default=DEFAULT_MAX_BYTES)
-    parser.add_argument('--areas', type=Path, help='blur the areas in this file (JSON as blur_areas.py writes it)')
+    blur = parser.add_mutually_exclusive_group()
+    blur.add_argument('--areas', type=Path, help='blur the areas in this file (JSON as blur_areas.py writes it)')
+    blur.add_argument('--find-areas', type=Path, help='find faces and plates, write them to this file and blur them')
+    parser.add_argument('--blur-python', help='the Python with the packages of requirements-blur.txt')
+    parser.add_argument('--blur-models', help='folder with the two models of blur_areas.py')
+    parser.add_argument('--cuda-libraries', help="folder with CUDA 13's libraries, if they are not on PATH")
     parser.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT_SECONDS, help='seconds for each ffmpeg run')
     args = parser.parse_args(argv)
 
     if not args.check:
         if not (args.video and args.output and args.poster):
             parser.error('a video, --output and --poster are needed')
-        if args.video.resolve() in (args.output.resolve(), args.poster.resolve()):
+        written = [path.resolve() for path in (args.output, args.poster, args.find_areas) if path]
+        if args.video.resolve() in written:
             parser.error('the copy must not replace the video')
     try:
         if args.check:
             _run(['-version'], 60)
             return 0
-        result = make_copy(args.video, args.output, args.poster, args.max_bytes, args.timeout, args.areas)
+        finder = None
+        if args.find_areas:
+            finder = finder_command(args.blur_python, args.blur_models, args.cuda_libraries)
+        result = make_copy(args.video, args.output, args.poster, args.max_bytes, args.timeout,
+                           args.areas or args.find_areas, finder)
     except NoFfmpeg as exc:
         print(exc, file=sys.stderr)
         return EXIT_NO_FFMPEG
+    except NoBlurTool as exc:
+        print(exc, file=sys.stderr)
+        return EXIT_NO_BLUR_TOOL
     except (CopyError, OSError) as exc:
         print(exc, file=sys.stderr)
         return EXIT_FAILED
