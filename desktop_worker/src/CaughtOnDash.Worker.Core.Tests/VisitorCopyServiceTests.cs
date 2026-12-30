@@ -34,6 +34,8 @@ namespace CaughtOnDash.Worker.Core.Tests
             public readonly List<string> Requests = new();
             public readonly List<Dictionary<string, string>> Uploads = new();
             public string FailBody = "";
+            public string ClaimBody = "";
+            public string Voices = "";
 
             public Backend(Guid videoId) => _videoId = videoId;
 
@@ -52,8 +54,9 @@ namespace CaughtOnDash.Worker.Core.Tests
                 }
                 if (path.EndsWith("/claim/"))
                 {
+                    ClaimBody = await request.Content!.ReadAsStringAsync(cancellationToken);
                     var copy = ClaimsLeft-- > 0
-                        ? $"{{\"video_id\":\"{_videoId}\",\"video_url\":\"http://localhost/original?token=secret\",\"max_bytes\":1234}}"
+                        ? $"{{\"video_id\":\"{_videoId}\",\"video_url\":\"http://localhost/original?token=secret\",\"max_bytes\":1234{Voices}}}"
                         : "null";
                     return Json(HttpStatusCode.OK, $"{{\"copy\":{copy}}}");
                 }
@@ -85,6 +88,7 @@ namespace CaughtOnDash.Worker.Core.Tests
             public readonly List<string[]> Runs = new();
             public (int, string) CheckAnswer = (0, "");
             public (int, string) CopyAnswer = (0, "");
+            public string Printed = "a warning\n{\"size_bytes\": 8, \"muted\": [[1.5, 3.07]]}\n";
             public Func<CancellationToken, Task>? During;
 
             public Service(WorkerApiClient client, LocalVideoStorageService storage)
@@ -92,13 +96,13 @@ namespace CaughtOnDash.Worker.Core.Tests
             {
             }
 
-            protected override async Task<(int ExitCode, string Stderr)> RunPythonAsync(
+            protected override async Task<(int ExitCode, string Stdout, string Stderr)> RunPythonAsync(
                 string[] arguments, TimeSpan timeout, CancellationToken cancellationToken)
             {
                 Runs.Add(arguments);
                 if (arguments[0] == "--check")
                 {
-                    return CheckAnswer;
+                    return (CheckAnswer.Item1, "", CheckAnswer.Item2);
                 }
                 Assert.Equal(Original, await File.ReadAllBytesAsync(arguments[0], cancellationToken));
                 if (During != null)
@@ -110,7 +114,7 @@ namespace CaughtOnDash.Worker.Core.Tests
                     await File.WriteAllBytesAsync(arguments[2], Copy, cancellationToken);
                     await File.WriteAllTextAsync(arguments[4], "still", cancellationToken);
                 }
-                return CopyAnswer;
+                return (CopyAnswer.Item1, Printed, CopyAnswer.Item2);
             }
         }
 
@@ -137,10 +141,41 @@ namespace CaughtOnDash.Worker.Core.Tests
             Assert.Equal(Sha256(Original), sent["source_sha256"]);
             Assert.Equal("the copy", sent["file"]);
             Assert.Equal("still", sent["poster"]);
-            Assert.Equal("1234", service.Runs.Single().Last());
+            Assert.Equal("[[1.5,3.07]]", sent["muted"]);
+            Assert.Equal(new[] { "--max-bytes", "1234", "--mute-voices" }, service.Runs.Single().TakeLast(3));
+            Assert.Contains("\"mutes_voices\":true", backend.ClaimBody);
             Assert.Contains($"/api/videos/worker/copies/{_videoId}/", backend.Requests);
             Assert.False(Directory.Exists(_storage.GetCopyDirectory(_videoId)));
             Assert.False(await service.MakeNextCopyAsync(CancellationToken.None));
+        }
+
+        [Theory]
+        [InlineData(",\"voices\":{\"mute\":[[0.5,2.0],[10,12.25]]}", "--mute", "[[0.5,2.0],[10.0,12.25]]")]
+        [InlineData(",\"voices\":{\"mute\":[]}", "--mute", "[]")]
+        [InlineData(",\"voices\":{\"find\":true}", "1234", "--mute-voices")]
+        public async Task ItMutesWhatTheBackendAsksFor(string voices, string beforeLast, string last)
+        {
+            var service = Make(new Backend(_videoId) { Voices = voices });
+
+            Assert.True(await service.MakeNextCopyAsync(CancellationToken.None));
+
+            Assert.Equal(new[] { beforeLast, last }, service.Runs.Single().TakeLast(2));
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("not json")]
+        [InlineData("{\"size_bytes\": 8}")]
+        public async Task ACopyThatDoesNotSayWhatIsSilentIsNotSent(string printed)
+        {
+            var backend = new Backend(_videoId);
+            var service = Make(backend);
+            service.Printed = printed;
+
+            Assert.False(await service.MakeNextCopyAsync(CancellationToken.None));
+
+            Assert.Empty(backend.Uploads);
+            Assert.Contains("did not say what is silent", backend.FailBody);
         }
 
         [Fact]
@@ -234,8 +269,9 @@ namespace CaughtOnDash.Worker.Core.Tests
         }
 
         [Fact]
-        public void OnlyTheExitCodeForAMissingToolNamesFfmpeg()
+        public void OnlyTheExitCodeForAMissingToolNamesIt()
         {
+            Assert.Contains("voice finder is not installed", VisitorCopyService.DescribeFailure(4, "x"));
             Assert.Contains("ffmpeg is not installed", VisitorCopyService.DescribeFailure(3, "x"));
             Assert.Equal("visitor_copy.py ended with code 1", VisitorCopyService.DescribeFailure(1, " \n"));
         }

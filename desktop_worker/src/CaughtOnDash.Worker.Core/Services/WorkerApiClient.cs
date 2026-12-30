@@ -500,7 +500,7 @@ namespace CaughtOnDash.Worker.Services
         public async Task<CopyJob?> ClaimCopy(string workerId, CancellationToken cancellationToken = default)
         {
             var result = await SendRequest<CopyClaim>(
-                "POST", "/api/videos/worker/copies/claim/", new { worker_id = workerId }, cancellationToken);
+                "POST", "/api/videos/worker/copies/claim/", new { worker_id = workerId, mutes_voices = true }, cancellationToken);
             return result?.Copy;
         }
 
@@ -519,9 +519,10 @@ namespace CaughtOnDash.Worker.Services
         /// The file is streamed from disk and sent with its SHA-256, like an
         /// evidence image. sourceSha256 is the hash of the download the copy was
         /// made from, so the backend can tell that it is the uploaded file.
+        /// muted lists the parts that are silent in the copy, as JSON.
         /// </remarks>
         public async Task<string?> UploadCopy(
-            Guid videoId, string workerId, string copyPath, string stillPath, string sourceSha256,
+            Guid videoId, string workerId, string copyPath, string stillPath, string sourceSha256, string muted,
             CancellationToken cancellationToken = default)
         {
             string sha256;
@@ -543,6 +544,7 @@ namespace CaughtOnDash.Worker.Services
                 form.Add(new StringContent(workerId), "worker_id");
                 form.Add(new StringContent(sha256), "sha256");
                 form.Add(new StringContent(sourceSha256), "source_sha256");
+                form.Add(new StringContent(muted), "muted");
                 form.Add(FileContent(copyPath, "video/mp4"), "file", "copy.mp4");
                 form.Add(FileContent(stillPath, "image/jpeg"), "poster", "copy.jpg");
 

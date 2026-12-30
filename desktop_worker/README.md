@@ -195,12 +195,13 @@ backend treats that as stale after two minutes (`STALE_PROCESSING_MINUTES` in
 ## The visitor's copy
 
 Beside the analysis jobs, a connected worker makes the file that visitors watch,
-for every public or unlisted clip that has none, whether or not the clip is
-approved for analysis:
+for every public or unlisted clip that has none, or whose owner changed the muted
+parts, whether or not the clip is approved for analysis:
 
 1. Ask `POST /api/videos/worker/copies/claim/` for a clip, every 15 seconds
-2. Download the original and run `analyzer/visitor_copy.py` on it
-3. Send the copy and its still to `POST /api/videos/worker/copies/<uuid:video_id>/`,
+2. Download the original and run `analyzer/visitor_copy.py` on it. The backend says
+   whether to find the voices and mute them, or which parts to mute
+3. Send the copy, its still and the list of silent parts to `POST /api/videos/worker/copies/<uuid:video_id>/`,
    or report the failure to `.../fail/`
 4. Delete the local files
 
@@ -210,7 +211,7 @@ finished is given out again after 30 minutes. A new clip whose copy failed stays
 hidden from visitors and its owner can still open the original.
 
 It needs `"Analyzer": "python"` and the packages in `analyzer/requirements.txt`,
-which bring their own ffmpeg. Without them the log says `Not making copies for
+which bring their own ffmpeg and the voice finder. Without them the log says `Not making copies for
 visitors`, analysis goes on as usual, and new public clips keep waiting. After
 installing them, disconnect and connect again. What the copy holds is described in
 [`analyzer/README.md`](analyzer/README.md#the-visitors-copy).

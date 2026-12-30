@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using CaughtOnDash.Worker.Models;
+using Newtonsoft.Json;
 
 namespace CaughtOnDash.Worker.Services
 {
@@ -24,6 +26,9 @@ namespace CaughtOnDash.Worker.Services
 
         /// <summary>visitor_copy.py's exit code when ffmpeg is not installed.</summary>
         private const int ExitNoFfmpeg = 3;
+
+        /// <summary>Its exit code when the package that finds voices is not installed.</summary>
+        private const int ExitNoVoiceFinder = 4;
 
         /// <summary>For one clip. Shorter than the 30 minutes after which the backend gives it out again.</summary>
         private static readonly TimeSpan CopyTimeout = TimeSpan.FromMinutes(25);
@@ -122,9 +127,9 @@ namespace CaughtOnDash.Worker.Services
                 var still = Path.Combine(directory, "copy.jpg");
 
                 var sourceSha256 = await _apiClient.DownloadVideo(job.VideoUrl, source, null, cancellationToken);
-                await RunScriptAsync(source, copy, still, job.MaxBytes, cancellationToken);
+                var muted = await RunScriptAsync(source, copy, still, job, cancellationToken);
                 var error = await _apiClient.UploadCopy(
-                    job.VideoId, _config.WorkerId, copy, still, sourceSha256, cancellationToken);
+                    job.VideoId, _config.WorkerId, copy, still, sourceSha256, muted, cancellationToken);
                 if (error != null)
                 {
                     throw new InvalidOperationException(error);
@@ -156,7 +161,7 @@ namespace CaughtOnDash.Worker.Services
         {
             try
             {
-                var (exitCode, stderr) = await RunPythonAsync(new[] { "--check" }, CheckTimeout, cancellationToken);
+                var (exitCode, _, stderr) = await RunPythonAsync(new[] { "--check" }, CheckTimeout, cancellationToken);
                 return exitCode == 0 ? null : DescribeFailure(exitCode, stderr);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -165,19 +170,46 @@ namespace CaughtOnDash.Worker.Services
             }
         }
 
-        private async Task RunScriptAsync(
-            string source, string copy, string still, long maxBytes, CancellationToken cancellationToken)
+        /// <summary>Make the copy and return the parts that are silent in it, as JSON.</summary>
+        private async Task<string> RunScriptAsync(
+            string source, string copy, string still, CopyJob job, CancellationToken cancellationToken)
         {
-            var arguments = new[]
+            var arguments = new List<string>
             {
                 source, "--output", copy, "--poster", still,
-                "--max-bytes", maxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--max-bytes", job.MaxBytes.ToString(System.Globalization.CultureInfo.InvariantCulture),
             };
-            var (exitCode, stderr) = await RunPythonAsync(arguments, CopyTimeout, cancellationToken);
+            if (job.Voices?.Mute == null)
+            {
+                arguments.Add("--mute-voices");
+            }
+            else
+            {
+                arguments.Add("--mute");
+                arguments.Add(JsonConvert.SerializeObject(job.Voices.Mute));
+            }
+            var (exitCode, stdout, stderr) = await RunPythonAsync(arguments.ToArray(), CopyTimeout, cancellationToken);
             if (exitCode != 0 || !File.Exists(copy) || !File.Exists(still))
             {
                 throw new InvalidOperationException(DescribeFailure(exitCode, stderr));
             }
+            return JsonConvert.SerializeObject(ReadMuted(stdout));
+        }
+
+        private static List<double[]> ReadMuted(string stdout)
+        {
+            // The last line: a package may print something of its own before it.
+            var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            CopyResult? result = null;
+            try
+            {
+                result = lines.Length > 0 ? JsonConvert.DeserializeObject<CopyResult>(lines[^1]) : null;
+            }
+            catch (JsonException)
+            {
+            }
+            return result?.Muted
+                ?? throw new InvalidOperationException($"{ScriptName} did not say what is silent in the copy");
         }
 
         public static string DescribeFailure(int exitCode, string stderr)
@@ -186,13 +218,17 @@ namespace CaughtOnDash.Worker.Services
             {
                 return "ffmpeg is not installed (pip install -r requirements.txt in the analyzer's environment)";
             }
+            if (exitCode == ExitNoVoiceFinder)
+            {
+                return "the voice finder is not installed (pip install -r requirements.txt in the analyzer's environment)";
+            }
             // The last line only: the rest of a traceback says nothing to a reader.
             var lines = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             return lines.Length > 0 ? lines[^1] : $"{ScriptName} ended with code {exitCode}";
         }
 
         /// <summary>Runs the script. Virtual so tests need no Python.</summary>
-        protected virtual async Task<(int ExitCode, string Stderr)> RunPythonAsync(
+        protected virtual async Task<(int ExitCode, string Stdout, string Stderr)> RunPythonAsync(
             string[] arguments, TimeSpan timeout, CancellationToken cancellationToken)
         {
             var script = Path.Combine(
@@ -227,8 +263,7 @@ namespace CaughtOnDash.Worker.Services
                 var stdout = process.StandardOutput.ReadToEndAsync(linked.Token);
                 var stderr = process.StandardError.ReadToEndAsync(linked.Token);
                 await process.WaitForExitAsync(linked.Token);
-                await stdout;
-                return (process.ExitCode, await stderr);
+                return (process.ExitCode, await stdout, await stderr);
             }
             catch (OperationCanceledException)
             {
