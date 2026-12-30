@@ -13,7 +13,7 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
 from apps import storage
@@ -303,6 +303,18 @@ class MovePrivateMediaCommandTests(_StoragePatched, TestCase):
         self.public.refresh_from_db()
         self.assertEqual((self.public.media_bucket, self.public.playback_url), ('public', public_url))
         self.assertIn('2 video(s): 2 moved, 0 failed, 0 skipped.', out)
+
+    @override_settings(REQUIRE_COPY_APPROVAL=True)
+    def test_while_approval_is_required_unapproved_public_videos_move_too(self):
+        approved = self.public_video(
+            original_object_path='videos/original.mp4', copy_approved_at=timezone.now())
+        no_file = self.public_video(status='pending', playback_url='')
+        out = self.run_command('--apply')
+
+        self.assertIn(f'{self.public.id} public: moved', out)
+        self.assertNotIn(str(approved.id), out)
+        self.assertNotIn(str(no_file.id), out)
+        self.assertIn('3 video(s): 3 moved, 0 failed, 0 skipped.', out)
 
     def test_soft_deleted_rows_are_included(self):
         Video.objects.filter(id=self.private.id).update(deleted_at=timezone.now(), status='deleted')

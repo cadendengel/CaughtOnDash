@@ -126,12 +126,16 @@ class ArtifactUploadTests(TestCase):
                  'places': [{'t_seconds': 0.0, 'town': 'Testville', 'region': 'Texas',
                              'country': 'United States', 'distance_km': 1.2}],
                  'shocks': [{'t_seconds': 0.4, 'g': 2.7}]}
+        # The analyzer sends one or the other; neither may get out.
+        signs = {'status': 'checked', 'state': 'Ohio', 'checked_seconds': 61.5,
+                 'signs': [{'kind': 'route', 'text': 'I-987', 't_seconds': 12.0},
+                           {'kind': 'place', 'text': 'Signville', 't_seconds': 14.0}]}
         self.video.title = 'Findable clip'
         self.video.save(update_fields=['title'])
         completed = self.client.post(
             f'/api/videos/worker/jobs/{self.video.id}/complete/',
             data=json.dumps({'worker_id': 'w1', 'summary': 's',
-                             'private': {'provenance': {'available': False, 'route': route}}}),
+                             'private': {'provenance': {'available': False, 'route': route, 'signs': signs}}}),
             content_type='application/json', **self.auth)
         self.assertEqual(completed.status_code, 200, completed.content)
         AdminUser.objects.create(clerk_user_id='user_admin')
@@ -146,19 +150,22 @@ class ArtifactUploadTests(TestCase):
                     self.assertEqual(response.status_code, 200)
                     body = response.content.decode()
                     self.assertIn(str(self.video.id), body)
-                    for part in ('97.619722', 'Testville', '87.31', 'max_speed_kmh', '"route"', '"provenance"'):
+                    for part in ('97.619722', 'Testville', '87.31', 'max_speed_kmh', '"route"', '"provenance"',
+                                 'Ohio', 'I-987', 'Signville', 'checked_seconds', '"signs"'):
                         self.assertNotIn(part, body)
 
         for caller in ('user_owner', 'user_admin'):
             with self.subTest(caller=caller):
                 report = self.client.get(f'{base}incident/', HTTP_X_CLERK_USER_ID=caller).json()
                 self.assertEqual(report['evidence']['provenance']['route'], route)
+                self.assertEqual(report['evidence']['provenance']['signs'], signs)
         for headers in ({}, {'HTTP_X_CLERK_USER_ID': 'user_other'}):
             response = self.client.get(f'{base}incident/', **headers)
             self.assertIn(response.status_code, (401, 404))
             self.assertNotIn('Testville', response.content.decode())
+            self.assertNotIn('Signville', response.content.decode())
 
-        # A replaced file takes its route with it.
+        # A replaced file takes its route and its signs with it.
         from apps.incidents.services import record_upload
         record_upload(self.video, b'new-bytes', 'new.mp4', 'video/mp4', 'user_owner')
         self.assertEqual(EvidenceRecord.objects.get(video=self.video).provenance, {})

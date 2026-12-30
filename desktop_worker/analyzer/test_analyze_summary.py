@@ -24,6 +24,7 @@ import moments
 import narrative
 import overlay
 import risk
+import signs
 import sounds
 from capture_recording import RecordingCapture
 from test_analyze import _Run, _smooth_clip
@@ -95,6 +96,7 @@ class SummaryRunTests(unittest.TestCase):
                     (sounds, 'load_model', mock.Mock(return_value=(None, 'sound model not installed'))),
                     (overlay, 'find_tesseract', mock.Mock(return_value='tesseract')),
                     (overlay, '_ocr', mock.Mock(return_value='')),
+                    (signs, 'load_reader', mock.Mock(side_effect=ModuleNotFoundError('rapidocr'))),
                     *patches):
                 stack.enter_context(mock.patch.object(target, name, value))
             stack.enter_context(mock.patch('cv2.VideoCapture', recording))

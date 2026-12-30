@@ -5,7 +5,7 @@ import uuid
 from django.db import models
 
 from apps.videos.classification import dashcam_classification
-from apps.videos.media import has_visitor_file, is_preparing, media_urls
+from apps.videos.media import is_preparing, media_urls, visitors_may_play
 from apps.videos.tagging import normalize_video_tags, serialize_video_tags
 
 
@@ -208,6 +208,18 @@ class Video(models.Model):
         null=True,
         blank=True,
         help_text="[[start, end], ...] in seconds: what is silent in the current copy",
+    )
+    # Set only for the copy the visitor fields name now: a new copy, new areas
+    # or a new upload clears it. Not approval_status, which is about analysis.
+    copy_approved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the owner approved the current copy for visitors",
+    )
+    blur_version = models.PositiveIntegerField(
+        default=0,
+        db_default=0,
+        help_text="Raised whenever the areas to blur, or the file they belong to, change",
     )
     duration_seconds = models.IntegerField(
         default=0,
@@ -426,11 +438,11 @@ class Video(models.Model):
         """Serialize to API response format.
 
         for_owner is for answers only the owner or an admin gets: a clip with
-        no copy yet then plays from the uploaded file.
+        no copy for visitors yet then plays from the uploaded file.
         """
         # Private media is signed here at read time; the object paths and
         # media_bucket stay server-side and are not in the output.
-        urls = media_urls(self, original=for_owner and not has_visitor_file(self))
+        urls = media_urls(self, original=for_owner and not visitors_may_play(self))
         return {
             "id": str(self.id),
             "owner_clerk_user_id": self.owner_clerk_user_id,
@@ -484,6 +496,34 @@ class Video(models.Model):
 
     def set_tags(self, tags, default_source='user'):
         self.tags = normalize_video_tags(tags, default_source=default_source)
+
+
+class BlurAreas(models.Model):
+    """The areas of a clip to blur in the copy made for visitors.
+
+    A table of its own because a clip can have thousands of areas, and the feed
+    and search load every column of Video. No row means the areas were never
+    set; an empty list means that nothing is to be blurred.
+    """
+
+    video = models.OneToOneField(
+        Video,
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name="blur_areas",
+        help_text="The clip these areas belong to",
+    )
+    width = models.PositiveIntegerField(help_text="Width of the frame the boxes refer to, in pixels")
+    height = models.PositiveIntegerField(help_text="Height of the frame the boxes refer to, in pixels")
+    areas = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of {start, end, box: [x1, y1, x2, y2], kind}; seconds and pixels",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Blur areas of {self.video_id}"
 
 
 class AnalysisRun(models.Model):

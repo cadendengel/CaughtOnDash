@@ -336,6 +336,7 @@ def main(argv: list[str]) -> int:
     import moments
     import narrative
     import overlay
+    import signs
     import tracking
 
     sample_fps = args.sample_fps if args.sample_fps is not None else detection.DEFAULT_SAMPLE_FPS
@@ -399,7 +400,16 @@ def main(argv: list[str]) -> int:
     story = None
     if detecting and narrative.CHOSEN_MODEL:
         story = _Guarded.make(lambda: narrative.FrameSampler(frame_count, fps, box))
-    guards = [guard for guard in (tracker, sheet, meter, reader, story) if guard is not None]
+    # Road signs say roughly where a drive was when the file holds no route.
+    # signs_record stays None when they were not wanted at all.
+    route_record = evidence.stored_route(args.video_path, log=log)
+    sign_reader = signs_record = None
+    if (route_record or {}).get('status') != 'found' and os.environ.get('ANALYZER_SIGNS') != '0':
+        if detecting:
+            sign_reader = _Guarded.make(lambda: signs.sampler_for(metadata))
+        else:
+            signs_record = signs.unavailable('detection disabled')
+    guards = [guard for guard in (tracker, sheet, meter, reader, story, sign_reader) if guard is not None]
     consumers = ([sampler] if sampler is not None else []) + [guard for guard in guards if guard.error is None]
 
     # Detection dominates the runtime, so map the pass across most of the bar.
@@ -424,6 +434,12 @@ def main(argv: list[str]) -> int:
         # Only the video failing to open can stop an unguarded pass here.
         _fail(guards, RuntimeError('video could not be reopened') if isinstance(exc, RuntimeError) else exc)
     progress(stage, 85)
+
+    # Now, so that the reader's memory is free again before the risk model loads.
+    if sign_reader is not None:
+        signs_record = signs.finish(sign_reader.consumer, sign_reader.error, log=log)
+        sign_reader.consumer = sign_reader.error = None   # an error's traceback holds the reader too
+        gc.collect()
 
     # Tracks: the same object linked across frames, sampled in the pass at up
     # to 5 fps. Only counts are published; the tracks themselves stay in
@@ -480,14 +496,16 @@ def main(argv: list[str]) -> int:
         progress('analyzing', 88)
         if sheet is not None and sheet.error is not None:
             log(f'Contact sheet skipped: {sheet.error}')
-            private, artifacts = evidence.collect(args.video_path, metadata, None, log=log)
+            private, artifacts = evidence.collect(args.video_path, metadata, None, log=log, route_record=route_record)
         else:
             private, artifacts = evidence.collect(
                 args.video_path, metadata, args.out_dir, log=log,
-                tiles=sheet.consumer.frames if sheet is not None else [])
+                tiles=sheet.consumer.frames if sheet is not None else [], route_record=route_record)
     except ImportError as exc:
         log(f'Evidence skipped, missing dependency: {exc}')
         private, artifacts = {}, []
+    if signs_record is not None:
+        private.setdefault('provenance', {})['signs'] = signs_record
 
     # The video risk score (BADAS-Open), fused into the moments below. Private
     # like them. Never fails the job: see risk_stage.
@@ -562,7 +580,7 @@ def main(argv: list[str]) -> int:
     # The written summary, last. The detection model goes first, so the two are
     # never in memory together. Every guard goes with it: the traceback of a
     # failed step's error can lead back to the pass, and so to the model.
-    model = sampler = made = tracker = sheet = meter = reader = guards = consumers = None
+    model = sampler = made = tracker = sheet = meter = reader = sign_reader = guards = consumers = None
     if story is not None:
         progress('analyzing', 89)
     text = summary_stage(story, metadata, started)

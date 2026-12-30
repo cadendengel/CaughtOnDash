@@ -1,0 +1,31 @@
+# Optional: finding faces and plates (blur_areas.py) and its trial (eval/blur_trial.py).
+# The analyzer does not use it, and CI does not install it.
+#
+# Install into a virtualenv of its own, after numpy and opencv-python from
+# requirements.txt:
+#
+#     python -m pip install --no-deps -r requirements-blur.txt
+#
+# A venv of its own because onnxruntime-gpu and the onnxruntime of
+# requirements-signs.txt are the same package and overwrite each other.
+# onnxruntime-gpu 1.32.0 needs CUDA 13 libraries; those in the lib folder of a
+# CUDA build of torch work (see --cuda-libraries).
+#
+# The two models are downloaded by hand; the README names them, their checksums
+# and their licenses.
+#
+# --no-deps, so everything these two need beyond requirements.txt is listed here.
+# flatbuffers, packaging and protobuf are pinned as in requirements-signs.txt.
+
+# Runs both models on the GPU. MIT.
+onnxruntime-gpu==1.32.0
+# Takes the fixed input size out of the face model (dynamic_face_model). Apache-2.0.
+onnx==1.24.0
+# Required by onnx, which does not import without it. Apache-2.0.
+ml_dtypes==0.7.0
+# Required by onnx, which does not import without it, and by onnxruntime-gpu. BSD-3-Clause.
+protobuf==7.37.1
+# Required by onnxruntime-gpu. Apache-2.0.
+flatbuffers==26.12.11
+# Required by onnxruntime-gpu. Apache-2.0 or BSD-2-Clause.
+packaging==26.4

@@ -210,6 +210,18 @@ clip is tried again after 10 minutes, three times in all; a claim that is never
 finished is given out again after 30 minutes. A new clip whose copy failed stays
 hidden from visitors and its owner can still open the original.
 
+The backend can hold areas to blur for a clip (faces and plates). This worker does
+not draw them yet; the fields are there for the one that will:
+
+- The claim then has `areas` (`{"width", "height", "areas": [{"start", "end", "box", "kind"}]}`,
+  or null when they were never set) and `areas_version`. Both are missing while the
+  backend's `REQUIRE_COPY_APPROVAL` is off and the clip has no areas.
+- Send `areas_version` back with the copy. When areas are stored, a copy without it or
+  with an older one is refused with 409.
+- For a clip without stored areas, `areas` may be sent with the copy: the output of
+  `analyzer/blur_areas.py` that was blurred, at most 20,000 areas. It is ignored while
+  `REQUIRE_COPY_APPROVAL` is off.
+
 It needs `"Analyzer": "python"` and the packages in `analyzer/requirements.txt`,
 which bring their own ffmpeg and the voice finder. Without them the log says `Not making copies for
 visitors`, analysis goes on as usual, and new public clips keep waiting. After

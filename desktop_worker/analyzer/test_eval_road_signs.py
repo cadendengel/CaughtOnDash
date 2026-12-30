@@ -30,10 +30,16 @@ def samples(*readings):
 
 class ListTests(unittest.TestCase):
     def test_keeps_towns_with_people_and_no_parts_of_towns(self):
-        towns = road_signs.towns_from([geonames('Alphaville', 'OH', 900), geonames('Tiny', 'OH', 3),
+        towns, names = road_signs.towns_from([geonames('Alphaville', 'OH', 900), geonames('Tiny', 'OH', 3),
                                        geonames('Suburb', 'OH', 900, code='PPLX'),
                                        geonames('Alpha Lake', 'OH', 900, kind='H')])
         self.assertEqual(towns, {'ALPHAVILLE': [['OH', 40.0, -83.0]]})
+        self.assertEqual(names, {'ALPHAVILLE': 'Alphaville'})
+
+    def test_a_name_keeps_its_most_common_spelling(self):
+        _, names = road_signs.towns_from([geonames('St. Delta', 'OH', 900), geonames('Saint Delta', 'IN', 900),
+                                          geonames('Saint Delta', 'TX', 900)])
+        self.assertEqual(names, {'SAINTDELTA': 'Saint Delta'})
 
     def test_route_names_become_keys(self):
         self.assertEqual(road_signs.route_key('I', 'I- 70'), 'I70')

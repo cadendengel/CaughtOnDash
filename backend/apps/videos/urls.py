@@ -9,6 +9,8 @@ from .views import (
     video_comment_like_view,
     video_detail_view,
     video_original_view,
+    video_copy_review_view,
+    video_copy_approve_view,
     video_status_view,
     video_update_delete_view,
     video_request_analysis_view,
@@ -69,6 +71,10 @@ urlpatterns = [
     path('<uuid:video_id>/', video_detail_view, name='video-detail'),
     # GET /api/videos/<video_id>/original/ - a link to the uploaded file, for its owner and the admins.
     path('<uuid:video_id>/original/', video_original_view, name='video-original'),
+    # GET/PUT /api/videos/<video_id>/copy-review/ - the owner looks at the draft copy, or changes the areas to blur.
+    path('<uuid:video_id>/copy-review/', video_copy_review_view, name='video-copy-review'),
+    # POST /api/videos/<video_id>/copy-review/approve/ - the owner approves the copy they saw.
+    path('<uuid:video_id>/copy-review/approve/', video_copy_approve_view, name='video-copy-approve'),
     # GET /api/videos/<video_id>/status/ - return processing/upload status.
     path('<uuid:video_id>/status/', video_status_view, name='video-status'),
     # PATCH/DELETE /api/videos/<video_id>/ - update or remove a video.

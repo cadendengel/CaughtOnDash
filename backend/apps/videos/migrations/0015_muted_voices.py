@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('videos', '0013_replaced_public_paths'),
+        ('videos', '0014_copy_review'),
     ]
 
     operations = [

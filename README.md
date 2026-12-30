@@ -72,6 +72,9 @@ Backend:
   A larger file gets a 413 before it is read. Raise it only if the storage
   bucket's file size limit is raised too. A request whose Content-Length is
   more than 5 MiB over it is refused before its body is parsed.
+- `REQUIRE_COPY_APPROVAL` — when on, visitors get a clip only after its owner
+  approved the finished copy. Default off. Turning it on hides every existing
+  clip: read [Showing a clip only after its owner approved it](#showing-a-clip-only-after-its-owner-approved-it) first.
 - `ASGI_THREADS` — size of the thread pool running synchronous ORM calls,
   default `8`. Each busy thread can hold a database connection, so this
   effectively caps concurrent connections.
@@ -245,6 +248,33 @@ They keep playing from the uploaded file until their copy is made. A person queu
    for a while after it is deleted.
 
 When a copy is accepted, the clip's original moves to the private bucket and its old public files are deleted.
+
+### Showing a clip only after its owner approved it
+
+`REQUIRE_COPY_APPROVAL` is off, and **must stay off until the site has a page where owners look at the copy and approve
+it**: there are only the requests below so far. With it on, a finished copy is a draft in the private bucket. Visitors
+see "This video is being prepared.", without a video or a still, until the clip's owner approves that copy.
+
+| Request (the clip's owner only, not the admins) | What it does |
+|---|---|
+| `GET /api/videos/<id>/copy-review/` | The state (`none`, `preparing`, `failed`, `to_approve`, `approved`), the areas to blur with their `version`, and the copy with its `copy_id` and links that expire |
+| `PUT /api/videos/<id>/copy-review/` | Changes the areas (`version`, `width`, `height`, `areas`). Withdraws the approval, removes the copy and asks for a new one |
+| `POST /api/videos/<id>/copy-review/approve/` | Approves the copy named by `copy_id`, and no other |
+
+Uploading a new file for a clip clears its areas and its approval. Changing only who may see a clip keeps the approval.
+
+**Turning it on hides every existing clip until its owner approves it**, also clips that play today. The steps:
+
+1. Set `REQUIRE_COPY_APPROVAL=true` in the backend's environment and restart it. Note the video and picture addresses of
+   a few public clips first. The site no longer shows them, but the addresses themselves work until step 2 is done.
+2. From `backend/`, run `python manage.py move_private_media` to see what would move, then again with `--apply`. It
+   moves the files of every clip that is not approved to the private bucket. Repeat it if it names failures.
+3. Run `python manage.py queue_visitor_copies --apply`, so that clips from before copies existed get one to approve. It
+   also deletes public files that are left over.
+4. Open the noted addresses. They must answer an error; a cache may still hold a file for about an hour.
+
+Turning it off again shows visitors every finished copy, **also those still waiting for approval**. Make such clips
+private first.
 
 ## Purging deleted videos
 

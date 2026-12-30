@@ -154,6 +154,17 @@ class ReportDataTests(SimpleTestCase):
             payload['evidence']['provenance']['route'] = {'status': status, 'reason': 'C:/secret'}
             self.assertIsNone(data({'place'}, payload)['route'])
 
+    def test_road_signs_and_the_likely_state_are_never_in_the_report(self):
+        payload = copy.deepcopy(PAYLOAD)
+        payload['evidence']['provenance']['route'] = {'status': 'none'}
+        payload['evidence']['provenance']['signs'] = {
+            'status': 'checked', 'state': 'Ohio', 'checked_seconds': None,
+            'signs': [{'kind': 'place', 'text': 'Signville', 't_seconds': 14.0}]}
+        for include in (frozenset(), {'place'}, BOTH):
+            report = str(data(include, payload))
+            self.assertNotIn('Ohio', report)
+            self.assertNotIn('Signville', report)
+
     def test_old_and_empty_records_give_empty_parts(self):
         for evidence in (None, {}, {'sha256': '', 'size_bytes': 0, 'uploaded_at': None, 'moments': None,
                                     'overlay': None, 'provenance': None},

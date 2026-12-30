@@ -68,17 +68,19 @@ BAR_MIN_STATES = 4
 
 # --- The place list ---------------------------------------------------------
 
-def towns_from(lines) -> dict[str, list]:
-    """squashed name -> [[state, lat, lon]] from GeoNames' tab-separated rows."""
-    towns = defaultdict(list)
+def towns_from(lines) -> tuple[dict[str, list], dict[str, str]]:
+    """From GeoNames' tab-separated rows: squashed name -> [[state, lat, lon]], and -> its usual spelling."""
+    towns, spellings = defaultdict(list), defaultdict(Counter)
     for line in lines:
         row = line.rstrip('\n').split('\t')
         if len(row) < 15 or row[6] != 'P' or row[7] not in TOWN_CODES or int(row[14] or 0) < MIN_POPULATION:
             continue
-        key = signs.squash(row[2] or row[1])
+        name = row[2] or row[1]
+        key = signs.squash(name)
         if len(key) >= 4 and row[10] in signs.STATE_CODES:
             towns[key].append([row[10], round(float(row[4]), 2), round(float(row[5]), 2)])
-    return dict(towns)
+            spellings[key][name] += 1
+    return dict(towns), {key: min(found, key=lambda name: (-found[name], name)) for key, found in spellings.items()}
 
 
 def route_key(kind: str, name: str) -> str | None:
@@ -90,7 +92,7 @@ def build_list(data: Path) -> None:
     import shapefile
 
     with zipfile.ZipFile(data / 'sources' / 'US.zip') as archive, archive.open('US.txt') as rows:
-        towns = towns_from(line.decode('utf-8') for line in rows)
+        towns, names = towns_from(line.decode('utf-8') for line in rows)
     routes = defaultdict(lambda: defaultdict(set))
     for path in sorted(glob.glob(str(data / 'sources' / 'roads' / '*.zip'))):
         state = STATE_BY_FIPS.get(Path(path).name.split('_')[2])
@@ -102,7 +104,8 @@ def build_list(data: Path) -> None:
                 if key:
                     routes[key][state].update((round(lat * ROUTE_CELL) / ROUTE_CELL, round(lon * ROUTE_CELL) / ROUTE_CELL)
                                               for lon, lat in item.shape.points)
-    result = {'places': towns, 'routes': {k: {s: sorted(p) for s, p in v.items()} for k, v in routes.items()}}
+    result = {'places': towns, 'names': names, 'routes': {k: {s: sorted(p) for s, p in v.items()} for k, v in routes.items()}}
+    # The analysis reads its own copy, sign_places.json.gz in the analyzer folder.
     target = data / 'places.json.gz'
     with gzip.open(target, 'wt', encoding='utf-8') as file:
         json.dump(result, file, separators=(',', ':'), sort_keys=True)

@@ -17,6 +17,7 @@ import detection
 import evidence
 import overlay
 import risk
+import signs
 from test_analyze import EmptyModel
 
 CURVE = [{'t_seconds': 1.0, 'risk_prob': 0.2}, {'t_seconds': 2.0, 'risk_prob': 0.95}]
@@ -112,6 +113,7 @@ class AnalyzeMainTests(unittest.TestCase):
             (risk, 'find', find or mock.Mock(return_value=(CURVE, [PEAK]))),
             (evidence, 'collect', mock.Mock(return_value=({}, []))),
             (overlay, 'read', mock.Mock(return_value={'available': False})),
+            (signs, 'load_reader', mock.Mock(side_effect=ModuleNotFoundError('rapidocr'))),
         ]
         if detect:
             patches += [
