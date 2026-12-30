@@ -247,6 +247,40 @@ class MadeUpClipTests(unittest.TestCase):
             find.assert_not_called()
         self.assertEqual(self.copy(silent, mute=[[0, 1]])[0]['duration_seconds'], 3.0)
 
+    def joined(self):
+        """3 s of quiet stereo, then 5 s of mono with a tone from 5 to 7 s."""
+        first, second, joined = (self.folder / name for name in ('first.ts', 'second.ts', 'joined.ts'))
+        picture = ['-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=15']
+        self.ffmpeg(*picture, '-f', 'lavfi', '-i', 'anoisesrc=amplitude=0.002:sample_rate=48000', '-t', '3',
+                    '-ac', '2', '-c:a', 'aac', str(first))
+        self.ffmpeg(*picture, '-f', 'lavfi', '-i', "sine=frequency=440,volume=0:enable='not(between(t,2,4))'",
+                    '-t', '5', '-ac', '1', '-c:a', 'aac', '-output_ts_offset', '3', str(second))
+        joined.write_bytes(first.read_bytes() + second.read_bytes())
+        return joined
+
+    def test_sound_that_changes_format_partway_keeps_its_times(self):
+        source = self.joined()
+        self.assertLess(self.level(source, 0, 4.8), 0.02)
+        self.assertGreater(self.level(source, 5.2, 6.8), 0.05)
+        self.assertLess(self.level(source, 7.2, 8), 0.02)
+        self.assertAlmostEqual(len(visitor_copy.read_sound(source)) / voices.RATE, 8, delta=0.1)
+        _, output, _ = self.copy(source, mute=[[5.5, 6.5]])
+        for samples in (visitor_copy.read_sound(output), visitor_copy._read_sound_in_order(output, 60)):
+            def level(start, end):
+                return max(map(abs, samples[int(start * voices.RATE):int(end * voices.RATE)]))
+            self.assertAlmostEqual(len(samples) / voices.RATE, 8, delta=0.1)
+            self.assertGreater(level(5.2, 5.4), 0.05)
+            self.assertLess(level(5.55, 6.45), 0.001)
+            self.assertGreater(level(6.6, 6.8), 0.05)
+
+    def test_a_copy_whose_sound_times_overlap_is_refused(self):
+        # What a copy was before its sound was brought into one format first.
+        overlapping = self.folder / 'overlapping.mp4'
+        self.ffmpeg('-i', str(self.joined()), '-af', 'aresample=async=1:first_pts=0', '-c:a', 'aac', '-ac', '2',
+                    '-ar', '48000', str(overlapping))
+        with self.assertRaisesRegex(visitor_copy.CopyError, 'not silent'):
+            visitor_copy.check_muted(overlapping, [[8.2, 9.8]])
+
     def test_a_copy_that_is_not_silent_is_refused(self):
         with mock.patch.object(visitor_copy, '_mute_filters', return_value=[]), \
                 self.assertRaisesRegex(visitor_copy.CopyError, 'not silent'):

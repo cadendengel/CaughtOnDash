@@ -40,6 +40,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 from array import array
 from pathlib import Path
 
@@ -66,8 +67,12 @@ EXIT_NO_VOICE_FINDER = 4
 # filters run, so rotation is not lost. H.264 with 4:2:0 colour needs an even
 # width and height.
 PICTURE_FILTERS = ['sidedata=mode=delete', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p']
-# Fills gaps and a late start with silence, so sound stays with the picture.
+# Fills gaps and a late start with silence, so sound stays with the picture. It
+# only gets sound from _one_format: ffmpeg starts its filters again when the
+# sound changes format partway, and this one would then fill from 0 once more.
 SOUND_FILTERS = ['aresample=async=1:first_pts=0']
+# Added to the times in the file between two steps, which cannot hold one below 0.
+SOUND_TIME_OFFSET = 10
 # ffmpeg mutes whole sound frames, and at a low rate one can last 0.13 s: these
 # are 10 ms.
 MUTE_FRAME_SECONDS = 0.01
@@ -171,17 +176,48 @@ def has_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> bool:
     return re.search(r'^#media_type \d+: audio', out, re.MULTILINE) is not None
 
 
-def read_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> array:
-    """The sound as mono samples at voices.RATE, on the time scale of the copy.
+def _one_format(path: Path, folder: str, channels: int, rate: int, timeout: float) -> list[str]:
+    """Decode the sound into one format, its times kept; returns the arguments that open the result.
+
+    A file can change its channels or rate partway, for example when two
+    recordings were joined.
 
     The picture is read along and thrown away: without it ffmpeg would count
     the time of some files from the first sound instead of the first picture.
     """
+    decoded = str(Path(folder) / 'sound.nut')
+    _run([
+        '-y', *INPUT_LIMITS, '-i', str(path),
+        '-map', '0:a:0', '-ac', str(channels), '-ar', str(rate), '-c:a', 'pcm_f32le', '-map_metadata', '-1',
+        '-output_ts_offset', str(SOUND_TIME_OFFSET), '-f', 'nut', decoded,
+        '-map', '0:V:0', '-c', 'copy', '-f', 'null', '-',
+    ], timeout)
+    return ['-copyts', '-itsoffset', str(-SOUND_TIME_OFFSET), '-protocol_whitelist', 'file', '-f', 'nut', '-i', decoded]
+
+
+def read_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS, scratch: Path | None = None) -> array:
+    """The sound as mono samples at voices.RATE, on the time scale of the copy.
+
+    A temporary file is written in `scratch`, or in the system's folder for them.
+    """
+    samples = array('f')
+    with tempfile.TemporaryDirectory(dir=scratch) as folder:
+        samples.frombytes(_run_bytes([
+            *_one_format(path, folder, 1, voices.RATE, timeout), '-af', ','.join(SOUND_FILTERS),
+            '-ac', '1', '-ar', str(voices.RATE), '-f', 'f32le', '-',
+        ], timeout))
+    return samples
+
+
+def _read_sound_in_order(path: Path, timeout: float) -> array:
+    """The sound of a finished copy, one packet after the other, whatever their times say.
+
+    Browsers play it like this, so sound whose times overlap is heard later
+    than read_sound puts it.
+    """
     samples = array('f')
     samples.frombytes(_run_bytes([
-        *INPUT_LIMITS, '-i', str(path),
-        '-map', '0:a:0', '-af', ','.join(SOUND_FILTERS), '-ac', '1', '-ar', str(voices.RATE), '-f', 'f32le', '-',
-        '-map', '0:V:0', '-c', 'copy', '-f', 'null', '-',
+        *INPUT_LIMITS, '-i', str(path), '-map', '0:a:0', '-ac', '1', '-ar', str(voices.RATE), '-f', 'f32le', '-',
     ], timeout))
     return samples
 
@@ -199,12 +235,12 @@ def check_muted(path: Path, muted: list, timeout: float = DEFAULT_TIMEOUT_SECOND
     """Raise CopyError if any of the parts can be heard in the finished copy."""
     if not muted or not has_sound(path, timeout):
         return
-    samples = read_sound(path, timeout)
-    for start, end in muted:
-        part = samples[int((start + MUTE_EDGE_SECONDS) * voices.RATE):
-                       max(0, int((end - MUTE_EDGE_SECONDS) * voices.RATE))]
-        if part and max(max(part), -min(part)) > MUTE_MAX_LEVEL:
-            raise CopyError(f'the copy is not silent from {start:.2f} to {end:.2f} s')
+    for samples in (read_sound(path, timeout, path.parent), _read_sound_in_order(path, timeout)):
+        for start, end in muted:
+            part = samples[int((start + MUTE_EDGE_SECONDS) * voices.RATE):
+                           max(0, int((end - MUTE_EDGE_SECONDS) * voices.RATE))]
+            if part and max(max(part), -min(part)) > MUTE_MAX_LEVEL:
+                raise CopyError(f'the copy is not silent from {start:.2f} to {end:.2f} s')
 
 
 def _bits_per_second(max_bytes: int, seconds: float) -> int:
@@ -214,21 +250,31 @@ def _bits_per_second(max_bytes: int, seconds: float) -> int:
 
 
 def _encode(source: Path, output: Path, video_rate: int, timeout: float, muted: list) -> None:
-    _run([
-        '-y', *INPUT_LIMITS, '-i', str(source),
-        # 0:V leaves out cover pictures, which some files list as video.
-        '-map', '0:V:0', '-map', '0:a:0?', '-dn', '-sn',
-        '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
-        '-vf', ','.join(PICTURE_FILTERS), '-fps_mode', 'passthrough',
-        '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
-        '-maxrate', str(video_rate), '-bufsize', str(video_rate * 2),
-        # No captions, and no SEI units: free text lives there.
-        '-a53cc', '0', '-bsf:v', 'filter_units=remove_types=6',
-        '-af', ','.join([*SOUND_FILTERS, *_mute_filters(muted)]), '-c:a', 'aac', '-b:a', str(AUDIO_BITS_PER_SECOND),
-        '-ac', '2', '-ar', '48000',
-        '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
-        '-write_tmcd', '0', '-movflags', '+faststart', '-f', 'mp4', str(output),
-    ], timeout)
+    # Beside the copy, which the worker clears even after a run it had to stop.
+    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        # Finished sound without a header: it starts at 0 and has no gaps.
+        ready, sound = str(Path(folder) / 'sound.f32'), ['-f', 'f32le', '-ar', '48000', '-ac', '2']
+        opened, first, mapped = [], [], []
+        if has_sound(source, timeout):
+            _run([*_one_format(source, folder, 2, 48000, timeout),
+                  '-af', ','.join([*SOUND_FILTERS, *_mute_filters(muted)]), *sound, ready], timeout)
+            opened = [*sound, '-i', ready]
+            # The video's own sound is read along and thrown away, as in _one_format.
+            first = ['-map', '0:a:0', '-c', 'copy', '-f', 'null', '-']
+            mapped = ['-map', '1:a:0', '-c:a', 'aac', '-b:a', str(AUDIO_BITS_PER_SECOND)]
+        _run([
+            '-y', *INPUT_LIMITS, '-i', str(source), *opened, *first,
+            # 0:V leaves out cover pictures, which some files list as video.
+            '-map', '0:V:0', *mapped, '-dn', '-sn',
+            '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
+            '-vf', ','.join(PICTURE_FILTERS), '-fps_mode', 'passthrough',
+            '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
+            '-maxrate', str(video_rate), '-bufsize', str(video_rate * 2),
+            # No captions, and no SEI units: free text lives there.
+            '-a53cc', '0', '-bsf:v', 'filter_units=remove_types=6',
+            '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
+            '-write_tmcd', '0', '-movflags', '+faststart', '-f', 'mp4', str(output),
+        ], timeout)
 
 
 def _still(copy: Path, poster: Path, seconds: float, timeout: float) -> None:
@@ -308,7 +354,7 @@ def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT
     try:
         muted = [list(part) for part in mute]
         if find_voices:
-            muted = voices.find(read_sound(source, timeout)) if has_sound(source, timeout) else []
+            muted = voices.find(read_sound(source, timeout, output.parent)) if has_sound(source, timeout) else []
         seconds = played_seconds(source, timeout)
         rate = _bits_per_second(max_bytes, seconds)
         _encode(source, output, rate, timeout, muted)
