@@ -1,18 +1,24 @@
 """Move private and unlisted videos still in the public bucket to the private bucket.
 
 Videos uploaded before the private bucket existed kept their public links.
+While REQUIRE_COPY_APPROVAL is on, public videos whose copy is not approved
+are moved too: their old addresses work until then.
 This is a dry run unless given --apply. A failure on one video is printed and
 the run goes on; the command fails at the end if any video failed.
 """
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db.models import Q
 
 from apps.videos.media import PRIVATE, relocate_media
 from apps.videos.models import Video
 
 
 class Command(BaseCommand):
-    help = 'Move private and unlisted videos from the public bucket to the private bucket (dry run without --apply)'
+    help = (
+        'Move private and unlisted videos, and unapproved ones while approval is required, '
+        'from the public bucket to the private bucket (dry run without --apply)')
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -24,8 +30,11 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         # The default manager includes soft-deleted rows: their public links
         # are as reachable as any other.
+        chosen = Q(visibility__in=('private', 'unlisted'))
+        if settings.REQUIRE_COPY_APPROVAL:
+            chosen |= Q(copy_approved_at__isnull=True) & ~Q(playback_url='', video_object_path='')
         videos = list(
-            Video.objects.filter(visibility__in=('private', 'unlisted'))
+            Video.objects.filter(chosen)
             .exclude(media_bucket=PRIVATE)
             .order_by('created_at')
         )

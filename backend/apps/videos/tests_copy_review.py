@@ -709,3 +709,46 @@ class WorkerTests(OwnerTestCase):
                 self.assertEqual(video.video_object_path, '')
                 self.assertFalse([path for path in self.storage.paths(PRIVATE) if '/copy-' in path])
                 self.assert_hidden(video)
+
+
+class SwitchOnTests(ReviewTestCase):
+    """The steps in README.md for a site that already has clips."""
+
+    def test_the_steps_take_down_what_was_public_and_make_it_approvable(self):
+        old = self.old_video()
+        copied = self.upload()
+        self.make_copy(copied)
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 4)
+        self.switch(True)
+
+        base.call_command('move_private_media', stdout=base.StringIO())
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 4)
+        base.call_command('move_private_media', '--apply', stdout=base.StringIO())
+        self.assertEqual(self.storage.paths(PUBLIC), [])
+        base.call_command('queue_visitor_copies', '--apply', stdout=base.StringIO())
+        self.make_copy(old)
+
+        for video in (old, copied):
+            video.refresh_from_db()
+            self.assertEqual(base.visitor_copies.review_state(video), 'to_approve')
+            self.assertEqual(self.storage.files[PRIVATE, video.original_object_path], base.ORIGINAL)
+            base.visitor_copies.approve_copy(video.id, base.visitor_copies.copy_id(video))
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 4)
+        self.assert_only_copies_are_public()
+
+    def test_a_still_that_cannot_be_moved_does_not_stay_public_for_good(self):
+        video = self.upload()
+        self.make_copy(video)
+        self.switch(True)
+        real = self.storage.move_object
+
+        def move(source_bucket, source, bucket, path):
+            if source.endswith('.jpg'):
+                raise RuntimeError('refused')
+            real(source_bucket, source, bucket, path)
+
+        with mock.patch.object(storage, 'move_object', move):
+            base.call_command('move_private_media', '--apply', stdout=base.StringIO())
+        self.assertEqual(len(self.storage.paths(PUBLIC)), 1)
+        base.call_command('queue_visitor_copies', '--apply', stdout=base.StringIO())
+        self.assertEqual(self.storage.paths(PUBLIC), [])

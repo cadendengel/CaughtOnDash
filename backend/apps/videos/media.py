@@ -260,6 +260,7 @@ def relocate_media(video, to_private: bool) -> None:
 
     storage.move_object(src_bucket, video_src, dest_bucket, video_dest)
 
+    fields = list(_RELOCATED_FIELDS)
     poster_dest = ''
     if poster_src:
         try:
@@ -270,6 +271,10 @@ def relocate_media(video, to_private: bool) -> None:
                 'Video %s: could not move poster %s/%s; the row forgets it', video.id, src_bucket, poster_src,
                 exc_info=True,
             )
+            if to_private and settings.REQUIRE_COPY_APPROVAL:
+                # Still public, although nobody may see it: queue_visitor_copies --apply deletes it.
+                video.replaced_public_paths = [*(video.replaced_public_paths or []), poster_src]
+                fields.append('replaced_public_paths')
 
     logger.info(
         'Video %s moved from %s/%s to %s/%s; saving the row', video.id, src_bucket, video_src, dest_bucket, video_dest,
@@ -284,4 +289,4 @@ def relocate_media(video, to_private: bool) -> None:
         video.media_bucket = 'public'
         video.playback_url = storage.public_object_url(dest_bucket, video_dest)
         video.thumbnail_url = storage.public_object_url(dest_bucket, poster_dest) if poster_dest else ''
-    video.save(update_fields=_RELOCATED_FIELDS)
+    video.save(update_fields=fields)
