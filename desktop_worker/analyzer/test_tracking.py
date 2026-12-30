@@ -624,6 +624,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
         import evidence
         import moments
         import overlay
+        import signs
 
         box = {'x': 10, 'y': 0, 'width': 140, 'height': 120, 'padded_width': 160, 'padded_height': 120}
         self.load_model = mock.Mock(side_effect=load_model, return_value=(self.model, 'cpu'))
@@ -644,6 +645,7 @@ class AnalyzeTrackingTests(unittest.TestCase):
                     (evidence, 'collect', mock.Mock(return_value=({}, []))),
                     (moments, 'find', self.find),
                     (risk, 'load_risk_model', mock.Mock(return_value=(None, 'CUDA not available'))),
+                    (signs, 'load_reader', mock.Mock(side_effect=ModuleNotFoundError('rapidocr'))),
                     (overlay, 'read', mock.Mock(return_value={'available': False}))):
                 stack.enter_context(mock.patch.object(target, name, value))
             stack.enter_context(contextlib.redirect_stdout(stdout))

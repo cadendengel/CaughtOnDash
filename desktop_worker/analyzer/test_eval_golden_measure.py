@@ -13,6 +13,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from clip_making import write_clip
 
@@ -24,7 +25,7 @@ _spec.loader.exec_module(golden)
 HEADER = 'clip_id,path,source,label,event_seconds,dashcam,notes\n'
 
 FAKE = r'''
-import json, sys
+import json, os, sys
 from pathlib import Path
 
 VERSION = %(version)r
@@ -56,7 +57,7 @@ out_dir = Path(sys.argv[sys.argv.index('--out-dir') + 1])
 (out_dir / 'image.jpg').write_bytes(b'x')
 with open(Path(__file__).parent / 'calls.log', 'a') as log:
     log.write(json.dumps({'clip': clip.name, 'args': sys.argv[2:], 'cwd': str(Path.cwd()),
-                          'out_dir': str(out_dir)}) + '\n')
+                          'out_dir': str(out_dir), 'signs': os.environ.get('ANALYZER_SIGNS')}) + '\n')
 print('Loading model... not json')
 if clip.stem in FAIL:
     sys.stderr.write('first line\nboom on ' + clip.stem + '\n')
@@ -151,7 +152,14 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(Path(calls[0]['cwd']).resolve(), self.fake1.resolve())
         self.assertFalse(Path(calls[0]['out_dir']).exists())  # temp dir deleted
         self.assertEqual(calls[0]['args'][0], '--out-dir')
+        self.assertEqual({call['signs'] for call in calls}, {'0'})   # no road signs on Nexar clips
         self.assertNotIn('--no-detect', calls[0]['args'])
+
+    def test_a_labelled_clip_is_run_without_road_signs(self):
+        done = mock.Mock(returncode=0, stdout='{"type": "result"}')
+        with mock.patch.object(golden.subprocess, 'run', return_value=done) as run:
+            golden.run_analyzer(Path('clip.mp4'))
+        self.assertEqual(run.call_args.kwargs['env']['ANALYZER_SIGNS'], '0')
 
     def test_rerun_measures_nothing(self):
         self._freeze()
