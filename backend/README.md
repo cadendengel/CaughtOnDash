@@ -13,7 +13,10 @@ PostgreSQL and Storage and Clerk sign-in.
   desktop worker's job API and WebSocket consumers. Management command: `reset_stale_jobs`.
 - `apps/feed/` - `GET /api/feed/`.
 - `apps/incidents/` - encrypted incident details, evidence artifacts and the export package.
-  Management command: `export_moment_labels`.
+  Management command: `export_moment_labels`. The package's `report.pdf` is made by `report_pdf.py`
+  and the template `report.typ` with [Typst](https://typst.app) (Apache-2.0), in a process of its own.
+  It holds only the values named in `report_pdf.py`; the place and plates need
+  `?include=place,plates`. Without Typst the package comes without the PDF and says so.
 - `apps/store.py` - caller identity (`get_identity`, `current_clerk_user_id`) and request helpers.
 - `apps/storage.py` - Supabase Storage uploads and signed URLs.
 - `scripts/smoke.sh` - post-deploy check of the health endpoint and the WebSocket upgrade.

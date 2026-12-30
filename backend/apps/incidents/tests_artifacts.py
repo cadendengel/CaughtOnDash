@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 
+from apps.accounts.models import AdminUser
 from apps.incidents.crypto import generate_key
 from apps.incidents.models import EvidenceArtifact, EvidenceRecord
 from apps.videos.models import Video
@@ -116,6 +117,51 @@ class ArtifactUploadTests(TestCase):
         # The owner sees it in the report.
         report = self.client.get(f'/api/videos/{self.video.id}/incident/', HTTP_X_CLERK_USER_ID='user_owner').json()
         self.assertEqual(report['evidence']['provenance']['location']['longitude'], -97.5839)
+
+    def test_the_stored_route_reaches_the_owner_and_admins_only(self):
+        route = {'status': 'found', 'unsure': False, 'time_basis': 'clip',
+                 'started_at': '2026-09-26T12:16:19', 'ended_at': '2026-09-26T12:16:20', 'max_speed_kmh': 87.31,
+                 'points': [{'t_seconds': 0.0, 'at': '2026-09-26T12:16:19', 'lat': 30.228611, 'lon': -97.619722,
+                             'speed_kmh': 87.31}],
+                 'places': [{'t_seconds': 0.0, 'town': 'Testville', 'region': 'Texas',
+                             'country': 'United States', 'distance_km': 1.2}],
+                 'shocks': [{'t_seconds': 0.4, 'g': 2.7}]}
+        self.video.title = 'Findable clip'
+        self.video.save(update_fields=['title'])
+        completed = self.client.post(
+            f'/api/videos/worker/jobs/{self.video.id}/complete/',
+            data=json.dumps({'worker_id': 'w1', 'summary': 's',
+                             'private': {'provenance': {'available': False, 'route': route}}}),
+            content_type='application/json', **self.auth)
+        self.assertEqual(completed.status_code, 200, completed.content)
+        AdminUser.objects.create(clerk_user_id='user_admin')
+
+        # No visitor, other user, owner or admin gets any of it on a public address.
+        base = f'/api/videos/{self.video.id}/'
+        for url in (base, f'{base}status/', '/api/feed/', '/api/videos/search/?q=Findable'):
+            for caller in (None, 'user_other', 'user_owner', 'user_admin'):
+                with self.subTest(url=url, caller=caller):
+                    headers = {'HTTP_X_CLERK_USER_ID': caller} if caller else {}
+                    response = self.client.get(url, **headers)
+                    self.assertEqual(response.status_code, 200)
+                    body = response.content.decode()
+                    self.assertIn(str(self.video.id), body)
+                    for part in ('97.619722', 'Testville', '87.31', 'max_speed_kmh', '"route"', '"provenance"'):
+                        self.assertNotIn(part, body)
+
+        for caller in ('user_owner', 'user_admin'):
+            with self.subTest(caller=caller):
+                report = self.client.get(f'{base}incident/', HTTP_X_CLERK_USER_ID=caller).json()
+                self.assertEqual(report['evidence']['provenance']['route'], route)
+        for headers in ({}, {'HTTP_X_CLERK_USER_ID': 'user_other'}):
+            response = self.client.get(f'{base}incident/', **headers)
+            self.assertIn(response.status_code, (401, 404))
+            self.assertNotIn('Testville', response.content.decode())
+
+        # A replaced file takes its route with it.
+        from apps.incidents.services import record_upload
+        record_upload(self.video, b'new-bytes', 'new.mp4', 'video/mp4', 'user_owner')
+        self.assertEqual(EvidenceRecord.objects.get(video=self.video).provenance, {})
 
     def test_old_video_without_upload_fingerprint_still_records_the_worker_hash(self):
         self.client.post(

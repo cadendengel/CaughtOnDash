@@ -60,7 +60,8 @@ export const mapLinks = (lat, lon) => [
 export const formatScore = (score) => (Number.isFinite(Number(score)) ? Number(score).toFixed(2) : '--')
 
 export const formatSeconds = (seconds) => {
-  const total = Number(seconds) || 0
+  // Round before splitting, or 59.96 reads as 0:60.0.
+  const total = Number((Number(seconds) || 0).toFixed(1))
   const minutes = Math.floor(total / 60)
   const rest = (total - minutes * 60).toFixed(1).padStart(4, '0')
   return `${minutes}:${rest}`
@@ -71,6 +72,15 @@ export const formatPlace = (lat, lon) => {
   const ns = lat >= 0 ? 'N' : 'S'
   const ew = lon >= 0 ? 'E' : 'W'
   return `${Math.abs(lat).toFixed(5)}°${ns} ${Math.abs(lon).toFixed(5)}°${ew}`
+}
+
+// The stored route comes in km/h and km.
+export const toMph = (kmh) => Math.round(kmh / 1.609344)
+
+export const formatTown = ({ town, region, country, distance_km: km }) => {
+  const abroad = country && country !== 'United States' ? country : null
+  const name = [town, region, abroad].filter(Boolean).join(', ')
+  return km != null ? `${name} (${(km / 1.609344).toFixed(1)} mi away)` : name
 }
 
 export const formatClock = (iso) => (iso ? iso.replace('T', ' ') : null)

@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import tempfile
 import time
 import zipfile
 from datetime import datetime, timezone
+
+from apps.incidents import report_pdf
+
+logger = logging.getLogger(__name__)
 
 # Packages up to this size stay in memory; larger ones roll over to disk.
 SPOOL_MAX_BYTES = 8 * 1024 * 1024
@@ -29,6 +34,8 @@ DISCLAIMER = (
     'are produced by software and can be wrong. Each is listed with how it was '
     'obtained; check them against the images before relying on them.'
 )
+
+PDF_NAME = 'report.pdf'
 
 
 def _fmt(value, suffix='') -> str:
@@ -174,7 +181,7 @@ def _write_entry(archive: zipfile.ZipFile, name: str, data: bytes) -> None:
             entry.write(view[start:start + WRITE_CHUNK_BYTES])
 
 
-def build_zip(video, payload: dict, fetch, now: datetime | None = None
+def build_zip(video, payload: dict, fetch, now: datetime | None = None, include=frozenset()
               ) -> tuple[tempfile.SpooledTemporaryFile, list[str]]:
     """The package as a file rewound to its start, and any files that could
     not be included. The caller closes the file.
@@ -183,11 +190,14 @@ def build_zip(video, payload: dict, fetch, now: datetime | None = None
     parameter so the package can be built and tested without storage. Each
     file goes into the zip as soon as it is fetched and checked, so about one
     file is in memory at a time; a package past SPOOL_MAX_BYTES is on disk.
+
+    `include` holds what the owner ticked for report.pdf (report_pdf.CHOICES).
+    It changes that file only; the rest of the package always has everything.
     """
     now = now or datetime.now(timezone.utc)
     out = tempfile.SpooledTemporaryFile(max_size=SPOOL_MAX_BYTES)
     try:
-        missing = _write_package(out, video, payload, fetch, now)
+        missing = _write_package(out, video, payload, fetch, now, include)
         out.seek(0)
     except BaseException:
         out.close()
@@ -195,20 +205,29 @@ def build_zip(video, payload: dict, fetch, now: datetime | None = None
     return out, missing
 
 
-def _write_package(out, video, payload: dict, fetch, now: datetime) -> list[str]:
+def _write_package(out, video, payload: dict, fetch, now: datetime, include) -> list[str]:
     digests: list[tuple[str, str]] = []
     missing: list[str] = []
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
-        _write_artifacts(archive, payload, fetch, digests, missing)
+        stills = report_pdf.Stills(payload, _latest_attempt(payload), include)
+        _write_artifacts(archive, payload, fetch, digests, missing, stills)
+
+        # Before report.md, which says so when there is no PDF.
+        pdf = _build_pdf(video, payload, stills, now)
+        if pdf is not None:
+            archive.writestr(PDF_NAME, pdf)
+            digests.append((PDF_NAME, hashlib.sha256(pdf).hexdigest()))
 
         evidence = json.dumps(_strip_urls(payload), indent=2, sort_keys=True).encode()
         archive.writestr('evidence.json', evidence)
         digests.append(('evidence.json', hashlib.sha256(evidence).hexdigest()))
 
         report = build_markdown(video, payload, digests, now)
-        if missing:
-            report += '\n## Not included\n\n' + '\n'.join(
-                f'- `{name}` -- could not be fetched or no longer matched its recorded SHA-256' for name in missing) + '\n'
+        left_out = [f'- `{name}` -- could not be fetched or no longer matched its recorded SHA-256' for name in missing]
+        if pdf is None:
+            left_out.append(f'- `{PDF_NAME}` -- the printable report could not be made this time')
+        if left_out:
+            report += '\n## Not included\n\n' + '\n'.join(left_out) + '\n'
         report_bytes = report.encode()
         archive.writestr('report.md', report_bytes)
 
@@ -217,8 +236,19 @@ def _write_package(out, video, payload: dict, fetch, now: datetime) -> list[str]
     return missing
 
 
-def _write_artifacts(archive: zipfile.ZipFile, payload: dict, fetch,
-                     digests: list[tuple[str, str]], missing: list[str]) -> None:
+def _build_pdf(video, payload: dict, stills: report_pdf.Stills, now: datetime) -> bytes | None:
+    """report.pdf, or None: the package is still good without it."""
+    try:
+        return report_pdf.build_pdf(payload, stills, getattr(video, 'ai_summary', ''), now)
+    except Exception as exc:   # its text can quote the report, so only the kind is logged
+        said = (getattr(exc, 'stderr', None) or b'').decode('utf-8', 'replace').strip().splitlines()
+        logger.warning('No report.pdf in this package: %s %s', type(exc).__name__,
+                       said[-1].split(':')[0] if said else '')
+        return None
+
+
+def _write_artifacts(archive: zipfile.ZipFile, payload: dict, fetch, digests: list[tuple[str, str]],
+                     missing: list[str], stills: report_pdf.Stills) -> None:
     for artifact in payload.get('artifacts') or []:
         path = artifact.get('storage_path')
         if not path:
@@ -247,5 +277,6 @@ def _write_artifacts(archive: zipfile.ZipFile, payload: dict, fetch,
             missing.append(name)
             continue
         _write_entry(archive, name, data)
+        stills.take(artifact, data)
         del data   # before the next fetch: one file in memory at a time
         digests.append((name, digest))

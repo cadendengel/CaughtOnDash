@@ -48,6 +48,8 @@ class EvidenceRecord(models.Model):
     # Where the file came from, read by ffprobe on the worker: container tags,
     # codecs, and hints such as "this is an iPhone export, not the original".
     # Here rather than in ai_metadata because it can include the uploader's GPS.
+    # `route` in it is what the camera stored in the file: positions, times,
+    # speeds, shocks and the nearest towns. Records from before it lack the key.
     provenance = models.JSONField(default=dict, blank=True)
     provenance_at = models.DateTimeField(null=True, blank=True)
 

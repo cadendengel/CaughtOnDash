@@ -19,8 +19,10 @@ import {
   formatPlace,
   formatScore,
   formatSeconds,
+  formatTown,
   latestAttempt,
   mapLinks,
+  toMph,
 } from './incidentHelpers'
 import PlateReading from './PlateReading'
 import { makePreview } from './photoPreview'
@@ -44,6 +46,9 @@ const FIELD = 'grid gap-1 text-[0.88rem] font-semibold text-ink'
 const INPUT = 'w-full rounded-control border border-ink/15 bg-white/90 px-3 py-2 font-normal text-ink'
 const BADGE = 'inline-flex items-center rounded-full px-2.5 py-0.5 text-[0.78rem] font-bold'
 const LINK = 'font-semibold text-brand underline decoration-brand/30 underline-offset-2 hover:decoration-brand'
+
+// What report.pdf in the evidence package may show, for one download.
+const REPORT_CHOICES = [['place', 'Place'], ['plates', 'Plates']]
 
 const CUSTODY = {
   verified: {
@@ -74,6 +79,128 @@ const Image = ({ artifact, alt }) =>
     </div>
   )
 
+const ROUTE_STATUS = {
+  none: 'No route stored in this file.',
+  locked: 'This file holds a route, but the camera locked it, so it cannot be read.',
+}
+
+// What the camera itself wrote into the file. `route` is missing for clips
+// analyzed before this was read.
+function StoredRoute({ route }) {
+  const status = route?.status
+  const points = route?.points || []
+  const places = route?.places || []
+  const shocks = route?.shocks || []
+  const speeds = points.filter((p) => p.speed_kmh != null).map((p) => toMph(p.speed_kmh))
+  const slowest = Math.min(...speeds)
+  const fastest = Math.max(...speeds)
+  // Only these two are times in the video; anything else has the camera's clock at most.
+  const prefix = { clip: '', near_clip: 'about ' }[route?.time_basis]
+  const clipTime = (t) => (t == null || prefix === undefined ? null : `${prefix}${formatSeconds(t)}`)
+  const timeOf = (entry) => clipTime(entry.t_seconds) || formatClock(entry.at)
+  const clockNote = route?.time_basis === 'clock' ? (
+    <p className={SECTION_NOTE}>
+      The file does not say where in the video these times are, so they are shown by the camera&apos;s clock.
+    </p>
+  ) : null
+  const unsure = route?.unsure ? <span className={`${BADGE} mr-2 bg-amber-400/15 text-warn`}>Unsure</span> : null
+
+  const renderPosition = (point) => {
+    const place = formatPlace(point.lat, point.lon)
+    if (!place) return <>{unsure}not readable</>
+    return (
+      <>
+        {unsure}{place}
+        {unsure ? null : mapLinks(point.lat, point.lon).map(([label, url]) => (
+          <a key={label} className={`${LINK} ml-2`} href={url} target="_blank" rel="noreferrer">{label}</a>
+        ))}
+      </>
+    )
+  }
+
+  const shockList = shocks.map((s) => `${timeOf(s) || 'time unknown'} (${Number(s.g).toFixed(1)} g)`).join(', ')
+
+  if (status !== 'found' || !points.length) {
+    let text = ROUTE_STATUS[status] || 'This file has not been checked for a route yet. Analyze the video again to check it.'
+    if (status === 'unavailable') text = `The file could not be checked for a route: ${route.reason || 'no reason given'}.`
+    return (
+      <>
+        <p className="mt-3 text-[0.92rem] text-body">{text}</p>
+        {shocks.length ? (
+          <>
+            {clockNote}
+            <dl className={FACTS}><dt>Hard shocks</dt><dd>{shockList}</dd></dl>
+          </>
+        ) : null}
+      </>
+    )
+  }
+
+  const first = points[0]
+  const last = points[points.length - 1]
+  return (
+    <>
+      <p className={SECTION_NOTE}>
+        The camera saved this in the video file. Times are from the camera&apos;s GPS clock, which may not be local time.
+      </p>
+      {clockNote}
+      {unsure ? (
+        <p className="mt-3 rounded-control bg-amber-400/15 px-4 py-3 text-[0.92rem] text-warn">
+          The positions from this camera may be wrong. Do not rely on them or on the towns.
+        </p>
+      ) : null}
+      <dl className={FACTS}>
+        <dt>Start</dt><dd>{formatClock(route.started_at) || 'no time stored'}</dd>
+        <dt>End</dt><dd>{formatClock(route.ended_at) || 'no time stored'}</dd>
+        <dt>Nearest towns</dt>
+        <dd>
+          {places.length ? (
+            <ol>
+              {places.map((place, i) => (
+                <li key={`${i}-${place.town}`}>
+                  {unsure}{formatTown(place)}
+                  {timeOf(place) ? <span className="text-muted"> at {timeOf(place)}</span> : null}
+                </li>
+              ))}
+            </ol>
+          ) : <>{unsure}not found</>}
+        </dd>
+        <dt>Speed</dt>
+        <dd>
+          {speeds.length ? `${slowest === fastest ? fastest : `${slowest}–${fastest}`} mph` : 'not stored'}
+        </dd>
+        <dt>Hard shocks</dt><dd>{shockList || 'none found'}</dd>
+        <dt>Start position</dt><dd>{renderPosition(first)}</dd>
+        <dt>End position</dt><dd>{renderPosition(last)}</dd>
+      </dl>
+      <details className="mt-3 text-[0.88rem] text-body">
+        <summary className="cursor-pointer font-semibold text-ink">All points ({points.length})</summary>
+        <div className="mt-2 max-h-[320px] overflow-auto">
+          <table className="w-full text-left">
+            <thead><tr><th>Video time</th><th>Clock</th><th>Position</th><th>Speed</th></tr></thead>
+            <tbody>
+              {points.map((p, i) => (
+                <tr key={i}>
+                  <td className="pr-3">{clipTime(p.t_seconds) || '--'}</td>
+                  <td className="pr-3">{formatClock(p.at) || '--'}</td>
+                  <td className="pr-3">{formatPlace(p.lat, p.lon) || 'not readable'}{unsure && p.lat != null ? ' (unsure)' : ''}</td>
+                  <td>{p.speed_kmh != null ? `${toMph(p.speed_kmh)} mph` : '--'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      {places.length ? (
+        <p className="mt-2 text-[0.8rem] text-muted">
+          Town names: <a className={LINK} href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>{' '}
+          (<a className={LINK} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>)
+        </p>
+      ) : null}
+    </>
+  )
+}
+
 function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
   const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -83,6 +210,7 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
   const [notes, setNotes] = useState('')
   const [otherParty, setOtherParty] = useState({})
   const [showLog, setShowLog] = useState(false)
+  const [include, setInclude] = useState([])
   const fileInput = useRef(null)
   const base = `${apiBase}/api/videos/${videoId}`
 
@@ -200,12 +328,14 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
 
   const exportPackage = () =>
     run('export', async () => {
-      const response = await authFetch(`${base}/incident/export/`)
+      const query = include.length ? `?include=${include.join(',')}` : ''
+      const response = await authFetch(`${base}/incident/export/${query}`)
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
         throw new Error(data.detail || 'Could not build the evidence package.')
       }
       const blob = await response.blob()
+      setInclude([])   // ticked for one download only
       if (typeof URL.createObjectURL !== 'function') return
       const link = document.createElement('a')
       link.href = URL.createObjectURL(blob)
@@ -445,6 +575,29 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
           {busy === 'export' ? 'Building package…' : 'Download evidence package'}
         </button>
       </div>
+      <fieldset className="mt-1 text-[0.9rem] text-body" disabled={busy === 'export'}>
+        <legend className="font-semibold text-ink">Show in report.pdf</legend>
+        <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+          {REPORT_CHOICES.map(([value, label]) => (
+            <label key={value} className="inline-flex cursor-pointer items-center gap-2 py-1">
+              <input
+                type="checkbox"
+                checked={include.includes(value)}
+                onChange={(event) => setInclude(
+                  REPORT_CHOICES.map(([choice]) => choice)
+                    .filter((choice) => (choice === value ? event.target.checked : include.includes(choice))),
+                )}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        <p className={SECTION_NOTE}>
+          The package has a short report to print, report.pdf. It leaves out the place and plates unless you tick them.
+          The other files in the package always hold everything, so give an insurer report.pdf and your original video,
+          not the whole package.
+        </p>
+      </fieldset>
 
       {error ? <p className={FORM_MESSAGE_ERROR} role="alert">{error}</p> : null}
       {message ? <p className={FORM_MESSAGE_SUCCESS} role="status">{message}</p> : null}
@@ -460,6 +613,11 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
         {(evidence.provenance?.hints || []).map((hint) => (
           <p key={hint.code} className="mt-3 rounded-control bg-amber-400/15 px-4 py-3 text-[0.92rem] text-warn">{hint.message}</p>
         ))}
+      </section>
+
+      <section className={SECTION} data-testid="stored-route">
+        <h3 className={SECTION_TITLE}>Route stored in the file</h3>
+        <StoredRoute route={evidence.provenance?.route} />
       </section>
 
       <section className={SECTION}>

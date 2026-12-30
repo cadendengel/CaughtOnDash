@@ -103,6 +103,8 @@ typing-extensions==4.16.0
     # via
     #   dj-database-url
     #   twisted
+typst==0.15.2
+    # via -r requirements.in
 tzdata==2026.6
     # via
     #   django

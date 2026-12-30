@@ -87,6 +87,33 @@ winget install UB-Mannheim.TesseractOCR                  # Windows
 The Windows installer does not add itself to PATH; the analyzer also looks in
 `C:\Program Files\Tesseract-OCR`, and `TESSERACT_PATH` overrides both.
 
+### ExifTool (recommended)
+
+Reads the route, time, speed and shocks a camera stored inside the file (see
+*Stored route* below), and names the nearest towns from the list that ships
+with it. Called as a program, offline. Without it the step is skipped and the
+report says so.
+
+Tested with 13.71. On Windows, download
+[exiftool-13.71_64.zip](https://sourceforge.net/projects/exiftool/files/exiftool-13.71_64.zip/download)
+and check it before unpacking; uploads are untrusted, so keep to a version
+whose checksum you verified:
+
+```powershell
+(Get-FileHash exiftool-13.71_64.zip -Algorithm SHA256).Hash
+# 5F3FBD6803F8E5850AA7C998E3D482B7C3CD6BD2729D642CFA3D7FD85953BD09
+```
+
+Rename `exiftool(-k).exe` to `exiftool.exe` and keep the `exiftool_files` folder
+beside it. The analyzer looks at `EXIFTOOL_PATH` (the full path of the program),
+then PATH, then `exiftool/exiftool.exe` in this folder, which is gitignored. On
+macOS: `brew install exiftool`.
+
+Licenses: ExifTool is free under the same terms as Perl (GPL or Artistic
+License); it is run as a separate program and not copied into this repo. The town
+list is based on [GeoNames](https://www.geonames.org/), CC BY 4.0, credited on
+the report page.
+
 ### TensorRT (optional)
 
 On an NVIDIA host the detector can run as a fp16 TensorRT engine, which is
@@ -263,6 +290,20 @@ reported and skipped.
   `Core Media` handler, and a file written long after its recording began is
   flagged -- both mean the dashcam's own original is still on its card and
   should be preserved before loop recording overwrites it.
+- *Stored route* (`private.provenance.route`, `route.py`), from ExifTool: one
+  point per second, at most 600, with time, position and speed as ExifTool lists
+  them; the nearest town at up to five points; and hard shocks. `status` is
+  `found`, `none`, `locked` (stored, but scrambled by the camera) or
+  `unavailable` with a `reason`. Points without a GPS fix are dropped. `unsure`
+  marks cameras whose positions ExifTool cannot unscramble (Akaso V1, Redtiger
+  F7N). `time_basis` is `clip` when the samples have their own time in the clip.
+  When they have only the camera's clock it is `near_clip` if the clock runs for
+  as long as the clip, to within 3 s, so times are that close; otherwise it is
+  `clock`, and every `t_seconds` is null: the wait for the first fix is not
+  stored, so the place in the clip is unknown. `at` is the camera's clock. A shock is 1.0 g or more
+  away from the median of the 3 s around it, with the clip's own median reading
+  as 1 g; at most one per 2 s, the ten strongest. The step takes at most about
+  50 s, and the log gets counts only, never a position or a town.
 - *Contact sheet*, written to `--out-dir`: up to 24 evenly spaced frames, one
   per second on short clips, letterbox-cropped and stamped with their time.
 - *Candidate moments* (`private.moments`): when something probably happened.
@@ -638,6 +679,19 @@ content: keep it local. Results for both are in `eval/RESULTS.md`.
 count right, wrong and missed names per sound. `tag --drives DIR` also scores a
 folder of unlabelled drives, of which `names` prints totals only. The set may
 test the model and never train or tune it.
+
+`eval/road_signs.py` measures `signs.py`, which reads route numbers and town
+names from road signs and names the state they point to. The analysis does not
+use it; the numbers are in `eval/RESULTS.md`. Install `requirements-signs.txt` as
+its first lines say, and put the sources and the clips in `~/datasets/signs` as
+the top of the script describes. Then run `build-list`, `measure` and `score`.
+One reader needs up to 1.5 GB of memory. The clips, the hand-made sign list and
+the readings stay on the PC; the script prints numbers only.
+
+Sources: town names from [GeoNames](https://www.geonames.org/) (CC BY 4.0) and
+roads from the US Census Bureau's TIGER/Line files (free to use; the Bureau asks
+to be named). The text reader is [RapidOCR](https://github.com/RapidAI/RapidOCR)
+with the PP-OCRv6 small models (both Apache-2.0) on onnxruntime (MIT).
 
 `eval/golden.py measure` and `score` score the whole moment output against our own labelled clips,
 which is the only way to judge a model such as BADAS that was trained on Nexar.

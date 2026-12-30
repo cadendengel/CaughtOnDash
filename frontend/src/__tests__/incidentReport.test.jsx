@@ -2,7 +2,7 @@ import { expect, vi, describe, it } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 
 import IncidentReport from '../IncidentReport'
-import { LOOKUPS } from '../incidentHelpers'
+import { LOOKUPS, formatSeconds } from '../incidentHelpers'
 
 // Shaped like the 2026-09-26 case: one moment with its overlay reading, one
 // photo whose plate came back "S39 SCA" with the fourth character in doubt.
@@ -117,6 +117,27 @@ describe('IncidentReport', () => {
     expect(within(photo).getByText('47.2° true')).toBeTruthy()
     expect(within(photo).getByText('(may be cut off)')).toBeTruthy()
     expect(within(photo).getByText('FMCSA record').getAttribute('href')).toContain('1234567')
+  })
+
+  it('sends the ticks for report.pdf with one download, then clears them', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const { authFetch } = renderReport()
+    const place = await screen.findByLabelText('Place')
+    const plates = screen.getByLabelText('Plates')
+    expect(place.checked || plates.checked).toBe(false)
+    const download = () => fireEvent.click(screen.getByRole('button', { name: 'Download evidence package' }))
+    const exports = () => authFetch.mock.calls.map(([url]) => url).filter((url) => url.includes('/export/'))
+
+    download()
+    await waitFor(() => expect(exports()).toEqual(['http://api/api/videos/v1/incident/export/']))
+    await screen.findByRole('button', { name: 'Download evidence package' })
+
+    fireEvent.click(plates)
+    fireEvent.click(place)
+    download()
+    await waitFor(() => expect(exports()[1]).toBe('http://api/api/videos/v1/incident/export/?include=place,plates'))
+    await waitFor(() => expect(place.checked || plates.checked).toBe(false))
+    click.mockRestore()
   })
 
   it('saves the other party and notes', async () => {
@@ -291,5 +312,108 @@ describe('IncidentReport', () => {
     const urls = LOOKUPS.flatMap((group) => group.links.map(([, url]) => url)).join(' ')
     expect(urls).not.toMatch(/pimeyes|receipt|highprogrammer/i)
     expect(screen.getByText('FMCSA record for USDOT 1234567')).toBeTruthy()
+  })
+})
+
+describe('Route stored in the file', () => {
+  const ROUTE = {
+    status: 'found', unsure: false, time_basis: 'clip', max_speed_kmh: 112.65,
+    started_at: '2026-09-26T17:16:19', ended_at: '2026-09-26T17:16:21',
+    points: [
+      { t_seconds: 0, at: '2026-09-26T17:16:19', lat: 30.5, lon: -97.5, speed_kmh: 80.47 },
+      { t_seconds: 2, at: '2026-09-26T17:16:21', lat: 30.6, lon: -97.6, speed_kmh: 112.65 },
+    ],
+    places: [
+      { t_seconds: 0, town: 'Testville', region: 'Texas', country: 'United States', distance_km: 1.609344 },
+      { t_seconds: 2, town: 'Probe', region: 'Ontario', country: 'Canada', distance_km: null },
+    ],
+    shocks: [{ t_seconds: 1.4, g: 2 }],
+  }
+  const show = async (provenance) => {
+    const report = { ...REPORT, evidence: { ...REPORT.evidence, provenance } }
+    renderReport({ 'GET /incident/': async () => ({ ok: true, json: async () => report }) })
+    return screen.findByTestId('stored-route')
+  }
+
+  it('shows times, towns, speed in mph, shocks and every point', async () => {
+    const section = await show({ available: false, route: ROUTE })
+    expect(within(section).getAllByText('2026-09-26 17:16:19').length).toBe(2)
+    expect(section.textContent).toContain('Testville, Texas (1.0 mi away) at 0:00.0')
+    expect(section.textContent).toContain('Probe, Ontario, Canada at 0:02.0')
+    expect(within(section).getByText('50–70 mph')).toBeTruthy()
+    expect(within(section).getByText('0:01.4 (2.0 g)')).toBeTruthy()
+    expect(within(section).getAllByText('Google Maps')[0].getAttribute('href')).toContain('30.5,-97.5')
+    expect(section.querySelector('details').open).toBe(false)
+    expect(section.querySelectorAll('tbody tr').length).toBe(2)
+    expect(within(section).getByText('GeoNames').getAttribute('href')).toBe('https://www.geonames.org/')
+    expect(section.textContent).not.toContain('Unsure')
+  })
+
+  it('marks position and towns of a wrong camera as unsure, without a map link', async () => {
+    const section = await show({ route: { ...ROUTE, unsure: true } })
+    expect(within(section).getAllByText('Unsure').length).toBe(4)
+    expect(within(section).queryByText('Google Maps')).toBeNull()
+  })
+
+  it('keeps time and speed when a wrong camera leaves no usable position', async () => {
+    const points = ROUTE.points.map((p) => ({ ...p, lat: null, lon: null }))
+    const section = await show({ route: { ...ROUTE, unsure: true, points, places: [] } })
+    expect(section.textContent).toContain('not readable')
+    expect(within(section).getByText('50–70 mph')).toBeTruthy()
+    expect(within(section).queryByText('GeoNames')).toBeNull()
+  })
+
+  it('says "about" when the clock gave the time in the video, and copes without speed', async () => {
+    const points = ROUTE.points.map((p) => ({ ...p, speed_kmh: null }))
+    const section = await show({ route: { ...ROUTE, time_basis: 'near_clip', points, shocks: [] } })
+    expect(section.textContent).toContain('at about 0:02.0')
+    expect(within(section).getByText('not stored')).toBeTruthy()
+    expect(within(section).getByText('none found')).toBeTruthy()
+  })
+
+  it.each([['clock'], ['first_point']])('shows no video time when it is not known (%s)', async (time_basis) => {
+    // 'clock' has null here; no number may show even if one is there.
+    const t_seconds = time_basis === 'clock' ? null : 15
+    const at = '2026-09-26T17:16:20'
+    const section = await show({ route: {
+      ...ROUTE, time_basis,
+      points: ROUTE.points.map((p) => ({ ...p, t_seconds })),
+      places: [{ ...ROUTE.places[0], t_seconds, at }],
+      shocks: [{ t_seconds, at, g: 2 }, { t_seconds, g: 3 }],
+    } })
+    expect(section.textContent).toContain('(1.0 mi away) at 2026-09-26 17:16:20')
+    expect(section.textContent).toContain('2026-09-26 17:16:20 (2.0 g), time unknown (3.0 g)')
+    expect(section.textContent).not.toMatch(/about|0:15/)
+    expect(section.querySelector('tbody td').textContent).toBe('--')
+    expect(Boolean(within(section).queryByText(/shown by the camera's clock/))).toBe(time_basis === 'clock')
+  })
+
+  it.each([
+    ['none', { status: 'none', shocks: [] }, 'No route stored in this file.'],
+    ['locked', { status: 'locked' }, 'This file holds a route, but the camera locked it, so it cannot be read.'],
+    ['unavailable', { status: 'unavailable', reason: 'ExifTool is not installed on this worker' },
+      'The file could not be checked for a route: ExifTool is not installed on this worker.'],
+  ])('explains the state %s', async (_name, route, text) => {
+    const section = await show({ route })
+    expect(within(section).getByText(text)).toBeTruthy()
+    expect(section.querySelector('dl')).toBeNull()
+  })
+
+  it('shows shocks when the file has no route', async () => {
+    const section = await show({ route: { status: 'none', time_basis: 'clip', points: [], shocks: ROUTE.shocks } })
+    expect(within(section).getByText('No route stored in this file.')).toBeTruthy()
+    expect(within(section).getByText('0:01.4 (2.0 g)')).toBeTruthy()
+  })
+
+  it.each([[undefined], [null], [{}], [{ available: true, route: null }]])(
+    'says a clip from before this was not checked yet (%j)', async (provenance) => {
+      const section = await show(provenance)
+      expect(within(section).getByText(/has not been checked for a route yet/)).toBeTruthy()
+    })
+})
+
+describe('formatSeconds', () => {
+  it('rounds a time just under a minute up to the minute', () => {
+    expect([59.94, 59.96, 299.96].map(formatSeconds)).toEqual(['0:59.9', '1:00.0', '5:00.0'])
   })
 })
