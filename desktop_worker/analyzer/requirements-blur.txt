@@ -1,0 +1,22 @@
+# Optional: finding faces and plates (blur_areas.py) and its trial (eval/blur_trial.py).
+# The analyzer does not use it, and CI does not install it.
+#
+# Install into a virtualenv of its own, after numpy and opencv-python from
+# requirements.txt:
+#
+#     python -m pip install --no-deps -r requirements-blur.txt
+#
+# A venv of its own because onnxruntime-gpu and the onnxruntime of
+# requirements-signs.txt are the same package and overwrite each other.
+# onnxruntime-gpu 1.32.0 needs CUDA 13 libraries; those in the lib folder of a
+# CUDA build of torch work (see --cuda-libraries).
+#
+# The two models are downloaded by hand; the README names them, their checksums
+# and their licenses. Licenses: onnxruntime MIT, onnx Apache-2.0.
+
+onnxruntime-gpu==1.32.0
+onnx==1.24.0
+flatbuffers==26.12.11
+ml_dtypes==0.7.0
+packaging==26.4
+protobuf==7.37.1
