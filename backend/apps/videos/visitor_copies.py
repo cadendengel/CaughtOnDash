@@ -117,19 +117,25 @@ def _drop_visitor_files(video) -> list[str]:
 def set_original(video, video_path: str, poster_path: str) -> list[str]:
     """Record a newly uploaded file as the original, and ask for a copy if visitors may see it.
 
-    Sets the fields without saving; UPLOAD_FIELDS names them. What visitors
+    Sets the fields without saving; UPLOAD_FIELDS names them. The areas to blur
+    and the approval belonged to the replaced file: call this in the
+    transaction that saves the row, because the areas go at once. What visitors
     were sent until now shows the replaced file, so remove_replaced deletes it
     once the row is saved, given what this returns.
     """
     private = _drop_visitor_files(video)
     video.original_object_path = video_path
     video.original_poster_path = poster_path
+    video.copy_approved_at = None
     video.media_bucket = _visitors_bucket(video)
     _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
+    # A file with the same name gets the same path: only the version tells them apart.
+    video.blur_version += 1
+    BlurAreas.objects.filter(video=video).delete()
     return private
 
 
-UPLOAD_FIELDS = [*_FILE_FIELDS, *_COPY_FIELDS, 'replaced_public_paths']
+UPLOAD_FIELDS = [*_FILE_FIELDS, *_COPY_FIELDS, *_REVIEW_FIELDS, 'replaced_public_paths']
 
 
 def set_visibility(video, visibility: str) -> None:
@@ -528,7 +534,7 @@ def change_areas(video_id, version: int, areas: dict) -> Video:
             private = _drop_visitor_files(video)
             video.media_bucket = _visitors_bucket(video)
         _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
-        video.save(update_fields=[*UPLOAD_FIELDS, *_REVIEW_FIELDS, 'updated_at'])
+        video.save(update_fields=[*UPLOAD_FIELDS, 'updated_at'])
     remove_replaced(video, private)
     return video
 

@@ -540,3 +540,59 @@ class ChangeAreasTests(OwnerTestCase):
         area = {'start': 1234.567, 'end': 1234.767, 'box': [3810.5, 2110.5, 3839.5, 2159.5], 'kind': 'plate'}
         self.assertEqual(self.change(video, [area] * 20_000, width=3840, height=2160).status_code, 200)
         self.assertEqual(self.call('put', video, body='"' + 'a' * 2_700_000 + '"').status_code, 413)
+
+
+class ReplaceTests(OwnerTestCase):
+    def test_a_new_file_clears_the_areas_and_the_approval(self):
+        for name in ('other.mp4', 'dash.mp4'):  # the second gets the same path as before
+            with self.subTest(name):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.draft()
+                self.change(video)
+                self.claim()
+                self.send(video, areas_version=video.blur_version)
+                self.approve(video)
+                self.assert_shown(video)
+                seen, version = self.review(video)['copy_id'], video.blur_version
+
+                self.upload(video=video, name=name, data=b'other')
+
+                answer = self.review(video)
+                self.assertEqual((answer['state'], answer['areas'], answer['approved_at']), ('preparing', None, None))
+                self.assertGreater(video.blur_version, version)
+                self.assert_hidden(video)
+                self.assertEqual(self.storage.paths(PUBLIC), [])
+                self.assertEqual(self.storage.files[PRIVATE, video.original_object_path], b'other')
+                self.assertEqual(self.change(video, version=version).status_code, 409)
+                self.assertEqual(self.approve(video, seen).status_code, 409)
+
+                self.claim()
+                self.assertEqual(self.send(video, source_sha256=base.sha256(b'other')).status_code, 200)
+                self.assert_hidden(video)
+
+    def test_replaced_while_the_setting_is_off(self):
+        video = self.approved()
+        self.change(video)
+        self.switch(False)
+        self.upload(video=video)
+        self.assertFalse(BlurAreas.objects.exists())
+        self.assertIsNone(video.copy_approved_at)
+
+
+class DeleteTests(OwnerTestCase):
+    def test_deleting_a_clip_removes_every_file(self):
+        def changed():
+            video = self.approved()
+            self.change(video)
+            return video
+
+        for state in (self.draft, lambda: self.draft('unlisted'), self.approved, changed):
+            Video.objects.all().delete()
+            self.storage.files.clear()
+            video = state()
+            self.assertTrue(self.storage.files)
+            base.delete_video_storage(video)
+            self.assertEqual(self.storage.files, {})
+        video.delete()
+        self.assertFalse(BlurAreas.objects.exists())
