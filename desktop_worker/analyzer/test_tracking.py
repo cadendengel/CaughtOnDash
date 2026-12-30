@@ -107,6 +107,15 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual([len(t['observations']) for t in tracks], [2, 1])
         self.assertEqual([t['confirmed'] for t in tracks], [False, False])
 
+    def test_latest_names_the_tracks_of_the_last_update_only(self):
+        tracker = tracking.Tracker()
+        tracker.update(0.0, [_car(100), _car(500)])
+        tracker.update(0.2, [_car(505), _car(900)])
+        self.assertEqual([(number, seen['t_seconds'], seen['bbox'][0]) for number, seen in tracker.latest()],
+                         [(2, 0.2, _car(505)[2][0]), (3, 0.2, _car(900)[2][0])])
+        tracker.update(0.4, [])
+        self.assertEqual(tracker.latest(), [])
+
     def test_reset_closes_every_open_track(self):
         tracker = tracking.Tracker()
         tracker.update(0.0, [_car(100)])
