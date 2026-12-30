@@ -117,13 +117,15 @@ export function VideoDetailPage({
   }
 
   return (
-    <section className={`${PAGE_CONTENT} video-detail-page mx-auto mt-6 max-w-[900px] px-4 max-[640px]:px-3`}>
+    // grid-cols-1 is minmax(0, 1fr): without it the grid's column grows to its
+    // widest content, such as a one-word title, and pushes the page sideways.
+    <section className={`${PAGE_CONTENT} grid-cols-1 video-detail-page mx-auto mt-6 max-w-[900px] px-4 max-[640px]:px-3`}>
       <div className={PAGE_HEADING}>
         <div className="grid gap-0.5 mb-2">
           <span className={AUTHOR_NAME}>{getDisplayName(video)}</span>
           <span className={AUTHOR_HANDLE}>@{getHandle(video)}</span>
         </div>
-        <h2>{video.title}</h2>
+        <h2 className="wrap-anywhere">{video.title}</h2>
       </div>
 
       <AnalysisStatus post={video} />

@@ -76,6 +76,15 @@ const stubPlayer = (video, readyState) => {
 }
 
 describe('VideoDetailPage', () => {
+  it('lets a title of one long word wrap instead of widening the page', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    const { container } = renderPage({ video: { ...playable, title } })
+
+    // jsdom does no layout, so this checks the classes that do the wrapping.
+    expect(screen.getByRole('heading', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+    expect(container.querySelector('section').className.split(' ')).toContain('grid-cols-1')
+  })
+
   it('shows the loading state', () => {
     renderPage({ loading: true })
     expect(screen.getByText('Loading video details…')).toBeTruthy()
