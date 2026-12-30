@@ -118,6 +118,19 @@ describe('AdminPage', () => {
     expect(screen.queryByText('No posts available')).toBeNull()
   })
 
+  it.each([
+    [0, ['0 views', '0 likes', '0 comments']],
+    [1, ['1 view', '1 like', '1 comment']],
+    [2, ['2 views', '2 likes', '2 comments']],
+    [null, ['0 views', '0 likes', '0 comments']],
+  ])('words the counts of a post for a count of %s', (count, texts) => {
+    setup({ posts: [{ ...OLD_POST, views: count, likes_count: count, comments_count: count }] })
+
+    for (const text of texts) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+  })
+
   it('adds, removes and saves tags with one PATCH', async () => {
     let resolvePatch
     const authFetch = vi.fn(
