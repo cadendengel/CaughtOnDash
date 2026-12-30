@@ -96,6 +96,35 @@ class ScoreTests(unittest.TestCase):
         for private in ('secret', 'ALPHAVILLE', 'Alphaville', 'BETATOWN', 'OH'):
             self.assertNotIn(private, out.getvalue())
 
+    def test_a_clip_without_a_list_counts_for_the_state_but_not_for_the_signs(self):
+        read = samples(*((t, k) for t in (18, 19) for k in ('ALPHAVILLE', 'BETATOWN')))
+        clips = [{'file': f'{name}.mp4', 'start': '0', 'seconds': '30', 'states': 'OH', 'set': name}
+                 for name in ('tune', 'score', 'round2')]
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / 'measured').mkdir()
+            with gzip.open(data / 'places.json.gz', 'wt', encoding='utf-8') as file:
+                json.dump({'places': {'ALPHAVILLE': [['OH', 40, -83]], 'BETATOWN': [['OH', 40, -83]]},
+                           'routes': {}}, file)
+            with open(data / 'clips.csv', 'w', encoding='utf-8', newline='') as file:
+                writer = csv.DictWriter(file, clips[0])
+                writer.writeheader()
+                writer.writerows(clips)
+            for clip in clips:
+                road_signs.cache_file(data, clip).write_text(
+                    json.dumps({'total': 30, 'samples': read, 'seconds': 5}), encoding='utf-8')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                both = road_signs.score(data)
+                new = road_signs.score(data, 'round2')
+
+        self.assertEqual(both['areas']['right'], 2)        # "score" and "round2", not "tune"
+        self.assertEqual(both['signs']['wrong'], 2)        # the "score" clip's list is empty
+        self.assertEqual(new['areas']['right'], 1)
+        self.assertEqual(new['signs']['wrong'], 0)         # no list, so no sign is judged
+        self.assertIn('| 1 | 0 | 0 | 0 | 2 |', out.getvalue())
+        self.assertIn('| 0 | 0 | 0 | 0 | 0 |', out.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()

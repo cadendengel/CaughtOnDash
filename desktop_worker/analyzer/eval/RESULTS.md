@@ -165,49 +165,81 @@ All four collisions are in drives with sound, and the ordinary rate with sound r
 Held out: never tune thresholds on this set.
 [//]: # (golden:end)
 
-# Road signs and the likely state (2026-12-29)
+# Road signs and the likely state (2026-12-29, round 2 on 2026-12-30)
 
 `signs.py` read route numbers and town names from road signs, and named a state
-when they pointed to one clearly. **The bar was missed, so nothing was added to
-the analysis or the report page.** The bar: the right state in at least 9 of 10
+when they pointed to one clearly. The bar: the right state in at least 9 of 10
 clips that get one, judged on at least 10 such clips from at least four states.
 
-Reproduce with `python eval/road_signs.py score` (`--set tune` for the first row).
-All clips are openly licensed drives whose place is known. The rule was settled on
-the tuning clips and committed before the reader saw a new one.
+**The bar is met: 16 of 17 states were right (94%), from 69 clips, and the right
+ones are in nine states.** Round 1 alone missed it (only 7 clips got a state).
+The margin is small: one more wrong answer would have missed it (15 of 17), and
+round 2 alone is 9 of 10, exactly the limit. The rule is the same in both rounds,
+and the analysis and the report page still do not use it.
 
-| clips | read | state given | right | wrong | no state named |
+Reproduce with `python eval/road_signs.py score` for all counted clips, or add
+`--set score` (round 1), `--set round2` or `--set tune`. All clips are openly
+licensed drives whose place is known. The rule was settled on the tuning clips
+and committed before the reader saw a new one.
+
+| clips | read | state given | right | wrong | no state named | states the right ones are in |
+|---|---|---|---|---|---|---|
+| tuning, 22, as of round 1 | 17 | 3 | 3 | 0 | 14 | 1 |
+| tuning, 22, all read | 22 | 3 | 3 | 0 | 19 | 1 |
+| round 1, 39 new, as of round 1 | 27 | 7 | 7 | 0 | 20 | 4 |
+| round 1, 39 new, all read | 39 | 7 | 7 | 0 | 32 | 4 |
+| round 2, 30 new | 30 | 10 | 9 | 1 | 20 | 6 |
+| **counted: round 1 and round 2** | **69** | **17** | **16** | **1** | **52** | **9** |
+
+Tuning clips do not count. The 69 counted clips were filmed in 22 states: 9 in
+round 1 and 16 in round 2, three of them in both.
+
+Signs read, for the clips of round 1, which have a hand-made list:
+
+| | clips with a list | signs a person can read | read right | missed | kept text on no listed sign |
 |---|---|---|---|---|---|
-| tuning, 22 | 17 | 3 | 3 | 0 | 14 |
-| **new, 39** | **27** | **7** | **7** | **0** | **20** |
-
-The seven right answers are in four states.
-
-| signs a person can read (the 27 new clips read) | read right | missed | kept text on no listed sign |
-|---|---|---|---|
-| 183 | 66 | 117 | 24 |
+| as of round 1 | 27 | 183 | 66 | 117 | 24 |
+| all read | 39 | 203 | 68 | 135 | 30 |
 
 A sign is right when something on it was kept, and missed when nothing was. "Kept
 text on no listed sign" counts each kept route or town that is on no sign of the
-hand-made list near that time.
+hand-made list near that time. No sign was listed for round 2, so its clips count
+for the state only.
+
+## Round 2
+
+- The 30 drives come from 30 videos under a Creative Commons licence, found by a
+  script and picked by the title and description of their page, which name the
+  road or the towns. The true state was written down before the reader saw the
+  clip. All are drives on an interstate or turnpike, some partly on other roads.
+- Five minutes of each were read, from two minutes into the video. Every drive
+  that was picked was read and counted. Two are below 720p.
+- They come from 9 uploaders. The 10 that got a state come from 5 of them, half
+  from one.
+- The one wrong answer came from words on the roadside that are also the names of
+  towns in another state.
+- Nobody looked at the pictures, so a caption printed on a video was checked for
+  by position instead, once: without the text read 4 or more times in one spot,
+  all 17 states stay the same.
+- One 300 s clip took at most 110 s on the processor, one at a time, on Python
+  3.13 with the pinned opencv-python 5.0.0.93 and numpy 2.5.1.
 
 ## Reading
 
-- The state was never wrong, but it was rarely given: 7 of 27 new clips.
-  The bar needs 10.
-- With every listed sign read perfectly the rule names a state in only 17 of the 39
-  (all right). The 12 clips left are not among those 17.
-- 12 of the 39 new clips (and 5 tuning clips) were not read for lack of time. They were put last
-  because of the hand-made list, not because of anything the reader had found.
+- The state is rarely given: 17 of 69 counted clips.
+- With every listed sign read perfectly the rule names a state in only 17 of the
+  39 clips of round 1 (all right).
+- The 12 round 1 clips and 5 tuning clips that round 1 had no time to read were
+  read in round 2. None of them got a state.
 - Most drives have too few signs. Signs are also missed because each must be read
   in two samples, one second apart, and because small shields stay unreadable.
 - Shop names and parts of street names that are also the name of a town somewhere
   are the main source of wrong text.
-- One 300 s clip took 75 to 270 s on the processor, two or three at a time on a
-  shared PC. Some clips were read on the graphics card instead (same model), which
-  took about 85 s.
-- The sign list was made by Claude agents from one frame every two seconds, with
-  closer looks at single frames, without seeing what the reader had found. No
-  person has checked it.
-- Tried on Python 3.11 with opencv-python 5.1.0.95 and numpy 2.4.0, not the versions
-  pinned for the analyzer.
+- In round 1, one 300 s clip took 75 to 270 s on the processor, two or three at a
+  time on a shared PC. Some clips were read on the graphics card instead (same
+  model), which took about 85 s.
+- The round 1 sign list was made by Claude agents from one frame every two
+  seconds, with closer looks at single frames, without seeing what the reader had
+  found. No person has checked it.
+- Round 1 was tried on Python 3.11 with opencv-python 5.1.0.95 and numpy 2.4.0,
+  not the versions pinned for the analyzer. Its readings were kept, not redone.

@@ -685,6 +685,8 @@ names from road signs and names the state they point to. The analysis does not
 use it; the numbers are in `eval/RESULTS.md`. Install `requirements-signs.txt` as
 its first lines say, and put the sources and the clips in `~/datasets/signs` as
 the top of the script describes. Then run `build-list`, `measure` and `score`.
+A clip needs only its true state to count for the state; a hand-made list of its
+signs is needed only for the counts of signs read right, wrong and missed.
 One reader needs up to 1.5 GB of memory. The clips, the hand-made sign list and
 the readings stay on the PC; the script prints numbers only.
 
