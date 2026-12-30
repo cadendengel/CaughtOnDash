@@ -119,6 +119,25 @@ License); it is run as a separate program and not copied into this repo. The tow
 list is based on [GeoNames](https://www.geonames.org/), CC BY 4.0, credited on
 the report page.
 
+### Road sign reader (optional)
+
+Reads route numbers and town names from road signs when a file holds no route
+(see *Road signs* below). It runs on this PC, on the processor, and nothing is
+downloaded at run time. Without it the step is skipped and the report says so.
+
+First check that no other onnxruntime is there: `onnxruntime` and
+`onnxruntime-gpu` share one folder and overwrite each other, so never install
+both.
+
+```powershell
+.\.venv\Scripts\pip list | findstr onnxruntime        # must print nothing
+.\.venv\Scripts\python -m pip install --no-deps -r requirements-signs.txt
+```
+
+It needs up to 1.4 GB of memory beside the detection model, and lets go of it
+before the risk model loads. `ANALYZER_SIGNS=0` in the environment switches the
+step off; `eval/golden.py` and `eval/speed.py` set it.
+
 ### TensorRT (optional)
 
 On an NVIDIA host the detector can run as a fp16 TensorRT engine, which is
@@ -330,6 +349,15 @@ reported and skipped.
   away from the median of the 3 s around it, with the clip's own median reading
   as 1 g; at most one per 2 s, the ten strongest. The step takes at most about
   50 s, and the log gets counts only, never a position or a town.
+- *Road signs* (`private.provenance.signs`, `signs.py`), only when the file holds
+  no route: one frame a second is read, at most 300, and only route numbers and
+  town names from `sign_places.json.gz` are kept. `status` is `checked`, with up
+  to 30 `signs` (`kind`, `text`, `t_seconds`) and `state`, the likely US state or
+  null when the signs leave a doubt, or `unavailable` with a `reason`. Loading
+  and reading take at most about 120 s; when that runs out, what was read counts
+  and `checked_seconds` says how far it got. With a stored route, or with
+  `ANALYZER_SIGNS=0`, there is no `signs` key. How often the state is right is in
+  `eval/RESULTS.md`. The log gets counts only.
 - *Contact sheet*, written to `--out-dir`: up to 24 evenly spaced frames, one
   per second on short clips, letterbox-cropped and stamped with their time.
 - *Candidate moments* (`private.moments`): when something probably happened.
@@ -707,14 +735,17 @@ folder of unlabelled drives, of which `names` prints totals only. The set may
 test the model and never train or tune it.
 
 `eval/road_signs.py` measures `signs.py`, which reads route numbers and town
-names from road signs and names the state they point to. The analysis does not
-use it; the numbers are in `eval/RESULTS.md`. Install `requirements-signs.txt` as
+names from road signs and names the state they point to. The numbers are in
+`eval/RESULTS.md`; they hold for the rule and the constants as they are, so
+measure again before changing those. Install `requirements-signs.txt` as
 its first lines say, and put the sources and the clips in `~/datasets/signs` as
 the top of the script describes. Then run `build-list`, `measure` and `score`.
 A clip needs only its true state to count for the state; a hand-made list of its
 signs is needed only for the counts of signs read right, wrong and missed.
 One reader needs up to 1.5 GB of memory. The clips, the hand-made sign list and
-the readings stay on the PC; the script prints numbers only.
+the readings stay on the PC; the script prints numbers only. The analysis reads
+its own copy of the list, `sign_places.json.gz` in this folder: after a new
+`build-list`, run `score` and then copy `places.json.gz` there.
 
 Sources: town names from [GeoNames](https://www.geonames.org/) (CC BY 4.0) and
 roads from the US Census Bureau's TIGER/Line files (free to use; the Bureau asks
