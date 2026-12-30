@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Threading;
@@ -18,7 +17,8 @@ namespace CaughtOnDash.Worker.Services
     /// A loop of its own beside the job loop. A clip gets its copy whether or
     /// not it is ever approved for analysis, and also on a PC whose job loop
     /// takes no jobs because the risk model cannot run. One clip at a time;
-    /// the script runs below normal priority, so an analysis goes first.
+    /// the script runs below normal priority, so an analysis goes first. When no
+    /// copy is waiting it lets the PlateReadingService take a turn.
     /// </remarks>
     public class VisitorCopyService
     {
@@ -38,17 +38,20 @@ namespace CaughtOnDash.Worker.Services
         private readonly WorkerApiClient _apiClient;
         private readonly LocalVideoStorageService _storageService;
         private readonly TimeSpan _idleDelay;
+        private readonly PlateReadingService? _plateReader;
 
         /// <summary>Set once the blur tool turned out to be missing: then every clip that needs it would fail.</summary>
         private bool _blurToolMissing;
 
         public VisitorCopyService(
-            WorkerConfig config, WorkerApiClient apiClient, LocalVideoStorageService storageService, TimeSpan? idleDelay = null)
+            WorkerConfig config, WorkerApiClient apiClient, LocalVideoStorageService storageService, TimeSpan? idleDelay = null,
+            PlateReadingService? plateReader = null)
         {
             _config = config;
             _apiClient = apiClient;
             _storageService = storageService;
             _idleDelay = idleDelay ?? TimeSpan.FromSeconds(15);
+            _plateReader = plateReader;
         }
 
         /// <summary>
@@ -65,7 +68,8 @@ namespace CaughtOnDash.Worker.Services
             }
             var client = new WorkerApiClient(new HttpClient { Timeout = TimeSpan.FromMinutes(15) });
             client.Initialize(config.BackendUrl, config.ApiToken);
-            return new VisitorCopyService(config, client, storageService);
+            return new VisitorCopyService(
+                config, client, storageService, plateReader: new PlateReadingService(config, client, storageService));
         }
 
         /// <summary>
@@ -91,6 +95,10 @@ namespace CaughtOnDash.Worker.Services
                     try
                     {
                         worked = await MakeNextCopyAsync(cancellationToken);
+                        if (!worked && !_blurToolMissing && _plateReader != null)
+                        {
+                            worked = await _plateReader.ReadNextAsync(cancellationToken);
+                        }
                     }
                     catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                     {
@@ -249,53 +257,9 @@ namespace CaughtOnDash.Worker.Services
         }
 
         /// <summary>Runs the script. Virtual so tests need no Python.</summary>
-        protected virtual async Task<(int ExitCode, string Stderr)> RunPythonAsync(
-            string[] arguments, TimeSpan timeout, CancellationToken cancellationToken)
-        {
-            var script = Path.Combine(
-                Path.GetDirectoryName(PythonAnalyzer.ResolveScriptPath(_config)) ?? "", ScriptName);
-            if (!File.Exists(script))
-            {
-                throw new InvalidOperationException($"{ScriptName} not found at '{script}'");
-            }
-
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = _config.PythonExecutable,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(script) ?? Environment.CurrentDirectory,
-            };
-            startInfo.ArgumentList.Add(script);
-            foreach (var argument in arguments)
-            {
-                startInfo.ArgumentList.Add(argument);
-            }
-
-            using var process = new Process { StartInfo = startInfo };
-            process.Start();
-            using var timeoutSource = new CancellationTokenSource(timeout);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
-            try
-            {
-                // Both pipes at once, so neither can fill up and block the script.
-                var stdout = process.StandardOutput.ReadToEndAsync(linked.Token);
-                var stderr = process.StandardError.ReadToEndAsync(linked.Token);
-                await process.WaitForExitAsync(linked.Token);
-                await stdout;
-                return (process.ExitCode, await stderr);
-            }
-            catch (OperationCanceledException)
-            {
-                PythonAnalyzer.KillProcessTree(process);
-                if (!cancellationToken.IsCancellationRequested)
-                {
-                    throw new TimeoutException($"{ScriptName} did not finish within {timeout.TotalMinutes:0} minutes");
-                }
-                throw;
-            }
-        }
+        protected virtual Task<(int ExitCode, string Stderr)> RunPythonAsync(
+            string[] arguments, TimeSpan timeout, CancellationToken cancellationToken) =>
+            PythonScript.RunAsync(
+                _config.PythonExecutable, PythonScript.Find(_config, ScriptName), arguments, timeout, cancellationToken);
     }
 }
