@@ -73,6 +73,17 @@ describe('PostCard', () => {
     expect(screen.getByRole('button', { name: title }).className.split(' ')).toContain('wrap-anywhere')
   })
 
+  // Same for the poster's name and handle above the title.
+  it('lets a long one-word poster name wrap inside the card', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    renderCard({ ...fullPost, display_name: name, username: name })
+    for (const text of [name, `@${name}`]) {
+      expect(screen.getByText(text).parentElement.className.split(' ')).toContain('wrap-anywhere')
+    }
+    // The time beside the name keeps its one line.
+    expect(screen.getByText(name).parentElement.nextElementSibling.className.split(' ')).toContain('shrink-0')
+  })
+
   it('lets a long one-word author name and handle wrap inside the card', () => {
     const name = `Night_drive_${'x'.repeat(90)}`
     renderCard({ ...fullPost, display_name: name, username: name })
