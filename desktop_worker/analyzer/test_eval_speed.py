@@ -27,6 +27,7 @@ STUB = textwrap.dedent('''
     counter = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'count.txt')
     n = int(open(counter).read()) if os.path.exists(counter) else 0
     open(counter, 'w').write(str(n + 1))
+    assert os.environ['ANALYZER_SIGNS'] == '0'
     assert '--out-dir' in sys.argv and os.path.isdir(sys.argv[sys.argv.index('--out-dir') + 1])
     if os.environ.get('STUB_FAIL'):
         sys.stderr.write('boom\\n'); sys.exit(5)

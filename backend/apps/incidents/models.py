@@ -50,6 +50,8 @@ class EvidenceRecord(models.Model):
     # Here rather than in ai_metadata because it can include the uploader's GPS.
     # `route` in it is what the camera stored in the file: positions, times,
     # speeds, shocks and the nearest towns. Records from before it lack the key.
+    # `signs` is what road signs in the picture said and the likely state, read
+    # when the file holds no route; it is missing otherwise and in old records.
     provenance = models.JSONField(default=dict, blank=True)
     provenance_at = models.DateTimeField(null=True, blank=True)
 

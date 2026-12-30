@@ -88,6 +88,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import shutil
 import statistics
 import subprocess
@@ -642,6 +643,14 @@ def _result_line(stdout: str) -> dict | None:
     return None
 
 
+def _without_signs() -> dict:
+    """The environment with road signs switched off: they are not scored, and never read on Nexar clips.
+
+    Not a flag, because an older analyzer would refuse one it does not know.
+    """
+    return {**os.environ, 'ANALYZER_SIGNS': '0'}
+
+
 def _run_analyzer(python: str, adir: Path, clip: Path, no_detect: bool) -> tuple[dict | None, str]:
     """(result, '') on success, else (None, the reason with exit code and last stderr line)."""
     out_dir = tempfile.mkdtemp(prefix='golden-measure-')
@@ -651,7 +660,7 @@ def _run_analyzer(python: str, adir: Path, clip: Path, no_detect: bool) -> tuple
             command.append('--no-detect')
         try:
             done = subprocess.run(command, cwd=adir, capture_output=True, text=True,
-                                  encoding='utf-8', errors='replace')
+                                  encoding='utf-8', errors='replace', env=_without_signs())
         except OSError as error:
             return None, f'could not start the analyzer: {error}'
     finally:
@@ -823,7 +832,8 @@ def _trim(moment: dict) -> dict:
 def run_analyzer(clip: Path) -> dict:
     with tempfile.TemporaryDirectory() as out_dir:
         done = subprocess.run([sys.executable, str(ANALYZER / 'analyze.py'), str(clip), '--out-dir', out_dir],
-                              capture_output=True, text=True, encoding='utf-8', errors='replace')
+                              capture_output=True, text=True, encoding='utf-8', errors='replace',
+                              env=_without_signs())
     if done.returncode != 0:
         raise RuntimeError(f'exit {done.returncode}: {done.stderr.strip()[-300:]}')
     return to_record(parse_result(done.stdout))

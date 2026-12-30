@@ -175,7 +175,7 @@ clips that get one, judged on at least 10 such clips from at least four states.
 ones are in nine states.** Round 1 alone missed it (only 7 clips got a state).
 The margin is small: one more wrong answer would have missed it (15 of 17), and
 round 2 alone is 9 of 10, exactly the limit. The rule is the same in both rounds,
-and the analysis and the report page still do not use it.
+and the analysis uses it as it was measured, for the owner's report only.
 
 Reproduce with `python eval/road_signs.py score` for all counted clips, or add
 `--set score` (round 1), `--set round2` or `--set tune`. All clips are openly

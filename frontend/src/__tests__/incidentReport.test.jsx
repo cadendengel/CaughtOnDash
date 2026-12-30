@@ -412,6 +412,59 @@ describe('Route stored in the file', () => {
     })
 })
 
+describe('road signs', () => {
+  const SIGNS = {
+    status: 'checked', state: 'Ohio', checked_seconds: null,
+    signs: [{ kind: 'route', text: 'I-70', t_seconds: 12 }, { kind: 'place', text: 'Alphaville', t_seconds: 61.5 }],
+  }
+  const show = async (provenance) => {
+    const report = { ...REPORT, evidence: { ...REPORT.evidence, provenance } }
+    renderReport({ 'GET /incident/': async () => ({ ok: true, json: async () => report }) })
+    await screen.findByTestId('stored-route')
+    return screen.queryByTestId('road-signs')
+  }
+  const facts = (section) => [...section.querySelectorAll('dd')].map((dd) => dd.textContent)
+
+  it('shows the signs with their times, the likely state and the sources', async () => {
+    const section = await show({ route: { status: 'none' }, signs: SIGNS })
+    expect(facts(section)).toEqual(['I-70 at 0:12.0, Alphaville at 1:01.5', 'Ohio'])
+    expect(within(section).getByText('GeoNames').getAttribute('href')).toBe('https://www.geonames.org/')
+    expect(within(section).getByText('CC BY 4.0').getAttribute('href')).toContain('creativecommons.org')
+    expect(section.textContent).toContain('US Census Bureau, TIGER/Line')
+    expect(section.textContent).not.toContain('Only the first')
+  })
+
+  it('names no area when the signs leave a doubt, and says how far the check got', async () => {
+    const section = await show({ signs: { ...SIGNS, state: null, checked_seconds: 180 } })
+    expect(facts(section)[1]).toBe('too little to go on')
+    expect(section.textContent).toContain('Only the first 3:00.0 of the video was checked.')
+  })
+
+  it.each([[[]], [null], [undefined]])('says there is too little to go on without signs (%j)', async (signs) => {
+    const section = await show({ signs: { status: 'checked', state: null, signs } })
+    expect(section.textContent).toContain('Too little to go on: no road signs could be read.')
+    expect(section.querySelector('dl')).toBeNull()
+    expect(within(section).queryByText('GeoNames')).toBeNull()
+  })
+
+  it('says why the signs could not be checked', async () => {
+    const section = await show({
+      signs: { status: 'unavailable', reason: 'the sign reader is not installed on this worker' } })
+    expect(section.textContent).toContain(
+      'The road signs could not be checked: the sign reader is not installed on this worker.')
+  })
+
+  it.each([[undefined], [null], [{}], [{ signs: null }], [{ signs: {} }]])(
+    'says a clip from before this was not checked yet (%j)', async (provenance) => {
+      const section = await show(provenance)
+      expect(section.textContent).toContain('This file has not been checked for road signs yet.')
+    })
+
+  it('is not there when the file holds a route', async () => {
+    expect(await show({ route: { status: 'found', points: [] }, signs: SIGNS })).toBeNull()
+  })
+})
+
 describe('formatSeconds', () => {
   it('rounds a time just under a minute up to the minute', () => {
     expect([59.94, 59.96, 299.96].map(formatSeconds)).toEqual(['0:59.9', '1:00.0', '5:00.0'])

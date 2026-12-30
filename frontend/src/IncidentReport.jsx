@@ -201,6 +201,56 @@ function StoredRoute({ route }) {
   )
 }
 
+// Road signs read from the picture, for a file that holds no route. `signs` is
+// missing for clips analyzed before this was read.
+function RoadSigns({ signs }) {
+  if (signs?.status === 'unavailable') {
+    return (
+      <p className="mt-3 text-[0.92rem] text-body">
+        The road signs could not be checked: {signs.reason || 'no reason given'}.
+      </p>
+    )
+  }
+  if (signs?.status !== 'checked') {
+    return (
+      <p className="mt-3 text-[0.92rem] text-body">
+        This file has not been checked for road signs yet. Analyze the video again to check it.
+      </p>
+    )
+  }
+
+  const read = Array.isArray(signs.signs) ? signs.signs : []
+  const list = read.map((s) => (s.t_seconds == null ? s.text : `${s.text} at ${formatSeconds(s.t_seconds)}`)).join(', ')
+  const cutShort = signs.checked_seconds != null ? (
+    <p className={SECTION_NOTE}>Only the first {formatSeconds(signs.checked_seconds)} of the video was checked.</p>
+  ) : null
+  if (!read.length) {
+    return (
+      <>
+        <p className="mt-3 text-[0.92rem] text-body">Too little to go on: no road signs could be read.</p>
+        {cutShort}
+      </>
+    )
+  }
+  return (
+    <>
+      <dl className={FACTS}>
+        <dt>Signs read</dt><dd>{list}</dd>
+        <dt>Likely area</dt><dd>{signs.state || 'too little to go on'}</dd>
+      </dl>
+      {cutShort}
+      <p className={SECTION_NOTE}>
+        Read automatically, so check it against the video. A shop or street name can look like a town.
+      </p>
+      <p className="mt-2 text-[0.8rem] text-muted">
+        Town names: <a className={LINK} href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>{' '}
+        (<a className={LINK} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>).
+        {' '}Roads: US Census Bureau, TIGER/Line.
+      </p>
+    </>
+  )
+}
+
 function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
   const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -619,6 +669,13 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
         <h3 className={SECTION_TITLE}>Route stored in the file</h3>
         <StoredRoute route={evidence.provenance?.route} />
       </section>
+
+      {evidence.provenance?.route?.status === 'found' ? null : (
+        <section className={SECTION} data-testid="road-signs">
+          <h3 className={SECTION_TITLE}>Road signs</h3>
+          <RoadSigns signs={evidence.provenance?.signs} />
+        </section>
+      )}
 
       <section className={SECTION}>
         <h3 className={SECTION_TITLE}>What happened, when</h3>
