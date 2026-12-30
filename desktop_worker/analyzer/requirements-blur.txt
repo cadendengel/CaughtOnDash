@@ -12,11 +12,20 @@
 # CUDA build of torch work (see --cuda-libraries).
 #
 # The two models are downloaded by hand; the README names them, their checksums
-# and their licenses. Licenses: onnxruntime MIT, onnx Apache-2.0.
+# and their licenses.
+#
+# --no-deps, so everything these two need beyond requirements.txt is listed here.
+# flatbuffers, packaging and protobuf are pinned as in requirements-signs.txt.
 
+# Runs both models on the GPU. MIT.
 onnxruntime-gpu==1.32.0
+# Takes the fixed input size out of the face model (dynamic_face_model). Apache-2.0.
 onnx==1.24.0
-flatbuffers==26.12.11
+# Required by onnx, which does not import without it. Apache-2.0.
 ml_dtypes==0.7.0
-packaging==26.4
+# Required by onnx, which does not import without it, and by onnxruntime-gpu. BSD-3-Clause.
 protobuf==7.37.1
+# Required by onnxruntime-gpu. Apache-2.0.
+flatbuffers==26.12.11
+# Required by onnxruntime-gpu. Apache-2.0 or BSD-2-Clause.
+packaging==26.4
