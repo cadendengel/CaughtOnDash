@@ -72,9 +72,10 @@ Backend:
   A larger file gets a 413 before it is read. Raise it only if the storage
   bucket's file size limit is raised too. A request whose Content-Length is
   more than 5 MiB over it is refused before its body is parsed.
-- `REQUIRE_COPY_APPROVAL` — when on, visitors get a clip only after its owner
-  approved the finished copy. Default off. Turning it on hides every existing
-  clip: read [Showing a clip only after its owner approved it](#showing-a-clip-only-after-its-owner-approved-it) first.
+- `REQUIRE_COPY_APPROVAL` — visitors get a clip only after its owner approved the finished copy. **Defaults to on.**
+  That hides every clip saved before it: read [Turning the rule on for a site that has clips](#turning-the-rule-on-for-a-site-that-has-clips)
+  first. `false` turns it off, which shows visitors every finished copy, approved or not. Making copies then needs
+  [a PC that can blur](#what-a-pc-needs-for-blurring).
 - `ASGI_THREADS` — size of the thread pool running synchronous ORM calls,
   default `8`. Each busy thread can hold a database connection, so this
   effectively caps concurrent connections.
@@ -209,45 +210,22 @@ expires (`GET /api/videos/<id>/original/`, "Open original" on the clip). Visitor
 picture, the sound and what a player needs, and a still taken from that copy. The desktop worker makes both; see
 [desktop_worker/README.md](desktop_worker/README.md#the-visitors-copy).
 
-A new public or unlisted clip shows "This video is being prepared." until its copy is there. **It keeps waiting while
-no worker is connected, or while the PC runs a worker from before this change.** A private clip gets its copy when it
-is made public or unlisted.
-
-### Clips that were online before copies existed
-
-They keep playing from the uploaded file until their copy is made. A person queues them once:
-
-1. On the PC, install the copy tool in the analyzer's environment
-   (`pip install -r desktop_worker/analyzer/requirements.txt`) and check it: `python visitor_copy.py --check` in
-   `desktop_worker/analyzer` ends with exit code 0. Build the new worker.
-2. Deploy, then start the new worker and press **Connect**. Upload a short test clip and wait until it plays signed out.
-3. In the backend's environment, from `backend/`, count the clips. This changes nothing:
-   `python manage.py queue_visitor_copies`. Compare the size it names with the free space in Supabase Storage: the
-   originals stay, so the copies need about as much space again.
-4. Note the video and picture addresses of a few old clips while signed out. Queue one clip with
-   `python manage.py queue_visitor_copies --apply --limit 1`, check it on the site, then queue the rest with `--apply`.
-5. Run the command without `--apply` again until nothing is in progress. `--apply --retry-failed` queues failed clips
-   again. If old public files are still to be removed, `--apply` tries those again too; this
-   includes files left over when an owner replaced the file of a clip.
-6. A clip whose copy keeps failing still gives visitors its original. The count names how many there are. Look at why
-   (`copy_error` on the video), and if it cannot be solved, run `--apply --hide-failed`: the original is kept in the
-   private bucket only, and visitors see "This video is being prepared." until a later `--retry-failed` succeeds.
-7. Open the noted addresses. They must answer an error. Try again an hour later, because a cache may still hold a file
-   for a while after it is deleted.
-
-When a copy is accepted, the clip's original moves to the private bucket and its old public files are deleted.
+A new public or unlisted clip shows "This video is being prepared.", without a video or a still, until its copy is there
+and its owner approved it. **It keeps waiting while no worker is connected, or while the PC cannot blur.** A private clip
+gets its copy when it is made public or unlisted. When a copy is accepted, the clip's original moves to the private
+bucket and its old public files are deleted.
 
 ### Showing a clip only after its owner approved it
 
-`REQUIRE_COPY_APPROVAL` is off, and **must stay off until a desktop worker that blurs the stored areas is in use**: the
-copy of a worker that does not is refused once an owner has saved areas, so the clip would stay hidden. With it on, a
-finished copy is a draft in the private bucket. Visitors see "This video is being prepared.", without a video or a
-still, until the clip's owner approves that copy.
+`REQUIRE_COPY_APPROVAL` is on unless it is set to `false`. The worker looks for faces and plates, blurs them, and hands
+in the copy as a draft in the private bucket. Faces and plates are blurred automatically; some may be missed, which is
+why the owner looks before anyone else does.
 
-The owner does that on the page behind "Check the blurring" on the clip's page (`frontend/src/blurring/`). It plays the
-copy with a frame around each blurred area, adds and removes areas for a stretch of time, and approves the copy. The
-button shows only for the owner, while the setting is on and there is a copy, one is being made, or making it failed. The
-page uses these requests:
+The owner's clips that wait are listed at the top of the Feed under "Waiting for your check"
+(`GET /api/videos/waiting-for-check/`). "Check the blurring", there or on the clip's page, opens the checking page
+(`frontend/src/blurring/`). It plays the copy with a frame around each blurred area, adds and removes areas for a stretch
+of time, and approves the copy. The button on the clip's page shows only for the owner, while there is a copy, one is
+being made, or making it failed. The page uses these requests:
 
 | Request (the clip's owner only, not the admins) | What it does |
 |---|---|
@@ -257,21 +235,52 @@ page uses these requests:
 
 Uploading a new file for a clip clears its areas and its approval. Changing only who may see a clip keeps the approval.
 
-**Turning it on hides every existing clip until its owner approves it**, also clips that play today. The steps:
+### What a PC needs for blurring
 
-1. On the PC, update the worker and set up its blur tool
-   ([The blur tool](desktop_worker/analyzer/README.md#the-blur-tool)). From the next step on the worker looks for faces
-   and plates in every clip whose areas were never set, and without the tool it makes no copies at all.
-2. Set `REQUIRE_COPY_APPROVAL=true` in the backend's environment and restart it. Note the video and picture addresses of
-   a few public clips first. The site no longer shows them, but the addresses themselves work until step 3 is done.
-3. From `backend/`, run `python manage.py move_private_media` to see what would move, then again with `--apply`. It
-   moves the files of every clip that is not approved to the private bucket. Repeat it if it names failures.
-4. Run `python manage.py queue_visitor_copies --apply`, so that clips from before copies existed get one to approve. It
-   also deletes public files that are left over.
-5. Open the noted addresses. They must answer an error; a cache may still hold a file for about an hour.
+Without all of this the worker makes no copies, so new clips stay hidden. It is set up once:
 
-Turning it off again shows visitors every finished copy, **also those still waiting for approval**. Make such clips
-private first.
+- Windows with an **NVIDIA GPU**, and several GB of free memory: finding faces and plates took 4 to 6.6 GB on large
+  (1440p and up) clips.
+- The [desktop worker](desktop_worker/README.md), built from this version, with `"Analyzer": "python"` and the
+  analyzer's environment ([`desktop_worker/analyzer/README.md`](desktop_worker/analyzer/README.md#setup): Python 3.12 and
+  `requirements.txt`, which brings ffmpeg).
+- A **second** virtualenv for the blur tool: the `numpy` and `opencv-python` versions of `requirements.txt`, then
+  `python -m pip install --no-deps -r requirements-blur.txt`.
+- CUDA 13's libraries: on `PATH`, or the `torch/lib` folder of a CUDA 13 build of torch.
+- Two model files downloaded by hand, with their checksums, as
+  [The blur tool](desktop_worker/analyzer/README.md#the-blur-tool) lists them.
+- `BlurPython`, `BlurModels` and `BlurCudaLibraries` in the worker's `appsettings.json`. Then restart it and connect.
+
+`python visitor_copy.py --find-areas` on a test clip
+([the second command there](desktop_worker/analyzer/README.md#the-visitors-copy)) shows whether the tool works.
+
+### Turning the rule on for a site that has clips
+
+**Releasing this to a site hides every clip until its owner approves it**, also clips that played before. Every command
+below runs from `backend/`, in the backend's environment; without `--apply` it changes nothing.
+
+1. Before the release: on the PC, build the new worker and [set it up for blurring](#what-a-pc-needs-for-blurring).
+   While signed out, note the video and picture addresses of a few public clips.
+2. Release. The backend must not have `REQUIRE_COPY_APPROVAL=false`. The site stops showing unapproved clips at once,
+   but **their old addresses keep working until step 3 is done**.
+3. Run `python manage.py move_private_media`, then again with `--apply`. It moves the files of every clip that is not
+   approved to the private bucket. Repeat it until it names no failure.
+4. Run `python manage.py queue_visitor_copies`. Compare the size it names with the free space in Supabase Storage: the
+   originals stay, so the copies need about as much space again. Then run it with `--apply`. It queues clips that have no
+   copy, replaces unapproved copies that nobody looked over for faces and plates, and deletes public files that are left
+   over. Run it again without `--apply` until nothing is in progress; `--apply --retry-failed` queues failed clips again
+   (`copy_error` on the video says why one failed).
+5. Open the noted addresses. They must answer an error. Try again an hour later, because a cache may still hold a file
+   for a while after it is deleted.
+6. Connect the worker. Owners find their clips under "Waiting for your check".
+
+To release without turning the rule on yet, set `REQUIRE_COPY_APPROVAL=false` in the backend's environment first.
+Turning it off later, or going back to a release from before it was on by default without `REQUIRE_COPY_APPROVAL=true`,
+shows visitors every finished copy, **also those still waiting for approval**. Make such clips private first.
+
+With the rule off, a clip from before copies existed keeps playing from the uploaded file until
+`queue_visitor_copies --apply` has given it a copy, and one whose copy keeps failing keeps doing so until
+`--apply --hide-failed` takes it offline (its original is kept).
 
 ## Purging deleted videos
 

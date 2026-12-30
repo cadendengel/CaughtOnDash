@@ -64,6 +64,7 @@ from apps.videos.visitor_copies import (
     set_visibility,
     stored_areas,
     validate_areas,
+    waiting_for_check,
 )
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
@@ -507,6 +508,21 @@ def video_original_view(request, video_id):
     if not url:
         return JsonResponse({'detail': 'Could not open the original. Please try again later.'}, status=502)
     response = JsonResponse(response_envelope('video-original', {'url': url}), status=200)
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+def videos_waiting_for_check_view(request):
+    # GET /api/videos/waiting-for-check/ - the caller's own clips whose copy waits for their approval.
+    if request.method != 'GET':
+        return _method_not_allowed('GET')
+    user_id = resolve_current_clerk_user_id(request)
+    if not user_id:
+        return _auth_required()
+    videos = waiting_for_check(user_id) if settings.REQUIRE_COPY_APPROVAL else []
+    response = JsonResponse(response_envelope('videos-waiting-for-check', {
+        'videos': [{'id': str(video.id), 'title': video.title} for video in videos],
+    }), status=200)
     response['Cache-Control'] = 'no-store'
     return response
 

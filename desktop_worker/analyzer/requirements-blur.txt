@@ -1,5 +1,5 @@
 # Finding faces and plates (blur_areas.py) for the visitor's copy, and its trial
-# (eval/blur_trial.py). Needed once the backend's REQUIRE_COPY_APPROVAL is on.
+# (eval/blur_trial.py). Needed while the backend's REQUIRE_COPY_APPROVAL is on (its default).
 # The analysis does not use it, and CI does not install it.
 #
 # Install into a virtualenv of its own, after numpy and opencv-python from

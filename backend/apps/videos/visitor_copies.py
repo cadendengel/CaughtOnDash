@@ -231,6 +231,32 @@ def shown_to_visitors():
     )
 
 
+def unchecked_copies():
+    """Unapproved copies in which nobody looked for faces and plates.
+
+    Made while approval was not required, or by a worker from before blurring:
+    such a copy has no areas, so its owner must not be asked to approve it.
+    """
+    return Video.objects.filter(
+        deleted_at__isnull=True, status='ready', copy_status__in=('ready', 'cleanup'),
+        copy_approved_at__isnull=True, blur_areas__isnull=True,
+    ).exclude(original_object_path='')
+
+
+def remake_copy(video_id) -> bool:
+    """Drop a copy that unchecked_copies() names and ask for a blurred one. False when it no longer is one."""
+    with transaction.atomic():
+        video = Video.objects.select_for_update().filter(id=video_id).first()
+        if video is None or not unchecked_copies().filter(id=video_id).exists():
+            return False
+        private = _drop_visitor_files(video)
+        video.media_bucket = _visitors_bucket(video)
+        _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
+        video.save(update_fields=[*_FILE_FIELDS, *_COPY_FIELDS, 'replaced_public_paths', 'updated_at'])
+    remove_replaced(video, private)
+    return True
+
+
 def claim_next_copy(worker_id: str, now=None) -> Video | None:
     """Give the worker the next video that needs a copy, or None.
 
@@ -543,6 +569,15 @@ def review_state(video) -> str:
     if video.copy_status == 'failed':
         return 'failed'
     return 'preparing' if video.copy_status in ('pending', 'processing') else 'none'
+
+
+def waiting_for_check(owner_clerk_user_id: str) -> list[Video]:
+    """The owner's clips that visitors cannot watch until the owner approves the copy, newest first."""
+    videos = Video.objects.filter(
+        owner_clerk_user_id=owner_clerk_user_id, deleted_at__isnull=True, status='ready',
+        visibility__in=VISITOR_VISIBILITIES, copy_approved_at__isnull=True,
+    ).order_by('-created_at', '-id')
+    return [video for video in videos if review_state(video) == 'to_approve']
 
 
 def _reviewed(video_id) -> Video:

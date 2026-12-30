@@ -100,8 +100,8 @@ token:
 }
 ```
 
-The three `Blur` settings are needed only once the backend's `REQUIRE_COPY_APPROVAL`
-is on; see [The visitor's copy](#the-visitors-copy). `BlurCudaLibraries` can be left
+The three `Blur` settings are needed while the backend's `REQUIRE_COPY_APPROVAL`
+is on, which is the default; see [The visitor's copy](#the-visitors-copy). `BlurCudaLibraries` can be left
 out when CUDA 13's libraries are on `PATH`.
 
 `"Analyzer": "placeholder"` skips Python entirely and returns stub results —
