@@ -15,7 +15,8 @@ Python start-up and imports), tags and looks_like_dashcam.
 --analyzer points at another checkout's analyzer folder (a `git worktree` of
 the base branch) to time the version before a change on the same clip and
 host. The environment passes through, so CUDA_VISIBLE_DEVICES=-1 times the
-CPU path.
+CPU path. Only road sign reading is switched off (ANALYZER_SIGNS=0): it depends
+on what the host has installed, and older versions do not have it.
 """
 
 from __future__ import annotations
@@ -75,7 +76,8 @@ def run_once(analyzer: str, video: str, extra: list[str] = ()) -> tuple[dict, fl
         completed = subprocess.run(
             [sys.executable, os.path.join(analyzer, 'analyze.py'), os.path.abspath(video),
              '--out-dir', out_dir, *extra],
-            cwd=analyzer, capture_output=True, text=True, check=False)
+            cwd=analyzer, capture_output=True, text=True, check=False,
+            env={**os.environ, 'ANALYZER_SIGNS': '0'})
         wall = time.monotonic() - started
     if completed.returncode != 0:
         tail = '\n'.join(completed.stderr.strip().splitlines()[-10:])

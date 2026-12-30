@@ -14,11 +14,17 @@ out. A stored signed URL would expire, so none is ever saved.
 Rows may be Video instances or values() dicts. Rows saved before these fields
 existed have no media_bucket and are treated as public.
 
-This module imports only apps.storage: apps.videos.models imports it.
+While settings.REQUIRE_COPY_APPROVAL is on, visitors get nothing of a clip
+until its owner approved the copy. A copy waiting for that is a draft: it is in
+the private bucket and copy_approved_at is null.
+
+This module imports only settings and apps.storage: apps.videos.models imports it.
 """
 from __future__ import annotations
 
 import logging
+
+from django.conf import settings
 
 from apps import storage
 
@@ -43,11 +49,28 @@ def has_visitor_file(row) -> bool:
     return bool(_field(row, 'playback_url') or _field(row, 'video_object_path'))
 
 
-def is_preparing(row) -> bool:
-    """True when visitors may see the video but its copy does not exist yet."""
+def held_back(row) -> bool:
+    """True when the owner's approval is required and this row's file does not have it.
+
+    Without original_object_path the file is the upload itself, from before
+    copies existed, which nobody can approve.
+    """
     return bool(
-        _field(row, 'original_object_path')
-        and not has_visitor_file(row)
+        settings.REQUIRE_COPY_APPROVAL
+        and not (_field(row, 'original_object_path') and _field(row, 'copy_approved_at'))
+    )
+
+
+def visitors_may_play(row) -> bool:
+    """True when the row names a file and visitors may be sent it."""
+    return has_visitor_file(row) and not held_back(row)
+
+
+def is_preparing(row) -> bool:
+    """True when visitors may see the video but there is no copy they may be sent yet."""
+    return bool(
+        (_field(row, 'original_object_path') or has_visitor_file(row) and held_back(row))
+        and not visitors_may_play(row)
         and _field(row, 'visibility') in ('public', 'unlisted')
     )
 
@@ -72,7 +95,8 @@ def media_urls_for_many(rows, *, original: bool = False) -> dict[str, dict]:
     """{str(row id): {'playback_url', 'thumbnail_url'}} for every row.
 
     With original=True the links lead to the uploaded files: only for the
-    owner, an admin or the worker.
+    owner, an admin or the worker. Otherwise a row that is held back gets ''
+    for both.
 
     All private rows are signed in one request; public rows make none. If
     signing fails, every private row gets '' for both URLs and a warning is
@@ -82,14 +106,23 @@ def media_urls_for_many(rows, *, original: bool = False) -> dict[str, dict]:
     private_rows = []
     for row in rows:
         key = str(_field(row, 'id'))
+        if not original and held_back(row):
+            result[key] = {'playback_url': '', 'thumbnail_url': ''}
+            continue
         paths = _private_paths(row, original)
         if paths is not None:
             private_rows.append((key, paths))
         else:
             result[key] = _public_urls(row)
 
+    result.update(_signed_urls(private_rows))
+    return result
+
+
+def _signed_urls(private_rows: list[tuple[str, tuple[str, str]]]) -> dict[str, dict]:
+    """The signed links for (key, (video path, poster path)) in the private bucket, by key."""
     if not private_rows:
-        return result
+        return {}
 
     paths = [path for _key, pair in private_rows for path in pair if path]
 
@@ -107,17 +140,24 @@ def media_urls_for_many(rows, *, original: bool = False) -> dict[str, dict]:
             )
             signed = {}
 
-    for key, (video_path, poster_path) in private_rows:
-        result[key] = {
+    return {
+        key: {
             'playback_url': signed.get(video_path, ''),
             'thumbnail_url': signed.get(poster_path, ''),
         }
-    return result
+        for key, (video_path, poster_path) in private_rows
+    }
 
 
 def media_urls(row, *, original: bool = False) -> dict:
     """{'playback_url', 'thumbnail_url'} for one row; at most one signing request."""
     return media_urls_for_many([row], original=original)[str(_field(row, 'id'))]
+
+
+def draft_urls(video) -> dict:
+    """Signed links to a copy in the private bucket, approved or not: only for the clip's owner."""
+    paths = (_field(video, 'video_object_path') or '', _field(video, 'poster_object_path') or '')
+    return _signed_urls([('draft', paths)])['draft']
 
 
 def own_public_path(url: str) -> str:
@@ -166,12 +206,15 @@ def relocate_media(video, to_private: bool) -> None:
     in this project's public bucket is logged and left as it is.
 
     An uploaded original never moves to the public bucket: only a row whose
-    file is a copy can be moved there.
+    file is a copy can be moved there, and while approval is required only an
+    approved one.
     """
     if is_private_media(video) == to_private:
         return
     if not to_private and has_visitor_file(video) and not video.original_object_path:
         raise ValueError(f'Video {video.id}: its file is the uploaded original, which stays private')
+    if not to_private and has_visitor_file(video) and held_back(video):
+        raise ValueError(f'Video {video.id}: its copy is not approved, so it stays private')
 
     if to_private:
         src_bucket, dest_bucket = storage.SUPABASE_BUCKET, storage.SUPABASE_PRIVATE_VIDEO_BUCKET
@@ -217,6 +260,7 @@ def relocate_media(video, to_private: bool) -> None:
 
     storage.move_object(src_bucket, video_src, dest_bucket, video_dest)
 
+    fields = list(_RELOCATED_FIELDS)
     poster_dest = ''
     if poster_src:
         try:
@@ -227,6 +271,10 @@ def relocate_media(video, to_private: bool) -> None:
                 'Video %s: could not move poster %s/%s; the row forgets it', video.id, src_bucket, poster_src,
                 exc_info=True,
             )
+            if to_private and settings.REQUIRE_COPY_APPROVAL:
+                # Still public, although nobody may see it: queue_visitor_copies --apply deletes it.
+                video.replaced_public_paths = [*(video.replaced_public_paths or []), poster_src]
+                fields.append('replaced_public_paths')
 
     logger.info(
         'Video %s moved from %s/%s to %s/%s; saving the row', video.id, src_bucket, video_src, dest_bucket, video_dest,
@@ -241,4 +289,4 @@ def relocate_media(video, to_private: bool) -> None:
         video.media_bucket = 'public'
         video.playback_url = storage.public_object_url(dest_bucket, video_dest)
         video.thumbnail_url = storage.public_object_url(dest_bucket, poster_dest) if poster_dest else ''
-    video.save(update_fields=_RELOCATED_FIELDS)
+    video.save(update_fields=fields)

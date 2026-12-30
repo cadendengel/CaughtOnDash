@@ -175,7 +175,7 @@ clips that get one, judged on at least 10 such clips from at least four states.
 ones are in nine states.** Round 1 alone missed it (only 7 clips got a state).
 The margin is small: one more wrong answer would have missed it (15 of 17), and
 round 2 alone is 9 of 10, exactly the limit. The rule is the same in both rounds,
-and the analysis and the report page still do not use it.
+and the analysis uses it as it was measured, for the owner's report only.
 
 Reproduce with `python eval/road_signs.py score` for all counted clips, or add
 `--set score` (round 1), `--set round2` or `--set tune`. All clips are openly
@@ -243,6 +243,67 @@ for the state only.
   found. No person has checked it.
 - Round 1 was tried on Python 3.11 with opencv-python 5.1.0.95 and numpy 2.4.0,
   not the versions pinned for the analyzer. Its readings were kept, not redone.
+
+# Faces and plates in the open drives (2026-12-30)
+
+`blur_areas.py` looks for faces and license plates five times a second and holds
+each find until the next one. The bar: at least 80% of the marks a person can
+read or recognize are covered, for faces and for plates, judged on at least 30
+marks of each.
+
+**The bar is not reached, because faces cannot be judged: the drives show only 3
+faces a person could recognize. Plates are covered in 31 of 31 marks. There is no
+night footage at all.** Nothing was added to the product.
+
+Reproduce with `python eval/blur_trial.py score`.
+
+| | light | pictures | readable marks | different people or vehicles | covered | share | wrong blurs | per picture | marks that cannot be read | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| faces | day | 225 | 3 | 2 | 3 | 100% | 87 | 0.39 | 60 | too little to judge |
+| faces | night | 0 | 0 | 0 | 0 | - | 0 | - | 0 | too little to judge |
+| plates | day | 225 | 31 | 16 | 31 | 100% | 56 | 0.25 | 294 | reached |
+| plates | night | 0 | 0 | 0 | 0 | - | 0 | - | 0 | too little to judge |
+
+A mark is covered when at least 80% of its box is inside the areas of that
+moment. A wrong blur is an area that touches no mark of its kind, readable or not.
+
+## How it was done
+
+- 225 pictures, nine from each of 25 open drives, taken by a fixed rule half way
+  between two looks of the detector. Five are black because the footage is.
+- 388 marks, made before either model saw a drive and locked by checksum. A Claude
+  agent made them by eye from enlarged pictures. No person has checked them.
+- Nothing was tuned: the thresholds are the ones the models come with. The drives
+  are in the golden set, so they only measure. No Nexar clip was used.
+- Models: CenterFace for faces (MIT) and tinylens license-plate-detector-base for
+  plates (Apache-2.0 for code and weights). The model of FastALPR was not used:
+  its maker has not confirmed a license for the weights.
+
+## Time and memory
+
+- 10 to 262 s per clip on an RTX 5070 Ti, 48 s per minute of video on average. A
+  minute at 2592x1588 took 136 s, a 30 s clip at 1080p about 15 to 20 s.
+- At most 4.62 GB of private memory. The first run ended without an error message
+  at the change to the largest picture size, after 15 clips in one process;
+  probably it met the memory limit of the session, about 4.7 GB. The other ten
+  clips were measured in a second process, with the same marks and settings.
+- The memory of one process adds up over picture sizes, so a product would need one
+  process per clip. In a new process both models take 2.4 GB for one 720p picture
+  and 3.3 GB for one at 2592x1588, before the video is decoded.
+
+## Reading
+
+- The plate result is thin. 31 marks is one more than the least that counts, and
+  they are 16 vehicles: one parked van alone gives 8 marks. Which plates count as
+  readable was a judgement; a few were close calls.
+- Of the marks that cannot be read, 80 of 294 plates and 4 of 60 faces were covered.
+- Wrong face blurs are mostly on trees, clouds, tail lights and the inside of the
+  car. Wrong plate blurs are mostly on bumpers and other parts of cars; one covers
+  about a quarter of the picture, and one hides a house number.
+- A few wrong plate blurs may be on far plates that were not marked. The marks
+  were not changed afterwards, so the count is an upper limit.
+- To judge faces and night, other footage is needed: with people near the car, and
+  with drives after dark.
 
 # A steadied copy of a clip: not added (2026-12-30)
 

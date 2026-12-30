@@ -1,13 +1,18 @@
 """Read route numbers and town names from road signs, and the state they point to.
 
-Only measured so far (eval/road_signs.py): the analysis does not call this.
+analyze.py calls this for a file that holds no route. The result shows where the
+uploader drove: it goes into the private result only, and the log gets counts,
+never a town, a route or a state. How often the state is right was measured with
+the constants and the rule below (eval/road_signs.py): measure again before
+changing them.
 
 RapidOCR reads the text on this PC. It reads everything it sees, license plates
 and shop fronts included, so whatever is not a route number or the name of a
 town in the place list is dropped at once, before anything is kept or written.
 
-The place list is built by `eval/road_signs.py build-list` from GeoNames (towns,
-CC BY 4.0) and the US Census Bureau's TIGER/Line roads (which route runs where).
+The place list, sign_places.json.gz, is built by `eval/road_signs.py build-list`
+from GeoNames (towns, CC BY 4.0) and the US Census Bureau's TIGER/Line roads
+(which route runs where).
 """
 
 from __future__ import annotations
@@ -15,7 +20,9 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import os
 import re
+import time
 from collections import defaultdict
 
 SAMPLE_SECONDS = 1.0
@@ -33,6 +40,11 @@ ROUTE_WEIGHT = 0.5
 MIN_PLACES = 2
 MIN_ROUTES_WITH_ONE_PLACE = 2
 MIN_LEAD = 1.0                # one more town than the next state
+
+PLACE_LIST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sign_places.json.gz')
+BUDGET_SECONDS = 120.0        # loading the reader and reading, not the steps that share the pass
+MAX_STORED_SIGNS = 30
+READER_THREADS = 8
 
 DIRECTIONS = {'NORTH', 'SOUTH', 'EAST', 'WEST'}
 # Words that stand beside a town on a sign and say nothing about which one.
@@ -57,6 +69,13 @@ NOT_TOWNS = {
 STATE_CODES = (
     'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH '
     'NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY').split()
+STATE_NAMES = dict(zip(STATE_CODES, (
+    'Alabama,Alaska,Arizona,Arkansas,California,Colorado,Connecticut,Delaware,District of Columbia,Florida,'
+    'Georgia,Hawaii,Idaho,Illinois,Indiana,Iowa,Kansas,Kentucky,Louisiana,Maine,Maryland,Massachusetts,'
+    'Michigan,Minnesota,Mississippi,Missouri,Montana,Nebraska,Nevada,New Hampshire,New Jersey,New Mexico,'
+    'New York,North Carolina,North Dakota,Ohio,Oklahoma,Oregon,Pennsylvania,Rhode Island,South Carolina,'
+    'South Dakota,Tennessee,Texas,Utah,Vermont,Virginia,Washington,West Virginia,Wisconsin,Wyoming').split(',')))
+ROUTE_TEXT = {'I': 'I-', 'U': 'US ', 'S': 'State route ', '?': 'Route '}
 # Letters needed right before the number. "I" is often read as 1 or l, so not that.
 NAMED_ROUTE = re.compile(
     r'^(?:(I|INTERSTATE)|(US|U\.S\.|USHWY|USROUTE)|(SR|RT|RTE|ROUTE|HWY|HIGHWAY|STATEROUTE|'
@@ -244,10 +263,15 @@ def load_reader(threads: int = 4):
 
 
 class SignSampler:
-    """frames.scan consumer: reads about one frame a second and keeps only the signs."""
+    """frames.scan consumer: reads about one frame a second and keeps only the signs.
 
-    def __init__(self, read, place_list: dict, frame_rate: float, frame_count: int):
-        self._read, self._list = read, place_list
+    With a `budget` in seconds it wants nothing more once reading has taken that
+    long; `spent` is what loading took. The other steps' time does not count.
+    """
+
+    def __init__(self, read, place_list: dict, frame_rate: float, frame_count: int,
+                 budget: float | None = None, spent: float = 0.0):
+        self._read, self.place_list = read, place_list
         self._rate = frame_rate if frame_rate and frame_rate > 0 else 30.0
         step = SAMPLE_SECONDS * self._rate
         if frame_count > 0:
@@ -256,17 +280,98 @@ class SignSampler:
         self.last_index = self._step * (MAX_SAMPLES - 1)
         self.samples: list[dict] = []
         self.total = 0
+        self._budget, self._spent = budget, spent
+        self.stopped_at: float | None = None   # the first time in the clip that was not read
 
     def wants(self, index: int) -> bool:
-        return index % self._step == 0
+        if self.stopped_at is not None or index % self._step:
+            return False
+        # A shared pass can run on past last_index when the header gives no or a wrong frame count.
+        if index > self.last_index or (self._budget is not None and self._spent >= self._budget):
+            self.stopped_at = round(index / self._rate, 2)
+            return False
+        return True
 
     def take(self, index: int, frame) -> None:
+        started = time.monotonic()
+        try:
+            self._take(index, frame)
+        finally:
+            self._spent += time.monotonic() - started
+
+    def release(self) -> None:
+        """Let go of the reader, which holds up to 1.4 GB."""
+        self._read = None
+
+    def _take(self, index: int, frame) -> None:
         height, width = frame.shape[:2]
         kept = signs_in(self._read(frame[:int(height * (1 - BOTTOM_BAND))]),
-                        self._list['places'], self._list['routes'])
+                        self.place_list['places'], self.place_list['routes'])
         self.total += 1
         if kept:
             self.samples.append({'t': round(index / self._rate, 2), 'signs': [
                 {'kind': s['kind'], 'key': s['key'],
                  'x': round((s['box'][0] + s['box'][2]) / 2 / width, 3),
                  'y': round((s['box'][1] + s['box'][3]) / 2 / height, 3)} for s in kept]})
+
+
+# --- The step in the analysis -----------------------------------------------
+
+class Unavailable(Exception):
+    """The signs could not be checked; the text is shown to the owner."""
+
+
+def sampler_for(metadata: dict) -> SignSampler:
+    """The sampler for one video, with its reader loaded. Raises Unavailable."""
+    started = time.monotonic()
+    try:
+        place_list = load_place_list(PLACE_LIST_PATH)
+    except Exception as exc:
+        raise Unavailable('the list of towns could not be read on this worker') from exc
+    try:
+        read = load_reader(min(READER_THREADS, os.cpu_count() or 4))
+    except ModuleNotFoundError as exc:
+        raise Unavailable('the sign reader is not installed on this worker') from exc
+    except Exception as exc:   # such as a library that Windows blocks
+        raise Unavailable('the sign reader could not start on this worker') from exc
+    return SignSampler(read, place_list, metadata.get('fps') or 0.0, metadata.get('frame_count') or 0,
+                       BUDGET_SECONDS, time.monotonic() - started)
+
+
+def unavailable(reason: str) -> dict:
+    return {'status': 'unavailable', 'reason': reason}
+
+
+def finish(sampler: SignSampler | None, error: BaseException | None = None, log=lambda message: None) -> dict:
+    """The record for the private result, and the reader is let go. Never raises.
+
+    `error` is what stopped the step, if anything did. Its text can quote the
+    file, so only its kind is logged and the record says something plain.
+    """
+    try:
+        if error is None:
+            result = summarize(sampler.samples, sampler.total, sampler.place_list)
+            if sampler.total:
+                signs = [{'kind': sign['kind'], 'text': sign_text(sign, sampler.place_list),
+                          't_seconds': sign['t_seconds']} for sign in result['signs']]
+                log(f"Road signs: {len(signs)} read, state {'named' if result['state'] else 'not named'}")
+                return {'status': 'checked', 'signs': signs[:MAX_STORED_SIGNS],
+                        'state': STATE_NAMES[result['state']] if result['state'] else None,
+                        'checked_seconds': sampler.stopped_at}
+            error = Unavailable('no picture could be read' if sampler.stopped_at is None
+                                else 'reading them took too long')
+    except Exception as exc:
+        error = exc
+    finally:
+        if sampler is not None:
+            sampler.release()
+    cause = error.__cause__ or error
+    log(f'Road signs skipped: {type(cause).__name__}')
+    return unavailable(str(error) if isinstance(error, Unavailable) else 'the sign reader failed')
+
+
+def sign_text(sign: dict, place_list: dict) -> str:
+    key = sign['key']
+    if sign['kind'] == 'route':
+        return ROUTE_TEXT[key[0]] + key[1:]
+    return place_list.get('names', {}).get(key) or key.title()

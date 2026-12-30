@@ -12,6 +12,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import weakref
 from types import SimpleNamespace
 from unittest import mock
 
@@ -24,6 +25,7 @@ import evidence
 import moments
 import overlay
 import risk
+import signs
 import sounds
 import tracking
 from test_eval_nexar import _knocked_clip
@@ -78,6 +80,9 @@ class AnalyzeMainTests(unittest.TestCase):
         self.model = EmptyModel()
         self.load_model = mock.Mock(side_effect=lambda: (self.model, 'cpu'))
         self.captures = []
+        # No host's own ExifTool or sign reader joins in.
+        self.route_read = mock.Mock(return_value={'status': 'none'})
+        self.load_reader = mock.Mock(side_effect=ModuleNotFoundError("No module named 'rapidocr'"))
 
     def tearDown(self):
         shutil.rmtree(self.directory, ignore_errors=True)
@@ -97,6 +102,8 @@ class AnalyzeMainTests(unittest.TestCase):
                     (risk, 'load_risk_model', mock.Mock(return_value=(None, 'CUDA not available'))),
                     (moments, 'read_audio', mock.Mock(return_value=None)),
                     (sounds, 'load_model', mock.Mock(return_value=(None, 'sound model not installed'))),
+                    (evidence.route, 'read', self.route_read),
+                    (signs, 'load_reader', self.load_reader),
                     # A Tesseract that reads nothing: the overlay sampler joins
                     # the pass on any host, and the overlay is 'not found'.
                     (overlay, 'find_tesseract', mock.Mock(return_value='tesseract' if tesseract else None)),
@@ -111,6 +118,7 @@ class AnalyzeMainTests(unittest.TestCase):
 
     # AC-1
     def test_the_video_is_decoded_once(self):
+        self.load_reader = mock.Mock(return_value=lambda frame: [])
         run = self.run_main('--out-dir', self.out)
         self.assertEqual(run.code, 0, run.stderr)
         result = run.result
@@ -124,6 +132,7 @@ class AnalyzeMainTests(unittest.TestCase):
         self.assertEqual(result['metadata']['detection']['frames_sampled'], 20)
         self.assertEqual(result['metadata']['tracking']['frames'], 100)
         self.assertEqual(result['private']['overlay']['reason'], 'no readable overlay found')
+        self.assertEqual(result['private']['provenance']['signs']['status'], 'checked')
         self.assertEqual(result['private']['moments']['signals']['jolt'], 'measured')
 
     # AC-2
@@ -178,6 +187,104 @@ class AnalyzeMainTests(unittest.TestCase):
                 self.assertEqual(run.code, 0, run.stderr)
                 self.assertEqual(run.result['private']['sounds'], {'available': False, 'reason': reason})
                 self.assertTrue(run.result['private']['moments']['available'])
+
+    def signs_of(self, *argv, patches=()):
+        run = self.run_main(*argv, patches=patches)
+        self.assertEqual(run.code, 0, run.stderr)
+        self.assertTrue(run.result['private']['moments']['available'])
+        self.assertEqual('detection' in run.result['metadata'], '--no-detect' not in argv)
+        return run, run.result['private']['provenance'].get('signs')
+
+    def test_road_signs_are_private_and_only_counted_in_the_log(self):
+        places = {'ALPHAVILLE': [['OH', 40.0, -83.0]], 'BETATOWN': [['OH', 40.2, -83.1]]}
+        self.load_reader = mock.Mock(return_value=lambda frame: [
+            {'text': text, 'box': (10, y, 60, y + 10)} for text, y in (('Alphaville', 10), ('Betatown', 30))])
+        # Text in one spot all the time would count as printed by the camera.
+        run, record = self.signs_of(patches=(
+            (signs, 'load_place_list', lambda path: {'places': places, 'routes': {}, 'names': {}}),
+            (signs, 'STATIC_MIN_SAMPLES', 1000)))
+        self.assertEqual(record, {'status': 'checked', 'state': 'Ohio', 'checked_seconds': None, 'signs': [
+            {'kind': 'place', 'text': name, 't_seconds': 0.0} for name in ('Alphaville', 'Betatown')]})
+        result = run.result
+        self.assertEqual(result['private']['provenance']['route'], {'status': 'none'})
+        self.route_read.assert_called_once()
+        del result['private']
+        for part in ('Alphaville', 'Betatown', 'Ohio', 'signs'):
+            self.assertNotIn(part, json.dumps(result))
+        self.assertIn('Road signs: 2 read, state named', run.stderr)
+        for part in ('Alphaville', 'Betatown', 'Ohio'):
+            self.assertNotIn(part, run.stderr)
+
+    def test_road_signs_are_read_only_without_a_stored_route(self):
+        self.load_reader = mock.Mock(return_value=lambda frame: [])
+        for status in ('none', 'locked', 'unavailable'):
+            with self.subTest(status=status):
+                self.route_read = mock.Mock(return_value={'status': status})
+                self.assertEqual(self.signs_of()[1]['status'], 'checked')
+        self.route_read = mock.Mock(side_effect=RuntimeError('boom'))
+        run, record = self.signs_of()
+        self.assertEqual(record['status'], 'checked')
+        self.assertNotIn('route', run.result['private']['provenance'])
+
+        self.load_reader.reset_mock()
+        self.route_read = mock.Mock(return_value={'status': 'found', 'unsure': True})
+        self.assertIsNone(self.signs_of()[1])
+        self.route_read = mock.Mock(return_value={'status': 'none'})
+        with mock.patch.dict(os.environ, {'ANALYZER_SIGNS': '0'}):
+            self.assertIsNone(self.signs_of()[1])
+        self.assertEqual(self.signs_of('--no-detect')[1],
+                         {'status': 'unavailable', 'reason': 'detection disabled'})
+        self.load_reader.assert_not_called()
+
+    def test_road_signs_that_cannot_be_read_cost_only_themselves(self):
+        def broken(frame):
+            raise RuntimeError('C:/secret')
+
+        cases = {
+            'the sign reader is not installed on this worker': (self.load_reader, ()),
+            'the list of towns could not be read on this worker': (
+                self.load_reader, ((signs, 'PLACE_LIST_PATH', os.path.join(self.directory, 'missing')),)),
+            'the sign reader failed': (mock.Mock(return_value=broken), ()),
+            'reading them took too long': (
+                mock.Mock(return_value=lambda frame: []), ((signs, 'BUDGET_SECONDS', 0),)),
+        }
+        for reason, (load_reader, patches) in cases.items():
+            with self.subTest(reason=reason):
+                self.load_reader = load_reader
+                run, record = self.signs_of(patches=patches)
+                self.assertEqual(record, {'status': 'unavailable', 'reason': reason})
+                self.assertNotIn('secret', run.stderr)
+
+    def test_road_signs_survive_evidence_that_cannot_be_collected(self):
+        _, record = self.signs_of(patches=((evidence, 'collect', mock.Mock(side_effect=ImportError('x'))),))
+        self.assertEqual(record['status'], 'unavailable')
+
+    def test_the_sign_reader_is_let_go_before_the_risk_model_loads(self):
+        class Reader:
+            def __init__(self, fail):
+                self.fail = fail
+
+            def __call__(self, frame):
+                if self.fail:
+                    raise RuntimeError('boom')
+                return []
+
+        for fail in (False, True):
+            alive = []
+
+            def load_reader(threads):
+                reader = Reader(fail)
+                alive.append(weakref.ref(reader))
+                return reader
+
+            def load_risk_model():
+                alive.append(alive[0]() is not None)
+                return None, 'CUDA not available'
+
+            with self.subTest(fail=fail):
+                self.load_reader = load_reader
+                self.signs_of(patches=((risk, 'load_risk_model', load_risk_model),))
+                self.assertIs(alive[1], False)
 
     def test_no_detect_names_no_sounds(self):
         find = mock.Mock()

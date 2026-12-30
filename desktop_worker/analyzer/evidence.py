@@ -303,18 +303,31 @@ def sheet_from_frames(frames: list, out_dir: str) -> dict | None:
     return {**sheet, 'kind': 'contact_sheet', 'label': f'{tiles} frames, {columns}x{rows}'}
 
 
+def stored_route(path: str, log=lambda message: None) -> dict | None:
+    """The route the camera stored in the file (route.py), or None when reading it crashed."""
+    try:
+        return route.read(path, log=log)
+    except Exception as exc:
+        log(f'Stored route skipped: {type(exc).__name__}')
+        return None
+
+
+NOT_READ = object()
+
+
 def collect(path: str, metadata: dict, out_dir: str | None, log=lambda message: None, *,
-            tiles: list | None = None) -> tuple[dict, list[dict]]:
+            tiles: list | None = None, route_record=NOT_READ) -> tuple[dict, list[dict]]:
     """Everything private about one video: (private, artifacts).
 
     `tiles` is a SheetTiles consumer's frames, already read by the caller's own
     pass (analyze.py); given, the sheet is built from them with no decode.
+    `route_record` is what stored_route() already gave the caller.
     """
     private = {'provenance': provenance(path)}
-    try:
-        private['provenance']['route'] = route.read(path, log=log)
-    except Exception as exc:
-        log(f'Stored route skipped: {type(exc).__name__}')
+    if route_record is NOT_READ:
+        route_record = stored_route(path, log)
+    if route_record is not None:
+        private['provenance']['route'] = route_record
     artifacts = []
 
     if out_dir:

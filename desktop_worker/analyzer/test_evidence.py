@@ -99,6 +99,15 @@ class StoredRouteTests(unittest.TestCase):
         self.assertFalse(provenance['available'])
         self.assertNotIn('route', provenance)
 
+    def test_a_route_the_caller_read_is_not_read_again(self):
+        for record in ({'status': 'none'}, None):   # None: reading it crashed
+            with mock.patch.object(evidence, 'run_ffprobe', return_value=None), \
+                    mock.patch.object(evidence.route, 'read') as read:
+                private, _ = evidence.collect('x.mp4', {}, None, route_record=record)
+            read.assert_not_called()
+            self.assertEqual(private['provenance'].get('route'), record)
+            self.assertEqual('route' in private['provenance'], record is not None)
+
 
 class ContactSheetLayoutTests(unittest.TestCase):
     def test_one_frame_a_second_for_short_clips(self):
