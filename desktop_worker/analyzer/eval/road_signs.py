@@ -4,7 +4,7 @@ Three steps:
 
     python eval/road_signs.py build-list   # GeoNames towns + Census roads -> places.json.gz
     python eval/road_signs.py measure      # reads every clip once, cached
-    python eval/road_signs.py score        # signs right, wrong, missed; states given and right
+    python eval/road_signs.py score        # states given and right; signs right, wrong, missed
 
 Everything lives in one folder outside the repo (default ~/datasets/signs), and
 the results printed here are numbers only: no clip, place or plate is named.
@@ -15,10 +15,16 @@ the results printed here are numbers only: no clip, place or plate is named.
     signs.csv                 file, start, t_seconds, routes, towns   (what a person can read)
 
 `states` holds the true state, or both when the clip crosses a border, joined
-with "+"; it is empty for a drive outside the US. `set` is "tune" for the clips
-the rule was settled on and "score" for the ones that count. `signs.csv` has one
-row per physical sign with at least one route number or town on it. It is
-written before `measure` is run on those clips.
+with "+"; it is empty for a drive outside the US. It is written before the
+reader sees the clip. `set` is "tune" for the clips the rule was settled on,
+"score" for the clips of round 1 and "round2" for those of round 2; the last two
+count towards the bar.
+
+`signs.csv` is the hand-made list: one row per physical sign with at least one
+route number or town on it, written before `measure` is run on those clips. A
+clip needs no list to count for the state. The signs read right, wrong and
+missed are counted only for clips with a list: every "score" clip has one (it
+may be empty), and any other clip has one when it has rows.
 """
 
 from __future__ import annotations
@@ -54,6 +60,7 @@ ROUTE_NUMBER = re.compile(r'(?<!\d)(\d{1,3})(?!\d)')
 MATCH_SECONDS = 12.0          # a sign is read from this long before its row's time...
 MATCH_AFTER_SECONDS = 4.0     # ...to this long after it
 
+COUNTED_SETS = ('score', 'round2')
 BAR = 0.9
 BAR_MIN_GIVEN = 10
 BAR_MIN_STATES = 4
@@ -207,14 +214,16 @@ def meets_bar(right: int, given: int, states: int) -> bool:
     return given >= BAR_MIN_GIVEN and states >= BAR_MIN_STATES and right / given >= BAR
 
 
-def score(data: Path, which: str) -> dict:
+def score(data: Path, which: str | None = None) -> dict:
     place_list = signs.load_place_list(data / 'places.json.gz')
     by_clip = defaultdict(list)
     for row in read_rows(data / 'signs.csv'):
         by_clip[clip_key(row)].append(row)
-    areas, read, clips, states, seconds, missing = Counter(), Counter(), 0, set(), [], 0
+    wanted = (which,) if which else COUNTED_SETS
+    areas, read, clips, listed, states, seconds, missing = Counter(), Counter(), 0, 0, set(), [], 0
+    true_states = set()
     for row in read_rows(data / 'clips.csv'):
-        if row['set'] != which:
+        if row['set'] not in wanted:
             continue
         path = cache_file(data, row)
         if not path.exists():
@@ -223,16 +232,22 @@ def score(data: Path, which: str) -> dict:
         record = json.loads(path.read_text(encoding='utf-8'))
         result = signs.summarize(record['samples'], record['total'], place_list)
         clips += 1
+        true_states.update(filter(None, row['states'].split('+')))
         seconds.append(record['seconds'])
         verdict = judge(result['state'], row['states'])
         areas[verdict] += 1
         if verdict == 'right':
             states.add(result['state'])
-        read += score_signs(by_clip[clip_key(row)], result['signs'], record['samples'])
+        rows = by_clip.get(clip_key(row), [])
+        if rows or row['set'] == 'score':
+            listed += 1
+            read += score_signs(rows, result['signs'], record['samples'])
     given = areas['right'] + areas['wrong']
-    print(f'Set "{which}": {clips} clips, {missing} not measured')
-    print(f"| signs a person can read | read right | missed | kept text on no sign |\n|---|---|---|---|\n"
-          f"| {read['right'] + read['missed']} | {read['right']} | {read['missed']} | {read['wrong']} |\n")
+    names = ' and '.join(f'"{name}"' for name in wanted)
+    print(f'Set {names}: {clips} clips from {len(true_states)} states, {missing} not measured')
+    print(f"| clips with a hand-made list | signs a person can read | read right | missed | kept text on no sign |\n"
+          f"|---|---|---|---|---|\n| {listed} | {read['right'] + read['missed']} | {read['right']} | "
+          f"{read['missed']} | {read['wrong']} |\n")
     print(f"| state given | right | wrong | no state named | true states among the right ones |\n|---|---|---|---|---|\n"
           f"| {given} | {areas['right']} | {areas['wrong']} | {areas['none']} | {len(states)} |\n")
     met = meets_bar(areas['right'], given, len(states))
@@ -247,7 +262,8 @@ def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('command', choices=('build-list', 'measure', 'score'))
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
-    parser.add_argument('--set', choices=('tune', 'score'), help='measure: only these clips; score: default score')
+    parser.add_argument('--set', choices=('tune', *COUNTED_SETS),
+                        help='only these clips; score without it takes "score" and "round2"')
     parser.add_argument('--part', default='0/1', help='measure: k/n, to run n processes side by side')
     parser.add_argument('--threads', type=int, default=4)
     args = parser.parse_args(argv)
@@ -257,7 +273,7 @@ def main(argv=None) -> None:
         k, n = args.part.split('/')
         measure(args.data, args.set, (int(k), int(n)), args.threads)
     else:
-        score(args.data, args.set or 'score')
+        score(args.data, args.set)
 
 
 if __name__ == '__main__':
