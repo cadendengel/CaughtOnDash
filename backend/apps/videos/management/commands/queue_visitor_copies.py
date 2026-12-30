@@ -6,11 +6,15 @@ the copy, and when the copy is accepted the original moves to the private
 bucket and the old public files are removed (apps.videos.visitor_copies).
 A clip whose copy fails for good keeps giving visitors its original until
 --apply --hide-failed takes it offline; its original is kept.
+While REQUIRE_COPY_APPROVAL is on visitors get neither until the owner approved
+a copy, and --apply also asks for a new, blurred copy wherever an unapproved one
+was made without looking for faces and plates.
 Running it again is safe: a clip is queued once.
 """
 
 import logging
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.incidents.models import EvidenceRecord
@@ -18,9 +22,11 @@ from apps.videos.media import is_private_media, own_public_path
 from apps.videos.visitor_copies import (
     hide_old_original,
     queue_old_video,
+    remake_copy,
     remove_old_public_files,
     shown_to_visitors,
     shows_old_original,
+    unchecked_copies,
     with_old_public_files,
 )
 
@@ -53,7 +59,10 @@ class Command(BaseCommand):
         old = list(shown.filter(original_object_path='', copy_status=''))
         waiting = [video for video in old if _in_our_storage(video)]
         failed = list(shown.filter(copy_status='failed'))
-        exposed = [video for video in failed if shows_old_original(video)]
+        approval = settings.REQUIRE_COPY_APPROVAL
+        # With approval required no visitor is sent an original, so there is nothing to hide.
+        exposed = [] if approval else [video for video in failed if shows_old_original(video)]
+        unchecked = list(unchecked_copies().order_by('created_at')) if approval else []
         cleanup = list(with_old_public_files())
         sizes = list(EvidenceRecord.objects.filter(
             video__in=waiting, size_bytes__gt=0).values_list('size_bytes', flat=True))
@@ -70,6 +79,9 @@ class Command(BaseCommand):
             f"Done: {shown.filter(copy_status='ready').count()}. Failed: {len(failed)}. "
             f'Clips with old public files still to remove: {len(cleanup)}.')
 
+        if unchecked:
+            self.stdout.write(
+                f'{len(unchecked)} unapproved copy(ies) were made without looking for faces and plates.')
         if exposed:
             self.stdout.write(
                 f'{len(exposed)} of the failed clip(s) still give visitors the uploaded file. --hide-failed keeps '
@@ -79,11 +91,17 @@ class Command(BaseCommand):
         hiding = exposed if options['hide_failed'] else []
         if limit is not None:
             chosen, hiding = chosen[:limit], hiding[:limit]
+            unchecked = unchecked[:limit - len(chosen)]
 
         if not options['apply']:
+            then = (
+                'Visitors see none of them until the owner approved the copy.' if approval
+                else 'Each keeps playing until its copy is checked.')
             self.stdout.write(
-                f'With --apply, {len(chosen)} clip(s) would be queued. Each keeps playing until its copy is '
-                'checked. Then its original moves to private storage and its old public files are deleted.')
+                f'With --apply, {len(chosen)} clip(s) would be queued. {then} When a copy is there, its original '
+                'moves to private storage and its old public files are deleted.')
+            if unchecked:
+                self.stdout.write(f'{len(unchecked)} unchecked copy(ies) would be removed and made again.')
             if hiding:
                 self.stdout.write(f'{len(hiding)} failed clip(s) would no longer play for visitors.')
             self.stdout.write('Nothing was changed.')
@@ -98,9 +116,12 @@ class Command(BaseCommand):
                 logger.exception('Video %s: its original could not be hidden', video.id)
                 not_hidden += 1
         queued = sum(queue_old_video(video) for video in chosen)
+        remade = sum(remake_copy(video.id) for video in unchecked)
         cleaned = sum(remove_old_public_files(video) for video in cleanup)
         remaining += len(cleanup) - cleaned
         self.stdout.write(f'{queued} clip(s) queued. {cleaned} clip(s) cleaned up.')
+        if unchecked:
+            self.stdout.write(f'{remade} unchecked copy(ies) removed and queued to be made again.')
         if hiding:
             self.stdout.write(f'{len(hiding) - not_hidden} failed clip(s) no longer play for visitors.')
         if not_hidden:

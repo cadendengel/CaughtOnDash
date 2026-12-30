@@ -11,7 +11,7 @@ import json
 from unittest import mock
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
 from apps.accounts.models import AdminUser
@@ -110,6 +110,7 @@ class _UploadHelpers:
         return response, private_upload, public_upload
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
     def test_private_upload_goes_to_the_private_bucket(self):
         video = self._pending_video('private')
@@ -242,6 +243,7 @@ class PrivateUploadTests(_UploadHelpers, _SigningPatched, TestCase):
         self.assertEqual(response.json()['video']['thumbnail_url'], '')
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class DetailAndSearchTests(_SigningPatched, TestCase):
     def _detail(self, video, **headers):
         return self.client.get(f'/api/videos/{video.id}/', HTTP_X_SKIP_VIEW_COUNT='1', **headers)
@@ -395,6 +397,7 @@ class WorkerApiTests(_SigningPatched, TestCase):
             self.assertEqual(rows[str(video.id)]['video_url'], _signed(f'videos/{video.id}/dashcam.mp4'))
 
 
+@override_settings(REQUIRE_COPY_APPROVAL=False)
 class SocketTests(TestCase):
     KEYS = {
         'type', 'video_id', 'approval_status', 'analysis_status',

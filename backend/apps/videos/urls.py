@@ -11,6 +11,7 @@ from .views import (
     video_original_view,
     video_copy_review_view,
     video_copy_approve_view,
+    videos_waiting_for_check_view,
     video_status_view,
     video_update_delete_view,
     video_request_analysis_view,
@@ -49,6 +50,8 @@ urlpatterns = [
     path('upload/', upload_file_view, name='video-upload'),
     # GET /api/videos/search/?q=... - search videos (Postgres FT when available)
     path('search/', search_videos, name='video-search'),
+    # GET /api/videos/waiting-for-check/ - the caller's clips whose copy waits for their approval.
+    path('waiting-for-check/', videos_waiting_for_check_view, name='video-waiting-for-check'),
     # POST /api/videos/<video_id>/view/ - increment the view count once per play.
     path('<uuid:video_id>/view/', video_view_count_view, name='video-view-count'),
     # GET/POST /api/videos/<video_id>/comments/ - list or add comments.

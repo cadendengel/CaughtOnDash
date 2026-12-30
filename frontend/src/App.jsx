@@ -3,6 +3,7 @@ import { SignIn, UserButton } from '@clerk/react'
 import { API_BASE, useAuthFetch } from './api'
 import { getDevAuthUserId, useAppUser } from './devAuth'
 import { BlurReviewPage } from './blurring/BlurReviewPage'
+import { WaitingForCheck } from './blurring/WaitingForCheck'
 import IncidentReport from './IncidentReport'
 import { FeedPage } from './feed/FeedPage'
 import { PostCard } from './feed/PostCard'
@@ -547,6 +548,13 @@ function AppContent() {
     await loadVideoDetail(videoId, { isCancelled })
   }
 
+  // From the list of clips waiting for a check: the checking page needs the
+  // clip's page loaded first, and Back returns there.
+  const openBlurCheck = async (videoId) => {
+    await openDetail(videoId)
+    setActivePage((page) => (page === 'detail' ? 'blurring' : page))
+  }
+
   const closeDetail = () => {
     // A video opened from the Admin page must not lead a non-admin back there.
     const returnPage = detailReturnPage === 'admin' && !isAdmin ? 'feed' : detailReturnPage
@@ -1031,6 +1039,9 @@ function AppContent() {
             onRetry={() => loadFeed()}
             onGoToPostVideo={openPostVideo}
             notice={feedNotice}
+            waiting={(
+              <WaitingForCheck apiBase={API_BASE} authFetch={authFetch} onCheck={(id) => openBlurCheck(id)} />
+            )}
             renderPost={renderPost}
             hasMore={Boolean(feedNextCursor)}
             loadingMore={feedLoadingMore}

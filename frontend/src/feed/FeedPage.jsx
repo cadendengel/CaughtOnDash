@@ -1,6 +1,7 @@
 // The Feed page: its loading, error, reconnecting and empty states, the list
 // of cards and Load more. App owns the posts and the feed status; each card
-// is drawn by renderPost so the Feed and Search pages share one card.
+// is drawn by renderPost so the Feed and Search pages share one card. `waiting`
+// is the owner's list of clips that wait for a check, above the cards.
 import { useEffectEvent, useLayoutEffect } from 'react'
 import {
   CARD,
@@ -25,6 +26,7 @@ export function FeedPage({
   loadMoreError,
   onLoadMore,
   notice,
+  waiting,
 }) {
   // The browser keeps the previous page's scroll position, so after an upload
   // from the bottom of the form the notice would be above the screen. Only on
@@ -46,6 +48,8 @@ export function FeedPage({
       </div>
 
       {notice ? <p role="status" className={FORM_MESSAGE_SUCCESS}>{notice}</p> : null}
+
+      {waiting}
 
       {posts.length === 0 && feedStatus === 'loading' ? (
         <div className={`${CARD} p-6 ${CARD_COPY}`}>
