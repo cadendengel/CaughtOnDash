@@ -15,7 +15,7 @@ import { AdminPage } from './admin/AdminPage'
 import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
 import { useComments } from './comments/useComments'
-import { canOpenIncident, canOpenOriginal, canRequestAnalysis, canReview, canShareSounds } from './permissions'
+import { canMuteVoices, canOpenIncident, canOpenOriginal, canRequestAnalysis, canReview, canShareSounds } from './permissions'
 import { EYEBROW, SCREEN } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
@@ -101,6 +101,8 @@ function AppContent() {
   const [originalErrorByPostId, setOriginalErrorByPostId] = useState({})
   const [shareSoundsLoadingByPostId, setShareSoundsLoadingByPostId] = useState({})
   const [shareSoundsErrorByPostId, setShareSoundsErrorByPostId] = useState({})
+  const [voicesLoadingByPostId, setVoicesLoadingByPostId] = useState({})
+  const [voicesErrorByPostId, setVoicesErrorByPostId] = useState({})
 
   // The clock render reads, for relative timestamps and stale-job checks.
   // It ticks every minute, and authFetch also refreshes it, so something the
@@ -762,6 +764,43 @@ function AppContent() {
     }
   }
 
+  // Answers whether the choice was saved, so that the controls keep it otherwise.
+  const saveVoices = async (videoId, voices) => {
+    if (!videoId || voicesLoadingByPostId[videoId]) {
+      return false
+    }
+
+    setVoicesLoadingByPostId((current) => ({ ...current, [videoId]: true }))
+    setVoicesErrorByPostId((current) => ({ ...current, [videoId]: '' }))
+    try {
+      const response = await authFetch(`${API_BASE}/api/videos/${videoId}/manage/`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voices }),
+      })
+      const body = await response.json().catch(() => null)
+      if (!response.ok || !body?.video?.voices) {
+        setVoicesErrorByPostId((current) => ({
+          ...current,
+          [videoId]: (!response.ok && body?.detail) || 'Could not save that choice.',
+        }))
+        return false
+      }
+      setCurrentVideo((current) =>
+        current?.id === videoId ? { ...current, voices: body.video.voices } : current,
+      )
+      return true
+    } catch {
+      setVoicesErrorByPostId((current) => ({
+        ...current,
+        [videoId]: 'Could not reach the server. Please try again.',
+      }))
+      return false
+    } finally {
+      setVoicesLoadingByPostId((current) => ({ ...current, [videoId]: false }))
+    }
+  }
+
   const shareSounds = async (videoId, share) => {
     if (!videoId || shareSoundsLoadingByPostId[videoId]) {
       return
@@ -1126,6 +1165,10 @@ function AppContent() {
                   shareSoundsLoading={shareSoundsLoadingByPostId[currentVideo?.id]}
                   shareSoundsError={shareSoundsErrorByPostId[currentVideo?.id]}
                   onShareSounds={(id, share) => shareSounds(id, share)}
+                  canMuteVoices={canMuteVoices(currentVideo, user?.id)}
+                  voicesLoading={voicesLoadingByPostId[currentVideo?.id]}
+                  voicesError={voicesErrorByPostId[currentVideo?.id]}
+                  onSaveVoices={(id, voices) => saveVoices(id, voices)}
                   tagsExpanded={tagsExpandedByPostId[currentVideo?.id]}
                   onToggleTags={(id) => toggleTagExpansion(id)}
                 />

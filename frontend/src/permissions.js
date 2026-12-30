@@ -34,6 +34,9 @@ export const canOpenOriginal = (post, userId, isAdmin) =>
 // list without the choice, as the backend answers them 403.
 export const canShareSounds = (post, userId) => Boolean(post && userId && post.owner_clerk_user_id === userId)
 
+// The same for the parts of the sound that visitors do not hear.
+export const canMuteVoices = canShareSounds
+
 export const canReview = (post, userId, isAdmin) => {
   if (!post || !userId) {
     return false

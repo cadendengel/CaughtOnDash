@@ -7,6 +7,7 @@ import { CommentsLoadError } from '../comments/CommentsLoadError'
 import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, SoundList, TagPills } from '../components/VideoInfo'
 import { COMMENT_MAX_LENGTH } from '../textLimits'
 import { VIDEO_PREPARING, getDisplayName, getHandle } from '../videoFormat'
+import { VoiceParts } from './VoiceParts'
 import {
   ACTION_ROW,
   ANALYSIS_ERROR,
@@ -48,6 +49,10 @@ export function VideoDetailPage({
   shareSoundsLoading,
   shareSoundsError,
   onShareSounds,
+  canMuteVoices,
+  voicesLoading,
+  voicesError,
+  onSaveVoices,
   tagsExpanded,
   onToggleTags,
 }) {
@@ -147,6 +152,14 @@ export function VideoDetailPage({
         onShare={canShareSounds ? (share) => onShareSounds(video.id, share) : undefined}
         shareLoading={shareSoundsLoading}
         shareError={shareSoundsError}
+      />
+      <VoiceParts
+        key={`voices-${video.id}`}
+        video={video}
+        onSeek={seek}
+        onSave={canMuteVoices ? (voices) => onSaveVoices(video.id, voices) : undefined}
+        saving={voicesLoading}
+        error={voicesError}
       />
 
       <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>

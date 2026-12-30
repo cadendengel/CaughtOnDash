@@ -121,6 +121,23 @@ describe('VideoDetailPage', () => {
     expect(screen.getByText('Could not open it.')).toBeTruthy()
   })
 
+  it('shows the muted times to a visitor, and seeks from the controls of the owner', () => {
+    const voices = { muted: [[10, 12]] }
+    const { unmount } = renderPage({ video: { ...playable, voices } })
+    expect(screen.getByText('0:10 to 0:12')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save sound' })).toBe(null)
+    unmount()
+    const choice = { off: false, parts: [{ start: 10, end: 12, muted: true }] }
+    const { container } = renderPage({
+      video: { ...playable, voices: { ...voices, choice, state: 'ready' } },
+      canMuteVoices: true,
+      onSaveVoices: vi.fn(),
+    })
+    const player = stubPlayer(container.querySelector('video'), 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Listen from 0:10' }))
+    expect(player.currentTime).toBe(8)
+  })
+
   it('seeks and plays at once when the player has metadata', () => {
     const { container } = renderPage({ video: playable })
     const video = stubPlayer(container.querySelector('video'), 1)
