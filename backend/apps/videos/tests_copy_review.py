@@ -324,6 +324,24 @@ class ReadTests(OwnerTestCase):
             Video.objects.filter(id=video.id).update(**gone)
             all_refused(OWNER)
 
+    def test_only_the_owner_is_told_that_there_is_a_copy_to_check(self):
+        video = self.upload()
+        self.assertIs(self.detail(video, OWNER)['can_review_copy'], True)  # being made
+        self.make_copy(video)
+        self.assertIs(self.detail(video, OWNER)['can_review_copy'], True)
+        self.approve(video)
+        self.assertIs(self.detail(video, OWNER)['can_review_copy'], True)
+        for user in (ADMIN, STRANGER, None):
+            self.assertNotIn('can_review_copy', self.detail(video, user), user)
+        self.switch(False)
+        for user in (OWNER, ADMIN, STRANGER, None):
+            self.assertNotIn('can_review_copy', self.detail(video, user), user)
+        self.switch(True)
+        self.assertIs(self.detail(self.upload('private'), OWNER)['can_review_copy'], False)
+        failed = self.upload()
+        Video.objects.filter(id=failed.id).update(copy_status='failed')
+        self.assertIs(self.detail(failed, OWNER)['can_review_copy'], True)
+
     def test_other_methods_are_refused(self):
         video = self.draft()
         self.assertEqual(self.call('post', video, body={}).status_code, 405)

@@ -76,6 +76,15 @@ const stubPlayer = (video, readyState) => {
 }
 
 describe('VideoDetailPage', () => {
+  it('lets a title of one long word wrap instead of widening the page', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    const { container } = renderPage({ video: { ...playable, title } })
+
+    // jsdom does no layout, so this checks the classes that do the wrapping.
+    expect(screen.getByRole('heading', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+    expect(container.querySelector('section').className.split(' ')).toContain('grid-cols-1')
+  })
+
   it('shows the loading state', () => {
     renderPage({ loading: true })
     expect(screen.getByText('Loading video details…')).toBeTruthy()
@@ -123,6 +132,12 @@ describe('VideoDetailPage', () => {
     }
   })
 
+  it('wraps a title that is one long word, so a phone does not scroll sideways', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, title } })
+    expect(screen.getByRole('heading', { name: title }).className.split(' ')).toContain('wrap-anywhere')
+  })
+
   it('says that a new video is being prepared, and plays the original for its owner', () => {
     const { container, unmount } = renderPage({ video: { id: 'v1', title: 'New clip', views: 0, preparing: true } })
     expect(screen.getByText('This video is being prepared.')).toBeTruthy()
@@ -142,6 +157,16 @@ describe('VideoDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open original' }))
     expect(onOpenOriginal).toHaveBeenCalledWith('v1')
     expect(screen.getByText('Could not open it.')).toBeTruthy()
+  })
+
+  it('offers the blurring check only where it is allowed', () => {
+    const { unmount } = renderPage({ video: playable })
+    expect(screen.queryByRole('button', { name: 'Check the blurring' })).toBe(null)
+    unmount()
+    const onCheckBlurring = vi.fn()
+    renderPage({ video: playable, canCheckBlurring: true, onCheckBlurring })
+    fireEvent.click(screen.getByRole('button', { name: 'Check the blurring' }))
+    expect(onCheckBlurring).toHaveBeenCalledTimes(1)
   })
 
   it('seeks and plays at once when the player has metadata', () => {
@@ -213,6 +238,13 @@ describe('VideoDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Working...' }).disabled).toBe(true)
   })
 
+  // jsdom does no layout, so this only guards the class that lets the title wrap.
+  it('lets a one-word title break instead of widening the page', () => {
+    const title = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, title } })
+    expect(screen.getByRole('heading', { level: 2, name: title }).classList.contains('wrap-anywhere')).toBe(true)
+  })
+
   it('keeps the narrow-screen player and comments panel limits', () => {
     const { container } = renderPage({ video: playable })
     const video = container.querySelector('video')
@@ -220,6 +252,12 @@ describe('VideoDetailPage', () => {
     expect(video.classList.contains('max-[640px]:max-h-[360px]')).toBe(true)
     const panel = screen.getByText('No comments yet. Be the first to reply.').parentElement
     expect(panel.classList.contains('max-[640px]:max-h-[52vh]')).toBe(true)
+  })
+
+  it('lets a description of one long word wrap', () => {
+    const description = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, description } })
+    expect(screen.getByText(description).classList.contains('wrap-anywhere')).toBe(true)
   })
 
   it('renders comments through CommentNode and wires the comment form', () => {

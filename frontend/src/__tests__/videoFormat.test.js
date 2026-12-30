@@ -13,7 +13,7 @@ import {
   statusTone,
   STATUS_TONE,
 } from '../videoFormat'
-import { canOpenIncident, canRequestAnalysis, canReview, canShareSounds } from '../permissions'
+import { canCheckBlurring, canOpenIncident, canRequestAnalysis, canReview, canShareSounds } from '../permissions'
 import { TAG_VARIANT } from '../ui'
 
 const NOW = Date.parse('2026-06-15T12:00:00Z')
@@ -153,6 +153,15 @@ describe('permissions', () => {
     expect(canShareSounds(video(), OWNER)).toBe(true)
     expect(canShareSounds(video(), OTHER)).toBe(false)
     expect(canShareSounds({}, undefined)).toBe(false)
+  })
+
+  it('offers the blurring check to the owner only, and only when the server says so', () => {
+    expect(canCheckBlurring(video({ can_review_copy: true }), OWNER)).toBe(true)
+    expect(canCheckBlurring(video({ can_review_copy: true }), OTHER)).toBe(false)
+    expect(canCheckBlurring(video({ can_review_copy: false }), OWNER)).toBe(false)
+    expect(canCheckBlurring(video(), OWNER)).toBe(false)
+    expect(canCheckBlurring({ can_review_copy: true }, undefined)).toBe(false)
+    expect(canCheckBlurring(null, OWNER)).toBe(false)
   })
 
   it('returns false from all three when there is no user id', () => {

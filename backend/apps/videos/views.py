@@ -486,6 +486,9 @@ def video_detail_view(request, video_id):
     # Only here: the feed, search and the live updates never carry the sounds.
     video_data['sounds'] = sounds_for(
         video, full=_can_view_private(current_clerk_user_id, video.owner_clerk_user_id))
+    # Only for the owner, as in _video_to_review: whether there is a copy to check, or will be.
+    if settings.REQUIRE_COPY_APPROVAL and _is_owner(current_clerk_user_id, video.owner_clerk_user_id):
+        video_data['can_review_copy'] = review_state(video) != 'none'
 
     return JsonResponse(response_envelope('video', {'video': video_data}), status=200)
 

@@ -44,7 +44,7 @@ export function PostCard({
         <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
       </div>
 
-      <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={TITLE_LINK} onClick={() => onOpenDetail(post.id)}>{post.title}</button></h2>
+      <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={`${TITLE_LINK} wrap-anywhere`} onClick={() => onOpenDetail(post.id)}>{post.title}</button></h2>
 
       <TagPills tags={post.tags || []} expanded={tagsExpanded} onToggle={() => onToggleTags(post.id)} />
       <AnalysisStatus post={post} />
