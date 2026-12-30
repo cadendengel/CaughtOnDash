@@ -105,5 +105,5 @@ jobs:
       # The versions requirements.txt pins, minus ultralytics and torch. The
       # headless OpenCV build is safe here because ultralytics, which needs
       # the full one, is not installed.
-      - run: pip install numpy==2.5.1 opencv-python-headless==5.0.0.93 pillow pillow-heif==1.8.0
+      - run: pip install numpy==2.5.1 opencv-python-headless==5.0.0.93 pillow pillow-heif==1.8.0 imageio-ffmpeg==0.8.2
       - run: python -m unittest discover -p "test_*.py" -v

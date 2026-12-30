@@ -8,6 +8,7 @@ from .views import (
     video_comments_view,
     video_comment_like_view,
     video_detail_view,
+    video_original_view,
     video_status_view,
     video_update_delete_view,
     video_request_analysis_view,
@@ -35,6 +36,9 @@ from .worker_views import (
     all_videos,
     worker_reset_stale_view,
     reset_stale_jobs_view,
+    claim_copy_view,
+    upload_copy_view,
+    fail_copy_view,
 )
 
 urlpatterns = [
@@ -63,6 +67,8 @@ urlpatterns = [
     path('<uuid:video_id>/like/', video_like_view, name='video-like'),
     # GET /api/videos/<video_id>/ - return the full video object and metadata.
     path('<uuid:video_id>/', video_detail_view, name='video-detail'),
+    # GET /api/videos/<video_id>/original/ - a link to the uploaded file, for its owner and the admins.
+    path('<uuid:video_id>/original/', video_original_view, name='video-original'),
     # GET /api/videos/<video_id>/status/ - return processing/upload status.
     path('<uuid:video_id>/status/', video_status_view, name='video-status'),
     # PATCH/DELETE /api/videos/<video_id>/ - update or remove a video.
@@ -94,6 +100,12 @@ urlpatterns = [
     path('worker/jobs/<uuid:job_id>/fail/', fail_job_view, name='worker-job-fail'),
     # POST /api/videos/worker/jobs/<job_id>/cancel/ - cancel a job
     path('worker/jobs/<uuid:job_id>/cancel/', cancel_job_view, name='worker-job-cancel'),
+    # POST /api/videos/worker/copies/claim/ - take the next video that needs a copy for visitors
+    path('worker/copies/claim/', claim_copy_view, name='worker-copy-claim'),
+    # POST /api/videos/worker/copies/<video_id>/ - hand over the finished copy and its still
+    path('worker/copies/<uuid:video_id>/', upload_copy_view, name='worker-copy-upload'),
+    # POST /api/videos/worker/copies/<video_id>/fail/ - the copy could not be made
+    path('worker/copies/<uuid:video_id>/fail/', fail_copy_view, name='worker-copy-fail'),
     # GET /api/videos/admin/moderation/ - everything needing a human decision.
     path('admin/moderation/', moderation_overview, name='admin-moderation'),
     # GET /api/videos/admin/all/ - every video with its state, for the all-videos table.

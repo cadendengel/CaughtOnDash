@@ -1,6 +1,7 @@
 """Business logic for worker operations."""
 
 from datetime import datetime, timedelta
+import re
 import uuid
 
 from django.db import transaction
@@ -478,9 +479,20 @@ def complete_job(
     }
 
 
+def _without_addresses(text: str) -> str:
+    """A worker's text for analysis_error, which is public with the video.
+
+    The worker may name the address it could not download, and that address
+    opens the uploaded original.
+    """
+    return re.sub(r'https?://\S+', '[link]', text or '')
+
+
 @transaction.atomic
 def fail_job(job_id: uuid.UUID, worker_id: str, error: str, stage: str | None = None) -> dict:
     """Mark a job as failed."""
+    error = _without_addresses(error)
+
     try:
         job = Video.objects.select_for_update().get(id=job_id)
     except Video.DoesNotExist:
@@ -521,6 +533,8 @@ def fail_job(job_id: uuid.UUID, worker_id: str, error: str, stage: str | None = 
 @transaction.atomic
 def cancel_job(job_id: uuid.UUID, worker_id: str, reason: str = '') -> dict:
     """Release or cancel a job."""
+    reason = _without_addresses(reason)
+
     try:
         job = Video.objects.select_for_update().get(id=job_id)
     except Video.DoesNotExist:
@@ -558,7 +572,9 @@ def reset_stale_jobs(timeout_minutes: int = STALE_PROCESSING_MINUTES) -> dict:
     now = timezone.now()
     stale_threshold = now - timedelta(minutes=timeout_minutes)
     
-    stale_jobs = Video.objects.filter(
+    # Locked: save() writes every column, and a copy accepted since the read
+    # would be written over with the old values.
+    stale_jobs = Video.objects.select_for_update().filter(
         analysis_status='processing',
         worker_last_seen_at__lt=stale_threshold
     )

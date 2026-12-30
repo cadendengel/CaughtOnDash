@@ -18,7 +18,7 @@ VIEWER = 'user_viewer'
 
 FEED_KEYS = {
     'id', 'owner_clerk_user_id', 'title', 'description', 'visibility', 'status',
-    'original_filename', 'upload_url', 'playback_url', 'thumbnail_url', 'duration_seconds',
+    'original_filename', 'upload_url', 'playback_url', 'thumbnail_url', 'preparing', 'duration_seconds',
     'views', 'tags', 'analysis_status', 'analysis_stage', 'analysis_progress',
     'approval_status', 'state', 'state_label', 'worker_last_seen_at', 'ai_summary', 'ai_tags',
     'dashcam_classification', 'created_at', 'updated_at', 'deleted_at', 'username',

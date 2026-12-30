@@ -119,7 +119,9 @@ namespace CaughtOnDash.Worker.Services
 
             try
             {
-                _loop = new WorkerLoopService(_config, _apiClient, _analyzer, _storageService);
+                _loop = new WorkerLoopService(
+                    _config, _apiClient, _analyzer, _storageService,
+                    VisitorCopyService.Create(_config, _storageService));
                 _loop.OnStatusUpdate += HandleLoopEvent;
 
                 Mutate(state =>

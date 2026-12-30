@@ -5,7 +5,7 @@ import uuid
 from django.db import models
 
 from apps.videos.classification import dashcam_classification
-from apps.videos.media import media_urls
+from apps.videos.media import has_visitor_file, is_preparing, media_urls
 from apps.videos.tagging import normalize_video_tags, serialize_video_tags
 
 
@@ -45,13 +45,24 @@ class Video(models.Model):
         ("failed", "Failed"),
         ("cancelled", "Cancelled"),
     )
-    # Where the video and poster files live. 'private' means video_object_path
+    # Where the files a visitor gets live. 'private' means video_object_path
     # and poster_object_path name objects in the private video bucket, signed
     # at read time (apps.videos.media); 'public' means playback_url and
     # thumbnail_url are lasting public links.
     MEDIA_BUCKET_CHOICES = (
         ("public", "Public"),
         ("private", "Private"),
+    )
+    # The copy made for visitors (apps.videos.visitor_copies). '' means none is
+    # wanted: the clip is private, or was uploaded before copies existed and is
+    # not queued yet. 'cleanup' is a finished copy whose old public files
+    # could not be removed yet.
+    COPY_STATUS_CHOICES = (
+        ("pending", "Pending"),
+        ("processing", "Processing"),
+        ("ready", "Ready"),
+        ("cleanup", "Ready, Old Files Remain"),
+        ("failed", "Failed"),
     )
     APPROVAL_STATUS_CHOICES = (
         ("pending_review", "Pending Review"),
@@ -126,6 +137,63 @@ class Video(models.Model):
         blank=True,
         default="",
         help_text="Poster object path in the private bucket; never sent to clients",
+    )
+    # The uploaded file, always in the private video bucket and only for the
+    # owner, the admins and the worker. Empty on a row saved before copies
+    # existed: there the fields above still name the original.
+    # The database defaults let the previous release insert rows after a rollback.
+    original_object_path = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        db_default="",
+        help_text="Uploaded file's path in the private bucket; never sent to clients",
+    )
+    original_poster_path = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        db_default="",
+        help_text="Uploaded poster's path in the private bucket; never sent to clients",
+    )
+    copy_status = models.CharField(
+        max_length=16,
+        choices=COPY_STATUS_CHOICES,
+        blank=True,
+        default="",
+        db_default="",
+        db_index=True,
+        help_text="State of the copy made for visitors",
+    )
+    copy_claimed_by = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        db_default="",
+        help_text="Worker making the copy",
+    )
+    copy_claimed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When a worker last started on the copy",
+    )
+    copy_attempts = models.PositiveIntegerField(
+        default=0,
+        db_default=0,
+        help_text="How often a worker has started on the copy",
+    )
+    copy_error = models.TextField(
+        blank=True,
+        default="",
+        db_default="",
+        help_text="Why the last copy failed; never sent to clients",
+    )
+    # Written together with a new upload, before the files are deleted, so a
+    # refused or interrupted delete is tried again. None when nothing is left.
+    replaced_public_paths = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="Public files of a replaced upload not known to be deleted; never sent to clients",
     )
     duration_seconds = models.IntegerField(
         default=0,
@@ -340,11 +408,15 @@ class Video(models.Model):
         meta = self.ai_metadata if isinstance(self.ai_metadata, dict) else {}
         return str(meta.get('analyzer_version') or '')
 
-    def to_dict(self):
-        """Serialize to API response format."""
+    def to_dict(self, *, for_owner=False):
+        """Serialize to API response format.
+
+        for_owner is for answers only the owner or an admin gets: a clip with
+        no copy yet then plays from the uploaded file.
+        """
         # Private media is signed here at read time; the object paths and
         # media_bucket stay server-side and are not in the output.
-        urls = media_urls(self)
+        urls = media_urls(self, original=for_owner and not has_visitor_file(self))
         return {
             "id": str(self.id),
             "owner_clerk_user_id": self.owner_clerk_user_id,
@@ -356,6 +428,7 @@ class Video(models.Model):
             "upload_url": self.upload_url,
             "playback_url": urls["playback_url"],
             "thumbnail_url": urls["thumbnail_url"],
+            "preparing": is_preparing(self),
             "duration_seconds": self.duration_seconds,
             "views": self.views,
             "tags": serialize_video_tags(self.tags),

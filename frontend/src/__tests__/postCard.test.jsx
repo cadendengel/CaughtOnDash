@@ -49,6 +49,13 @@ describe('PostCard', () => {
     expect(pills(tagged.container)).toHaveLength(1)
   })
 
+  it('says that a new video is being prepared', () => {
+    const { container } = renderCard({ ...fullPost, playback_url: '', preparing: true })
+    expect(screen.getByText('This video is being prepared.')).toBeTruthy()
+    expect(screen.queryByText('Video not available yet.')).toBe(null)
+    expect(container.querySelector('video')).toBe(null)
+  })
+
   it('plays the video and reports the play', () => {
     const { container, callbacks } = renderCard(fullPost)
     const video = container.querySelector('video')

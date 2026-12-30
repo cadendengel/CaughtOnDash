@@ -410,7 +410,7 @@ class UploadOwnershipTests(TestCase):
 
         from django.core.files.uploadedfile import SimpleUploadedFile
 
-        with patch('apps.videos.views.upload_bytes_to_supabase', return_value='https://cdn.example.com/c.mp4') as store:
+        with patch('apps.videos.views.upload_private_bytes', return_value='https://cdn.example.com/c.mp4') as store:
             response = self.client.post('/api/videos/upload/', {
                 'video_id': str(self.video.id),
                 'file': SimpleUploadedFile('dash.mp4', b'bytes', content_type='video/mp4'),
@@ -534,12 +534,12 @@ class NamedSoundsTests(TestCase):
     def test_a_bad_value_or_a_missing_list_is_refused_and_saves_nothing(self):
         self.assertEqual(self._patch({'share_sounds': True}).status_code, 400)   # no list
         record = self._record()
-        with patch('apps.videos.views.relocate_media') as relocate:
+        with patch('apps.videos.views.set_visibility') as move:
             for value in ('true', 1, None, []):
                 with self.subTest(value=value):
                     response = self._patch({'share_sounds': value, 'title': 'New', 'visibility': 'private'})
                     self.assertEqual(response.status_code, 400)
-        relocate.assert_not_called()
+        move.assert_not_called()
         record.refresh_from_db()
         self.video.refresh_from_db()
         self.assertEqual((record.sounds_shared, self.video.title, self.video.visibility), (False, 'Clip', 'public'))

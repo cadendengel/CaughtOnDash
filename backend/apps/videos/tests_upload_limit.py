@@ -27,7 +27,7 @@ class UploadLimitTests(TestCase):
 
     def _upload(self, content, caller=OWNER, storage=None, **extra):
         storage = storage or {'return_value': URL}
-        with patch('apps.videos.views.upload_bytes_to_supabase', **storage) as store, \
+        with patch('apps.videos.views.upload_private_bytes', **storage) as store, \
                 patch('apps.videos.views.record_upload') as record:
             response = self.client.post(UPLOAD, {
                 'video_id': str(self.video.id),
@@ -61,7 +61,7 @@ class UploadLimitTests(TestCase):
     def test_a_large_declared_length_is_refused_before_the_body_is_parsed(self):
         # No form fields at all: parsing the body would answer 400
         # 'video_id is required'. A 413 shows it was never parsed.
-        with patch('apps.videos.views.upload_bytes_to_supabase') as store:
+        with patch('apps.videos.views.upload_private_bytes') as store:
             response = self.client.post(
                 UPLOAD, {}, HTTP_X_CLERK_USER_ID=OWNER,
                 CONTENT_LENGTH=str(10 + 5 * 1024 * 1024 + 1))
@@ -85,7 +85,7 @@ class UploadLimitTests(TestCase):
     def test_the_default_limit_is_50_mib_and_the_detail_names_it(self):
         self.assertEqual(settings.MAX_UPLOAD_BYTES, 52428800)
 
-        with patch('apps.videos.views.upload_bytes_to_supabase') as store:
+        with patch('apps.videos.views.upload_private_bytes') as store:
             response = self.client.post(
                 UPLOAD, {}, HTTP_X_CLERK_USER_ID=OWNER,
                 CONTENT_LENGTH=str(52428800 + 5 * 1024 * 1024 + 1))

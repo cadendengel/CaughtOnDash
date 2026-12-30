@@ -296,4 +296,24 @@ namespace CaughtOnDash.Worker.Models
         public string Stage { get; set; } = "";
         public int Progress { get; set; }
     }
+
+    /// <summary>A clip whose copy for visitors this worker is to make.</summary>
+    public class CopyJob
+    {
+        [JsonProperty("video_id")]
+        public Guid VideoId { get; set; }
+
+        [JsonProperty("video_url")]
+        public string VideoUrl { get; set; } = "";
+
+        /// <summary>The largest copy the backend accepts.</summary>
+        [JsonProperty("max_bytes")]
+        public long MaxBytes { get; set; } = 50 * 1024 * 1024;
+    }
+
+    public class CopyClaim
+    {
+        [JsonProperty("copy")]
+        public CopyJob? Copy { get; set; }
+    }
 }

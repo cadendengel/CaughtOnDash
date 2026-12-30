@@ -2,7 +2,7 @@
 // given and reads no App state: App passes the per-post values and the
 // handlers, which receive post.id (onShare receives the post).
 import { AiSummary, AnalysisStatus, DashcamBadge, TagPills } from '../components/VideoInfo'
-import { formatTimestamp, getDisplayName, getHandle } from '../videoFormat'
+import { VIDEO_PREPARING, formatTimestamp, getDisplayName, getHandle } from '../videoFormat'
 import {
   ACTION_ROW,
   ANALYSIS_ERROR,
@@ -63,7 +63,7 @@ export function PostCard({
         </video>
       ) : (
         <div className={VIDEO_PLACEHOLDER}>
-          Video not available yet.
+          {post.preparing ? VIDEO_PREPARING : 'Video not available yet.'}
         </div>
       )}
 

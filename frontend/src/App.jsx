@@ -15,7 +15,7 @@ import { AdminPage } from './admin/AdminPage'
 import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
 import { useComments } from './comments/useComments'
-import { canOpenIncident, canRequestAnalysis, canReview, canShareSounds } from './permissions'
+import { canOpenIncident, canOpenOriginal, canRequestAnalysis, canReview, canShareSounds } from './permissions'
 import { EYEBROW, SCREEN } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
@@ -98,6 +98,7 @@ function AppContent() {
   const [shareStatusByPostId, setShareStatusByPostId] = useState({})
   const [analysisRequestLoadingByPostId, setAnalysisRequestLoadingByPostId] = useState({})
   const [analysisRequestErrorByPostId, setAnalysisRequestErrorByPostId] = useState({})
+  const [originalErrorByPostId, setOriginalErrorByPostId] = useState({})
   const [shareSoundsLoadingByPostId, setShareSoundsLoadingByPostId] = useState({})
   const [shareSoundsErrorByPostId, setShareSoundsErrorByPostId] = useState({})
 
@@ -739,6 +740,28 @@ function AppContent() {
     }
   }
 
+  // The link to the uploaded file is signed for each click and never kept.
+  const openOriginal = async (videoId) => {
+    setOriginalErrorByPostId((current) => ({ ...current, [videoId]: '' }))
+    // Opened before the request: a browser blocks a tab opened later than the click.
+    const tab = window.open('', '_blank')
+    try {
+      const response = await authFetch(`${API_BASE}/api/videos/${videoId}/original/`)
+      const data = response.ok ? await response.json() : null
+      if (!data?.url || !tab) {
+        throw new Error('no original')
+      }
+      tab.opener = null
+      tab.location.replace(data.url)
+    } catch {
+      tab?.close()
+      setOriginalErrorByPostId((current) => ({
+        ...current,
+        [videoId]: 'Could not open the original. Please try again.',
+      }))
+    }
+  }
+
   const shareSounds = async (videoId, share) => {
     if (!videoId || shareSoundsLoadingByPostId[videoId]) {
       return
@@ -1090,6 +1113,9 @@ function AppContent() {
                   onBackToFeed={() => setActivePage('feed')}
                   onOpenIncident={() => setActivePage('incident')}
                   canOpenIncident={canOpenIncident(currentVideo, user?.id, isAdmin)}
+                  onOpenOriginal={(id) => openOriginal(id)}
+                  canOpenOriginal={canOpenOriginal(currentVideo, user?.id, isAdmin)}
+                  originalError={originalErrorByPostId[currentVideo?.id]}
                   canRequestAnalysis={canRequestAnalysis(currentVideo, user?.id, isAdmin, now)}
                   canReview={canReview(currentVideo, user?.id, isAdmin)}
                   analysisLoading={analysisRequestLoadingByPostId[currentVideo?.id]}

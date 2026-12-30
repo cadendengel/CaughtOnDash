@@ -198,6 +198,42 @@ For a post-deploy check by hand, `backend/scripts/smoke.sh [base-url]` hits
 health and the WebSocket upgrade and exits non-zero if either fails. It
 defaults to production.
 
+## What visitors get to see
+
+The uploaded video is never changed and always sits in the private bucket (`SUPABASE_PRIVATE_VIDEO_BUCKET`,
+or `SUPABASE_EVIDENCE_BUCKET` when that is unset). Only its owner and the admins can open it, through a link that
+expires (`GET /api/videos/<id>/original/`, "Open original" on the clip). Visitors get a copy that holds only the
+picture, the sound and what a player needs, and a still taken from that copy. The desktop worker makes both; see
+[desktop_worker/README.md](desktop_worker/README.md#the-visitors-copy).
+
+A new public or unlisted clip shows "This video is being prepared." until its copy is there. **It keeps waiting while
+no worker is connected, or while the PC runs a worker from before this change.** A private clip gets its copy when it
+is made public or unlisted.
+
+### Clips that were online before copies existed
+
+They keep playing from the uploaded file until their copy is made. A person queues them once:
+
+1. On the PC, install the copy tool in the analyzer's environment
+   (`pip install -r desktop_worker/analyzer/requirements.txt`) and check it: `python visitor_copy.py --check` in
+   `desktop_worker/analyzer` ends with exit code 0. Build the new worker.
+2. Deploy, then start the new worker and press **Connect**. Upload a short test clip and wait until it plays signed out.
+3. In the backend's environment, from `backend/`, count the clips. This changes nothing:
+   `python manage.py queue_visitor_copies`. Compare the size it names with the free space in Supabase Storage: the
+   originals stay, so the copies need about as much space again.
+4. Note the video and picture addresses of a few old clips while signed out. Queue one clip with
+   `python manage.py queue_visitor_copies --apply --limit 1`, check it on the site, then queue the rest with `--apply`.
+5. Run the command without `--apply` again until nothing is in progress. `--apply --retry-failed` queues failed clips
+   again. If old public files are still to be removed, `--apply` tries those again too; this
+   includes files left over when an owner replaced the file of a clip.
+6. A clip whose copy keeps failing still gives visitors its original. The count names how many there are. Look at why
+   (`copy_error` on the video), and if it cannot be solved, run `--apply --hide-failed`: the original is kept in the
+   private bucket only, and visitors see "This video is being prepared." until a later `--retry-failed` succeeds.
+7. Open the noted addresses. They must answer an error. Try again an hour later, because a cache may still hold a file
+   for a while after it is deleted.
+
+When a copy is accepted, the clip's original moves to the private bucket and its old public files are deleted.
+
 ## Purging deleted videos
 
 Deleting a video as its owner only hides it. Run

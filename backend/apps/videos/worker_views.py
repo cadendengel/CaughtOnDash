@@ -1,15 +1,18 @@
 """Worker API views for desktop worker communication."""
 
 import json
+import logging
 
+from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.auth import admin_required
 from apps.incidents.services import photos_for_worker
-from apps.videos.media import media_urls_for_many
+from apps.videos.media import media_urls, media_urls_for_many
 from apps.videos.models import AnalysisRun, Video, Worker
+from apps.videos.visitor_copies import CopyRefused, accept_copy, claim_next_copy, fail_copy
 from apps.videos.worker_auth import worker_required
 from apps.videos.worker_serializers import (
     WorkerStatusSerializer,
@@ -42,6 +45,8 @@ from apps.videos.worker_services import (
     requeue_stale_version,
     STALE_PROCESSING_MINUTES,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _json_object(request, empty_as_object=False):
@@ -167,7 +172,7 @@ def _queue_payloads(groups: dict, limit=200) -> dict:
 
     # A video listed in two groups is signed once.
     unique_videos = list({video.id: video for video in videos}.values())
-    urls = media_urls_for_many(unique_videos)
+    urls = media_urls_for_many(unique_videos, original=True)
 
     for video in videos:
         # Newest attempt first, which is what the serializer's helpers expect.
@@ -531,3 +536,79 @@ def reset_stale_jobs_view(request):
         return timeout_minutes
 
     return JsonResponse(reset_stale_jobs(timeout_minutes))
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@worker_required
+def claim_copy_view(request):
+    """POST /api/videos/worker/copies/claim/ - take the next video that needs a copy for visitors.
+
+    Independent of analysis: a clip gets its copy whether or not anyone
+    approves it for analysis.
+    """
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
+    worker_id = str(data.get('worker_id') or '').strip()[:255]
+    if not worker_id:
+        return JsonResponse({'error': 'worker_id is required'}, status=400)
+
+    video = claim_next_copy(worker_id)
+    if video is None:
+        return JsonResponse({'copy': None})
+
+    url = media_urls(video, original=True)['playback_url']
+    if not url:
+        # Storage would not sign it. That says nothing about the video.
+        fail_copy(video.id, worker_id, 'The original could not be opened.', count=False)
+        return JsonResponse({'error': 'Storage is not available'}, status=502)
+    return JsonResponse({'copy': {
+        'video_id': str(video.id),
+        'video_url': url,
+        'max_bytes': settings.MAX_UPLOAD_BYTES,
+    }})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@worker_required
+def upload_copy_view(request, video_id):
+    """POST /api/videos/worker/copies/<video_id>/ - multipart: the finished copy (file) and its still (poster)."""
+    copy, still = request.FILES.get('file'), request.FILES.get('poster')
+    if copy is None or still is None:
+        return JsonResponse({'success': False, 'error': 'file and poster are required'}, status=400)
+    # Before read(), so an oversized file is never loaded into memory.
+    if copy.size > settings.MAX_UPLOAD_BYTES:
+        return JsonResponse({'success': False, 'error': 'The copy is too large'}, status=413)
+
+    try:
+        status = accept_copy(
+            video_id,
+            (request.POST.get('worker_id') or '').strip(),
+            copy.read(),
+            still.read(),
+            sha256=(request.POST.get('sha256') or '').strip(),
+            source_sha256=(request.POST.get('source_sha256') or '').strip(),
+        )
+    except CopyRefused as exc:
+        return JsonResponse({'success': False, 'error': str(exc)}, status=409)
+    except Exception:
+        logger.exception('Storing the copy of video %s failed', video_id)
+        return JsonResponse({'success': False, 'error': 'Could not store the copy'}, status=502)
+    return JsonResponse({'success': True, 'copy_status': status})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@worker_required
+def fail_copy_view(request, video_id):
+    """POST /api/videos/worker/copies/<video_id>/fail/ - the copy could not be made."""
+    data = _json_object(request)
+    if isinstance(data, JsonResponse):
+        return data
+    try:
+        status = fail_copy(video_id, str(data.get('worker_id') or '').strip(), str(data.get('error') or ''))
+    except CopyRefused as exc:
+        return JsonResponse({'success': False, 'error': str(exc)}, status=409)
+    return JsonResponse({'success': True, 'copy_status': status})

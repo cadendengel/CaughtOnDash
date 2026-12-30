@@ -25,6 +25,11 @@ export const canRequestAnalysis = (post, userId, isAdmin, now = Date.now()) => {
 export const canOpenIncident = (post, userId, isAdmin) =>
   Boolean(post && userId && (post.owner_clerk_user_id === userId || isAdmin))
 
+// The uploaded file, with everything the camera wrote into it. Visitors get a
+// copy without that, so the backend answers only the owner and admins.
+export const canOpenOriginal = (post, userId, isAdmin) =>
+  canOpenIncident(post, userId, isAdmin) && post.status === 'ready'
+
 // Only the owner decides whether visitors see the clip's sounds; admins see the
 // list without the choice, as the backend answers them 403.
 export const canShareSounds = (post, userId) => Boolean(post && userId && post.owner_clerk_user_id === userId)

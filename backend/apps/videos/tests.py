@@ -124,10 +124,8 @@ class VideoUploadFlowTests(TestCase):
         self.assertEqual(item['comments_count'], 0)
         self.assertTrue(item['liked'])
 
-    @patch('apps.videos.views.upload_bytes_to_supabase')
+    @patch('apps.videos.views.upload_private_bytes')
     def test_upload_file_stores_video_to_supabase_and_marks_ready(self, mock_upload_bytes):
-        mock_upload_bytes.return_value = 'https://example.supabase.co/storage/v1/object/public/videos/test-video/file.mp4'
-
         create_response = self.client.post(
             '/api/videos/upload-url/',
             data=json.dumps(
@@ -156,12 +154,13 @@ class VideoUploadFlowTests(TestCase):
         self.assertEqual(payload['kind'], 'video-uploaded')
         self.assertEqual(payload['video']['id'], video_id)
         self.assertEqual(payload['video']['status'], 'ready')
-        self.assertEqual(payload['video']['playback_url'], mock_upload_bytes.return_value)
+        self.assertTrue(payload['video']['preparing'])
         self.assertTrue(mock_upload_bytes.called)
 
         video = Video.objects.get(id=video_id)
         self.assertEqual(video.status, 'ready')
-        self.assertEqual(video.playback_url, mock_upload_bytes.return_value)
+        self.assertEqual(video.playback_url, '')
+        self.assertEqual(video.original_object_path, f'videos/{video_id}/dashcam.mp4')
         self.assertEqual(video.duration_seconds, 99)
 
     def test_view_endpoint_increments_views(self):

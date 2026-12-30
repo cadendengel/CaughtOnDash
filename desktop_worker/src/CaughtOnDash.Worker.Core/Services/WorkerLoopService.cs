@@ -13,6 +13,7 @@ namespace CaughtOnDash.Worker.Services
         private readonly IAnalyzer _analyzer;
         private readonly LocalVideoStorageService _storageService;
         private readonly WorkerConfig _config;
+        private readonly VisitorCopyService? _copyService;
 
         private CancellationTokenSource? _cancellationTokenSource;
         private bool _isRunning;
@@ -43,9 +44,10 @@ namespace CaughtOnDash.Worker.Services
 
         public event Action<WorkerLoopEvent>? OnStatusUpdate;
 
-        public WorkerLoopService(WorkerConfig config, WorkerApiClient apiClient, IAnalyzer analyzer, LocalVideoStorageService storageService)
+        public WorkerLoopService(WorkerConfig config, WorkerApiClient apiClient, IAnalyzer analyzer, LocalVideoStorageService storageService, VisitorCopyService? copyService = null)
         {
             _config = config;
+            _copyService = copyService;
             _apiClient = apiClient;
             _analyzer = analyzer;
             _storageService = storageService;
@@ -120,7 +122,10 @@ namespace CaughtOnDash.Worker.Services
                 // Job polling loop
                 var jobLoopTask = JobProcessingLoop(cancellationToken);
 
-                await Task.WhenAll(heartbeatTask, jobLoopTask);
+                // Copies for visitors: independent of jobs, and never throws.
+                var copyLoopTask = _copyService?.RunAsync(cancellationToken) ?? Task.CompletedTask;
+
+                await Task.WhenAll(heartbeatTask, jobLoopTask, copyLoopTask);
             }
             catch (OperationCanceledException)
             {

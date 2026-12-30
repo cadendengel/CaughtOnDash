@@ -23,6 +23,7 @@ FEED_FIELDS = (
     'upload_url',
     'playback_url',
     'thumbnail_url',
+    'preparing',
     'duration_seconds',
     'views',
     'tags',
@@ -56,16 +57,18 @@ def serialize_video(
     likes_count: int,
     comments_count: int,
     fields: str = 'full',
+    for_owner: bool = False,
 ) -> dict:
     """Video.to_dict plus the owner's public name and the engagement counts.
 
     Runs no query: the caller loads the owner's profile and the counts, in one
-    query per page rather than one per video.
+    query per page rather than one per video. for_owner is passed to
+    Video.to_dict: only for an answer to the owner or an admin.
     """
     if fields not in ('full', 'feed'):
         raise ValueError(f'Unknown video field set: {fields!r}')
 
-    payload = video.to_dict()
+    payload = video.to_dict(for_owner=for_owner)
     username, display_name, avatar_url = public_profile_fields(video.owner_clerk_user_id, profile)
     payload.update(
         username=username,

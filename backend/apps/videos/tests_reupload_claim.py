@@ -42,7 +42,7 @@ class ReuploadClaimTests(TestCase):
         self.auth = {'HTTP_AUTHORIZATION': f'Bearer {WORKER_TOKEN}'}
 
     def _reupload(self):
-        with patch('apps.videos.views.upload_bytes_to_supabase', return_value=URL):
+        with patch('apps.videos.views.upload_private_bytes', return_value=URL):
             return self.client.post('/api/videos/upload/', {
                 'video_id': str(self.video.id),
                 'file': SimpleUploadedFile('dash.mp4', b'bytes', content_type='video/mp4'),

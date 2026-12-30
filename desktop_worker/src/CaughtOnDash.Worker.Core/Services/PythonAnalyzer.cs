@@ -34,7 +34,7 @@ namespace CaughtOnDash.Worker.Services
             CancellationToken cancellationToken,
             IReadOnlyDictionary<string, string>? photos = null)
         {
-            var scriptPath = ResolveScriptPath();
+            var scriptPath = ResolveScriptPath(_config);
             if (!File.Exists(scriptPath))
             {
                 throw new InvalidOperationException(
@@ -142,7 +142,7 @@ namespace CaughtOnDash.Worker.Services
         /// </summary>
         public async Task<string> GetVersionAsync(CancellationToken cancellationToken = default)
         {
-            var scriptPath = ResolveScriptPath();
+            var scriptPath = ResolveScriptPath(_config);
             if (!File.Exists(scriptPath))
             {
                 throw new InvalidOperationException(
@@ -193,7 +193,7 @@ namespace CaughtOnDash.Worker.Services
         /// </summary>
         public async Task<RiskCheck> CheckRiskModelAsync(CancellationToken cancellationToken = default)
         {
-            var scriptPath = ResolveScriptPath();
+            var scriptPath = ResolveScriptPath(_config);
             if (!File.Exists(scriptPath))
             {
                 return new RiskCheck(false, $"analyzer script not found at '{scriptPath}'");
@@ -307,9 +307,10 @@ namespace CaughtOnDash.Worker.Services
             }
         }
 
-        private string ResolveScriptPath()
+        /// <summary>Where analyze.py is; visitor_copy.py lies beside it.</summary>
+        internal static string ResolveScriptPath(WorkerConfig config)
         {
-            var configured = _config.AnalyzerScriptPath;
+            var configured = config.AnalyzerScriptPath;
             if (string.IsNullOrWhiteSpace(configured))
             {
                 configured = Path.Combine("analyzer", "analyze.py");
@@ -324,7 +325,7 @@ namespace CaughtOnDash.Worker.Services
         /// Kill the analyzer and anything it spawned. Without entireProcessTree,
         /// a cancelled job can leave orphaned Python holding the GPU or the file.
         /// </summary>
-        private static void KillProcessTree(Process process)
+        internal static void KillProcessTree(Process process)
         {
             try
             {
