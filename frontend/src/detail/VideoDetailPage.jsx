@@ -149,7 +149,7 @@ export function VideoDetailPage({
         shareError={shareSoundsError}
       />
 
-      <p className="mt-4 text-[1.02rem] leading-[1.65] text-body">{video.description}</p>
+      <p className="mt-4 text-[1.02rem] leading-[1.65] wrap-anywhere text-body">{video.description}</p>
 
       <div className={`${VIDEO_META} mt-4`}>
         <span>{video.duration_seconds ? `${video.duration_seconds}s` : 'Duration unavailable'}</span>
