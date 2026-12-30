@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from apps.accounts.models import AdminUser
 from apps.incidents.crypto import generate_key
@@ -17,6 +18,7 @@ from apps.incidents.models import (
     IncidentReport,
     OtherParty,
 )
+from apps.incidents.services import SOUNDS_MAX_ITEMS, clean_sounds, record_private_evidence
 from apps.videos.models import Video
 from apps.videos.worker_services import claim_job, complete_job
 
@@ -221,6 +223,16 @@ class ChainOfCustodyTests(TestCase):
         self.assertEqual(record.sha256, hashlib.sha256(b'other-bytes').hexdigest())
         self.assertEqual(record.custody_status, 'unverified')
 
+    def test_replacing_the_file_clears_its_sounds_and_the_choice_to_share_them(self):
+        self._upload(self.CONTENT)
+        EvidenceRecord.objects.update(
+            sounds={'available': True, 'items': [{'sound': 'siren', 't_seconds': 3.0, 'score': 0.9}]},
+            sounds_at=timezone.now(), sounds_shared=True)
+        self._upload(b'other-bytes')
+
+        record = EvidenceRecord.objects.get()
+        self.assertEqual((record.sounds, record.sounds_at, record.sounds_shared), ({}, None, False))
+
     def test_worker_hash_goes_through_the_complete_endpoint(self):
         self._upload(self.CONTENT)
         self.video.refresh_from_db()
@@ -240,3 +252,53 @@ class ChainOfCustodyTests(TestCase):
         # And none of it leaked into the public metadata.
         self.video.refresh_from_db()
         self.assertNotIn(self.DIGEST, json.dumps(self.video.ai_metadata))
+
+
+SIREN = {'sound': 'siren', 't_seconds': 12.0, 'score': 0.81}
+
+
+class CleanSoundsTests(SimpleTestCase):
+    def clean(self, *items):
+        return clean_sounds({'available': True, 'items': list(items)})['items']
+
+    def test_only_allowed_sounds_are_kept(self):
+        others = [{**SIREN, 'sound': name} for name in ('speech', 'child', 'horn', 'Siren', '', None, ['siren'])]
+        self.assertEqual(self.clean(*others, SIREN), [SIREN])
+
+    def test_times_and_scores_must_be_sensible_numbers(self):
+        bad = [{**SIREN, 't_seconds': value} for value in (-1, float('nan'), float('inf'), 10 ** 400, '3', None, True)]
+        bad += [{**SIREN, 'score': value} for value in (-0.1, 1.1, float('nan'), '1', None)]
+        self.assertEqual(self.clean(*bad, 'siren', None, {}), [])
+
+    def test_extra_keys_are_dropped_and_the_list_is_bounded(self):
+        self.assertEqual(self.clean({**SIREN, 'note': 'a child speaks'}), [SIREN])
+        self.assertEqual(len(self.clean(*[SIREN] * (SOUNDS_MAX_ITEMS + 5))), SOUNDS_MAX_ITEMS)
+
+    def test_a_damaged_value_is_no_list(self):
+        for value in (None, [], 'x', {}, {'available': True}, {'available': True, 'items': 'x'},
+                      {'available': False, 'items': [SIREN]}, {'items': [SIREN]}):
+            with self.subTest(value=value):
+                self.assertEqual(clean_sounds(value), {})
+
+
+class RecordSoundsTests(TestCase):
+    def setUp(self):
+        self.video = Video.objects.create(owner_clerk_user_id=OWNER, status='ready')
+
+    def record(self, private):
+        record_private_evidence(self.video.id, private)
+        return EvidenceRecord.objects.get(video=self.video)
+
+    def test_a_cleaned_list_is_stored(self):
+        record = self.record({'sounds': {'available': True, 'items': [SIREN, {**SIREN, 'sound': 'speech'}]}})
+        self.assertEqual(record.sounds, {'available': True, 'items': [SIREN]})
+        self.assertIsNotNone(record.sounds_at)
+        self.assertFalse(record.sounds_shared)
+
+    def test_a_new_analysis_replaces_the_list_and_keeps_the_choice(self):
+        self.record({'sounds': {'available': True, 'items': [SIREN]}})
+        EvidenceRecord.objects.update(sounds_shared=True)
+        # An older worker says nothing about sounds: the list stays.
+        self.assertEqual(self.record({'moments': {'available': False}}).sounds['items'], [SIREN])
+        record = self.record({'sounds': {'available': False, 'reason': 'no sound could be read'}})
+        self.assertEqual((record.sounds, record.sounds_shared), ({}, True))

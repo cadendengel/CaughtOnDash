@@ -333,3 +333,93 @@ Symptom: narrowing a banned word in desktop_worker/analyzer/narrative_rules.py t
 Symptom: Qwen3.5-9B in 4-bit loads on main-pc (peak 14.2 GB private, then about 9.6 GB) but jumps to at least 17.1 GB private and 15.7 GB in use on the card within about 4 seconds of its first 16-frame answer. Cause: the extra memory is taken during generation, not loading, so a successful load does not show that it fits. Fix: do not plan another run of it with the current loader and frame count under a 16 GB limit; read PeakPageFileUsage from Win32_Process about once a second to catch the true peak of a model process.
 
 *2026-12-28, from FAC-1433.*
+
+## Symptom: EfficientAT mn10_as gives scores near 1.0 for almost every sound, even silence...
+
+Symptom: EfficientAT mn10_as gives scores near 1.0 for almost every sound, even silence, although all weights load. Cause: the input is a bare 2 s window; the model was made for 10 s and goes wrong on inputs that short, on CPU and GPU alike. Fix: pad each short window with zeros to 10 s before the mel step, and check that silence names nothing.
+
+*2026-12-29, from FAC-1580.*
+
+## Symptom: desktop_worker/analyzer/analyze.py with full detection on CUDA ends with exit...
+
+Symptom: desktop_worker/analyzer/analyze.py with full detection on CUDA ends with exit code 1 and no traceback in a factory session on main-pc, even run alone on a 30 s 720p clip. Cause: it reaches 4.8 to 5.2 GB of private memory, and session_memory_gb = auto allows about 4.7 GB for all programs of the session together. Fix: a person must raise session_memory_gb before a card runs golden.py draft --suggest or measure; run one analyzer at a time. Do not cap CUDA memory instead: at 1.27 GB detection fails with out of memory but analyze.py still exits 0, so a false result would be cached.
+
+*2026-12-29, from FAC-1589.*
+
+## Symptom: ExifTool on Windows answers "Wildcards don't work in the directory specificati...
+
+Symptom: ExifTool on Windows answers "Wildcards don't work in the directory specification" or finds no file for a path with non-Latin letters, even with -charset filename=utf8. Cause: its command line is read in the system code page. Fix: pass the path as UTF-8 on stdin with -charset filename=utf8 -@ - and refuse paths with line breaks, because each line is an argument.
+
+*2026-12-29, from FAC-1579.*
+
+## Symptom: eval/nina.py on main-pc ends with exit code 1 and no traceback while it decode...
+
+Symptom: eval/nina.py on main-pc ends with exit code 1 and no traceback while it decodes audio. Cause (likely): one NINA recording is ten hours long, and decoding it whole at 32 kHz needs several GB, which the session's memory limit stops. Fix: read long recordings in parts with moments.read_audio(path, rate, start=..., seconds=...), as nina._scored does. eval/nina.py measure still reads whole files at 16 kHz.
+
+*2026-12-29, from FAC-1580.*
+
+## Symptom: a file in the public bucket stays reachable for good after one refused or inte...
+
+Symptom: a file in the public bucket stays reachable for good after one refused or interrupted storage delete, and no cleanup finds it. Cause: the row's only record of the path was overwritten before the delete was known to have worked, and the failure was only logged. Fix: save the old path on the row in the same transaction as the change (Video.replaced_public_paths), clear it only after the delete, and test with FakeStorage.refuse={'delete'} in backend/apps/videos/tests_visitor_copies.py, plus a stop between the save and the delete.
+
+*2026-12-29, from FAC-1578.*
+
+## Symptom: times read from a camera's GPS clock are shown too early in the video. Cause:...
+
+Symptom: times read from a camera's GPS clock are shown too early in the video. Cause: they were counted from the first GPS fix, and ExifTool lists nothing for the wait before it, so the offset is invisible in its output. Fix: treat a clock as video time only when its span matches the clip's length (route.py, _set_times); otherwise show the clock itself. Test every new time source with a clip whose first 30 s have no data.
+
+*2026-12-29, from FAC-1579.*
+
+## visitor_copy.py exits 1 with "the copy holds an unexpected box: b'clli'" for HDR10 inpu...
+
+visitor_copy.py exits 1 with "the copy holds an unexpected box: b'clli'" for HDR10 input, because ffmpeg copies HDR side data into the H.264 MP4. Test the copy step with a 10-bit HEVC clip made with x265 master-display and max-cll, not only with SDR clips.
+
+*2026-12-29, from FAC-1578.*
+
+## Symptom: analyze.py takes minutes on a short WebM clip (own-18, 17.6 s, was unfinished...
+
+Symptom: analyze.py takes minutes on a short WebM clip (own-18, 17.6 s, was unfinished after nearly 2 minutes) and seems to hang at progress 89. Likely cause: WebM files from the web have few key frames, and the moments step jumps to many single frames, each decoded from the last key frame. Fix: convert a copy first with ffmpeg -c:v libx264 -crf 16 -g 15 at a steady frame rate; the same clip then took 10 s.
+
+*2026-12-29, from FAC-1589.*
+
+## Symptom: visitor_copy.py fails with 'the copy holds an unexpected box' for a valid vide...
+
+Symptom: visitor_copy.py fails with 'the copy holds an unexpected box' for a valid video. Cause: ffmpeg passes side data attached to frames (HDR mastering display, content light level) through the filters and libx264 into MP4 boxes, and -map_metadata -1 does not remove it. Fix: keep sidedata=mode=delete first in PICTURE_FILTERS; rotation is safe because ffmpeg turns the picture before these filters. Test changes to the copy with a libx265 HDR10 clip and a rotated one (-display_rotation 90 -c copy).
+
+*2026-12-29, from FAC-1578.*
+
+## Symptom: pictures taken from a WebM drive look frozen for a minute, or a sped-up drive...
+
+Symptom: pictures taken from a WebM drive look frozen for a minute, or a sped-up drive passes as normal. Cause: ffmpeg -ss before -i returned the same frame for every later time in one WebM file, which hid that the drive runs at five times speed. Fix: convert to H.264 with -g 15 by decoding from the start (-ss after -i), take pictures only from the copy, and compare the camera's burned-in clock with the video time before accepting a drive.
+
+*2026-12-29, from FAC-1589.*
+
+## Symptom: QA for a CaughtOnDash card that needs main-pc's data (FAC-1589) started on old...
+
+Symptom: QA for a CaughtOnDash card that needs main-pc's data (FAC-1589) started on old-pc although old-pc's build slots were being held back. Cause: holding back build slots did not keep the QA run off old-pc. Fix: before handing such a card to QA, keep old-pc's QA worker from taking it as well, and check that hostname is DESKTOP-595FPE0 as the first step.
+
+*2026-12-29, from FAC-1589.*
+
+## Holding back old-pc's build slots does not keep QA of a CaughtOnDash card off old-pc: Q...
+
+Holding back old-pc's build slots does not keep QA of a CaughtOnDash card off old-pc: QA of FAC-1589 started there three times in a row on 2026-12-29 and could not test. Before a card that needs main-pc's golden set reaches QA, set old-pc to off in Control Center, or add pin = true under [repos.caughtondash] in its factory.local.toml and restart the factory there.
+
+*2026-12-29, from FAC-1589.*
+
+## Symptom: a Typst report ends on a page with only its closing note, or an overfull repor...
+
+Symptom: a Typst report ends on a page with only its closing note, or an overfull report grows from two to three pages after a fix. Cause: a separate last block can break alone, while a chain of block(sticky: true) moves to the next page as one group. Fix: chain the parts, fall back to only the last part sticky when that exceeds the page limit, and sweep many report shapes measuring how full the last page is.
+
+*2026-12-29, from FAC-1586.*
+
+## Symptom: a Typst report leaves page 1 mostly blank and starts its content on page 2. Ca...
+
+Symptom: a Typst report leaves page 1 mostly blank and starts its content on page 2. Cause: a run of consecutive sticky blocks moves to the next page as one unit, and a test on the page count alone does not notice. Fix: keep only the last block or blocks sticky, query the positions of end markers to measure how full each page is, and assert that both pages are used.
+
+*2026-12-29, from FAC-1586.*
+
+## Symptom: Python programs started by a session end with exit code 1 and no message when...
+
+Symptom: Python programs started by a session end with exit code 1 and no message when several run at once. Cause: the factory stops the largest program when all programs of a session together pass session_memory_gb (auto is 15% of the PC's memory, about 4.8 GB on DESKTOP-M6KG2F8). Fix: add up the private memory first and run fewer at once; one RapidOCR reader takes up to 1.4 GB on the CPU and 2.3 GB with DirectML.
+
+*2026-12-29, from FAC-1585.*

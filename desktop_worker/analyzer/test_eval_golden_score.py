@@ -568,8 +568,11 @@ class CommandLineTests(unittest.TestCase):
             problems.append('a video name')
         # Any nexar- word but a source name (nexar-train, nexar-heldout) is a clip id.
         words = {word.rstrip('.-') for word in re.findall(r'nexar-[\w.-]+', section, re.I)}
-        if words - set(golden.SOURCES):
+        # An open drive's id is its file name, own-<digits>; the source name alone is fine.
+        if words - set(golden.SOURCES) or re.search(r'\bown-\d', section, re.I):
             problems.append('a clip id')
+        if re.search(r'https?:|\bwww\.|\b[\w-]+\.(?:com|org|net)\b', section, re.I):
+            problems.append('a web address')
         if re.search(r'[A-Za-z]:[\\/]|(?:^|[\s`(])[~/][\w.-]*/', section, re.M):
             problems.append('a local path')
         return problems
@@ -590,6 +593,33 @@ class CommandLineTests(unittest.TestCase):
             ids += [row['clip_id'] for row in _quiet(golden._nexar_split_rows, ndir, split, None)[0]]
         return ids + [row['clip_id'] for row in _quiet(golden._nexar_rows, ndir, None)[0]]
 
+    def _drafted_own_ids(self):
+        """The clip ids golden.py drafts from a folder of open drives, made by its own code."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name in ('own-98.mp4', 'own-99.webm'):
+            (Path(tmp.name) / name).write_bytes(b'')
+        return [row['clip_id'] for row in golden._video_rows(Path(tmp.name))]
+
+    def test_the_committed_results_file_counts_the_open_drives_by_source_and_sound(self):
+        """The paragraph on the open drives is added by hand: `golden.py score` drops it."""
+        text = (ANALYZER / 'eval' / 'RESULTS.md').read_bytes().decode('utf-8').replace('\r\n', '\n')
+        section = text[text.index(golden.START):text.index(golden.END)]
+        total = int(re.search(r'^\| own \|.*\| (\d+) \|$', section, re.M).group(1))
+        self.assertGreaterEqual(total, 20)
+        kinds = re.search(r'^By kind of source: (\d+) from an open media library, '
+                          r'(\d+) from a public web archive\.$', section, re.M)
+        self.assertIsNotNone(kinds, 'no counts by kind of source')
+        self.assertEqual(sum(map(int, kinds.groups())), total)
+        sound = re.search(r'^By sound: (\d+) with sound that can be heard, (\d+) without '
+                          r'\((\d+) have no sound track, (\d+) a silent one\)\.$', section, re.M)
+        self.assertIsNotNone(sound, 'no counts by sound')
+        heard, without, no_track, silent = map(int, sound.groups())
+        self.assertEqual(heard + without, total)
+        self.assertEqual(no_track + silent, without)
+        rows = re.findall(r'^\| \S+ \| (with|without) sound \| (\d+) \|', section, re.M)
+        self.assertEqual(rows, [('with', str(heard)), ('without', str(without))])
+
     def test_the_committed_results_file_holds_a_frozen_set_and_only_numbers(self):
         text = (ANALYZER / 'eval' / 'RESULTS.md').read_bytes().decode('utf-8').replace('\r\n', '\n')
         self.assertEqual(self._committed_section_problems(text), [])
@@ -599,11 +629,15 @@ class CommandLineTests(unittest.TestCase):
         ids = self._drafted_nexar_ids()
         for clip_id in ('nexar-00002', 'nexar-train-00001', 'nexar-test-private-00001'):
             self.assertIn(clip_id, ids)
-        for clip_id in ids:
+        own_ids = self._drafted_own_ids()
+        self.assertEqual(own_ids, ['own-98', 'own-99'])
+        for clip_id in ids + own_ids:
             for leak in (clip_id, f'| {clip_id} | 1 |', f'`{clip_id}`.'):
                 leaked = text.replace(golden.END, f'{leak}\n{golden.END}')
                 self.assertEqual(self._committed_section_problems(leaked), ['a clip id'], leak)
         for leak, problem in (('00001.mp4', 'a video name'),
+                              ('https://example.org/item', 'a web address'),
+                              ('www.example.com', 'a web address'),
                               ('C:/Users/someone/clips', 'a local path'),
                               ('~/datasets/golden', 'a local path')):
             leaked = text.replace(golden.END, f'{leak}\n{golden.END}')

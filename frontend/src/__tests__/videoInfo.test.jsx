@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 
-import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, TagPills } from '../components/VideoInfo'
+import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, SoundList, TagPills } from '../components/VideoInfo'
 
 describe('AnalysisStatus', () => {
   it('shows the progress of a processing run with its stage', () => {
@@ -88,6 +88,60 @@ describe('DetectionTimeline', () => {
 
   it('renders nothing without detections', () => {
     expect(render(<DetectionTimeline video={{}} onSeek={() => {}} />).container.firstChild).toBe(null)
+  })
+})
+
+describe('SoundList', () => {
+  const NOTE = 'Found automatically. It can be wrong, and a sound that is not listed may still have happened.'
+  const EMPTY = 'No sounds were named. That does not prove there were none.'
+  const items = [{ sound: 'siren', t_seconds: 65, score: 0.9 }]
+  const list = (sounds, props = {}) => render(<SoundList video={{ sounds }} onSeek={() => {}} {...props} />)
+
+  it('renders nothing without a list: a visitor, an older clip, or no analysis of the sound', () => {
+    for (const sounds of [undefined, null, { available: false, items: [], shared: false }]) {
+      expect(list(sounds, { onShare: () => {} }).container.firstChild).toBe(null)
+    }
+  })
+
+  it('names a sound as possible, seeks to it and says what a missing sound means', () => {
+    const onSeek = vi.fn()
+    list({ items }, { onSeek })
+    expect(screen.getByRole('heading', { name: 'Sounds in this video' })).toBeTruthy()
+    expect(screen.getByText('Possible siren')).toBeTruthy()
+    expect(screen.getByText(NOTE)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '1:05' }))
+    expect(onSeek).toHaveBeenCalledWith(65)
+  })
+
+  it('never shows a sound it does not know', () => {
+    list({ available: true, items: [{ sound: 'speech', t_seconds: 3 }, { sound: 'toString', t_seconds: 4 }] })
+    expect(screen.queryByRole('listitem')).toBe(null)
+    expect(screen.getByText(EMPTY)).toBeTruthy()
+  })
+
+  it('says an empty list proves nothing, with nothing to share', () => {
+    list({ available: true, items: [], shared: false }, { onShare: () => {} })
+    expect(screen.getByText(EMPTY)).toBeTruthy()
+    expect(screen.queryByRole('checkbox')).toBe(null)
+  })
+
+  it('has the checkbox for the owner only, showing the saved choice', () => {
+    const onShare = vi.fn()
+    const admin = list({ available: true, items, shared: false })
+    expect(screen.queryByRole('checkbox')).toBe(null)
+    admin.unmount()
+
+    const owner = list({ available: true, items, shared: false }, { onShare })
+    const box = screen.getByRole('checkbox', { name: 'Show this list to visitors' })
+    fireEvent.click(box)
+    expect(onShare).toHaveBeenCalledWith(true)
+    expect(box.checked).toBe(false) // until the server has saved it
+    owner.unmount()
+
+    list({ available: true, items, shared: true }, { onShare, shareLoading: true, shareError: 'Could not save that choice.' })
+    expect(screen.getByRole('checkbox').checked).toBe(true)
+    expect(screen.getByRole('checkbox').disabled).toBe(true)
+    expect(screen.getByRole('alert').textContent).toBe('Could not save that choice.')
   })
 })
 

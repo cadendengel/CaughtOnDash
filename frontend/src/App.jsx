@@ -15,7 +15,7 @@ import { AdminPage } from './admin/AdminPage'
 import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
 import { useComments } from './comments/useComments'
-import { canOpenIncident, canOpenOriginal, canRequestAnalysis, canReview } from './permissions'
+import { canOpenIncident, canOpenOriginal, canRequestAnalysis, canReview, canShareSounds } from './permissions'
 import { EYEBROW, SCREEN } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
@@ -99,6 +99,8 @@ function AppContent() {
   const [analysisRequestLoadingByPostId, setAnalysisRequestLoadingByPostId] = useState({})
   const [analysisRequestErrorByPostId, setAnalysisRequestErrorByPostId] = useState({})
   const [originalErrorByPostId, setOriginalErrorByPostId] = useState({})
+  const [shareSoundsLoadingByPostId, setShareSoundsLoadingByPostId] = useState({})
+  const [shareSoundsErrorByPostId, setShareSoundsErrorByPostId] = useState({})
 
   // The clock render reads, for relative timestamps and stale-job checks.
   // It ticks every minute, and authFetch also refreshes it, so something the
@@ -760,6 +762,39 @@ function AppContent() {
     }
   }
 
+  const shareSounds = async (videoId, share) => {
+    if (!videoId || shareSoundsLoadingByPostId[videoId]) {
+      return
+    }
+
+    setShareSoundsLoadingByPostId((current) => ({ ...current, [videoId]: true }))
+    setShareSoundsErrorByPostId((current) => ({ ...current, [videoId]: '' }))
+    try {
+      const response = await authFetch(`${API_BASE}/api/videos/${videoId}/manage/`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ share_sounds: share }),
+      })
+      if (!response.ok) {
+        setShareSoundsErrorByPostId((current) => ({ ...current, [videoId]: 'Could not save that choice.' }))
+        return
+      }
+      // The answer does not carry the sounds, so only the choice is changed here.
+      setCurrentVideo((current) =>
+        current?.id === videoId && current.sounds
+          ? { ...current, sounds: { ...current.sounds, shared: share } }
+          : current,
+      )
+    } catch {
+      setShareSoundsErrorByPostId((current) => ({
+        ...current,
+        [videoId]: 'Could not reach the server. Please try again.',
+      }))
+    } finally {
+      setShareSoundsLoadingByPostId((current) => ({ ...current, [videoId]: false }))
+    }
+  }
+
   const requestAnalysis = async (videoId) => {
     if (!videoId || analysisRequestLoadingByPostId[videoId]) {
       return
@@ -1087,6 +1122,10 @@ function AppContent() {
                   analysisError={analysisRequestErrorByPostId[currentVideo?.id]}
                   onRequestAnalysis={(id) => requestAnalysis(id)}
                   onDecideApproval={(id, approve) => decideApproval(id, approve)}
+                  canShareSounds={canShareSounds(currentVideo, user?.id)}
+                  shareSoundsLoading={shareSoundsLoadingByPostId[currentVideo?.id]}
+                  shareSoundsError={shareSoundsErrorByPostId[currentVideo?.id]}
+                  onShareSounds={(id, share) => shareSounds(id, share)}
                   tagsExpanded={tagsExpandedByPostId[currentVideo?.id]}
                   onToggleTags={(id) => toggleTagExpansion(id)}
                 />

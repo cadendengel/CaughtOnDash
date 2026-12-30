@@ -64,10 +64,12 @@ def record_upload(video, data: bytes, filename: str, content_type: str, uploaded
     record.worker_sha256 = ''
     record.worker_id = ''
     record.worker_checked_at = None
-    # Provenance, moments and overlay described the old file too.
-    for key in ('provenance', 'moments', 'overlay'):
+    # Provenance, moments, overlay and sounds described the old file too, and
+    # the owner chose to share the old file's sounds, not this one's.
+    for key in ('provenance', 'moments', 'overlay', 'sounds'):
         setattr(record, key, {})
         setattr(record, f'{key}_at', None)
+    record.sounds_shared = False
     record.save()
     return record
 
@@ -100,6 +102,53 @@ def record_worker_check(video_id, worker_id: str, sha256: str) -> str | None:
     return record.custody_status
 
 
+# The sounds that passed the trial in desktop_worker/analyzer/eval/RESULTS.md, as
+# sounds.NAMED there. Anything else a worker sends, a word about a person above
+# all, is neither stored nor served.
+SOUND_NAMES = ('siren',)
+SOUNDS_MAX_ITEMS = 50
+SOUNDS_MAX_SECONDS = 10 ** 7
+
+
+def _in_range(value, top) -> bool:
+    """A number from 0 to top. NaN and infinity are not."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= top
+
+
+def clean_sounds(value) -> dict:
+    """{'available': True, 'items': [...]} with only what may be shown, or {} for no list.
+
+    Used on the way in and again on the way out, so a damaged row, or a sound
+    that is no longer allowed, is not shown either.
+    """
+    if not isinstance(value, dict) or value.get('available') is not True or not isinstance(value.get('items'), list):
+        return {}
+    items = []
+    for item in value['items']:
+        if not isinstance(item, dict) or item.get('sound') not in SOUND_NAMES:
+            continue
+        t_seconds, score = item.get('t_seconds'), item.get('score')
+        if _in_range(t_seconds, SOUNDS_MAX_SECONDS) and _in_range(score, 1):
+            items.append({'sound': item['sound'], 't_seconds': t_seconds, 'score': score})
+    return {'available': True, 'items': items[:SOUNDS_MAX_ITEMS]}
+
+
+def sounds_for(video, full: bool) -> dict | None:
+    """The video's named sounds as the detail page gets them, or None.
+
+    full is for the owner and admins. Visitors get a list only when the owner
+    shares it and it holds something.
+    """
+    record = EvidenceRecord.objects.filter(video=video).only('sounds', 'sounds_shared').first()
+    if record is None:
+        return None
+    found = clean_sounds(record.sounds)
+    items = found.get('items', [])
+    if full:
+        return {'available': bool(found), 'items': items, 'shared': record.sounds_shared}
+    return {'items': items} if record.sounds_shared and items else None
+
+
 def record_private_evidence(video_id, private: dict | None) -> None:
     """Store the analyzer's private findings on the evidence record.
 
@@ -118,6 +167,11 @@ def record_private_evidence(video_id, private: dict | None) -> None:
         if isinstance(value, dict) and value:
             fields[key] = value
             fields[f'{key}_at'] = now
+    # An analysis that could not listen says so and clears the older list, as it
+    # does for the moments. A worker that does not know sounds leaves it alone.
+    if isinstance(private.get('sounds'), dict):
+        fields['sounds'] = clean_sounds(private['sounds'])
+        fields['sounds_at'] = now
     if not fields:
         return
 

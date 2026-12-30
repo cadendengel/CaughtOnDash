@@ -322,4 +322,19 @@ describe('VideoDetailPage', () => {
     expect(screen.getByText('e')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Hide tags' })).toBeTruthy()
   })
+
+  it('seeks to a sound and passes the choice of the owner with the video id', () => {
+    const onShareSounds = vi.fn()
+    const sounds = { available: true, items: [{ sound: 'siren', t_seconds: 30, score: 0.9 }], shared: false }
+    const view = renderPage({ video: { ...playable, sounds }, onShareSounds })
+    expect(screen.queryByRole('checkbox')).toBe(null)
+    const player = stubPlayer(view.container.querySelector('video'), 1)
+    fireEvent.click(screen.getByRole('button', { name: '0:30' }))
+    expect(player.currentTime).toBe(30)
+    view.unmount()
+
+    renderPage({ video: { ...playable, sounds }, onShareSounds, canShareSounds: true })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Show this list to visitors' }))
+    expect(onShareSounds).toHaveBeenCalledWith('v1', true)
+  })
 })

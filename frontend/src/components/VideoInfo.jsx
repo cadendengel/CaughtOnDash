@@ -1,6 +1,6 @@
 // Stateless video widgets shared by the feed card, the admin card and the
 // detail page. Each takes what it shows as props and reads no App state.
-import { TAG_PILL, TAG_VARIANT } from '../ui'
+import { ANALYSIS_ERROR, TAG_PILL, TAG_VARIANT } from '../ui'
 import { STATUS_TONE, formatClipTime, getTagColorClass, normalizeTagObjects, statusTone } from '../videoFormat'
 
 // Whether the footage looks like it came from a dashcam.
@@ -70,6 +70,17 @@ export function AiSummary({ post, withHeading }) {
   )
 }
 
+const SeekButton = ({ seconds, onSeek }) => (
+  <button
+    type="button"
+    className="min-w-[52px] shrink-0 cursor-pointer rounded-control border border-[#d0d7de] bg-white px-2 py-1 text-[0.85rem] tabular-nums text-brand hover:border-[#a5b4fc] hover:bg-[#eef2ff]"
+    onClick={() => onSeek(seconds)}
+    title={`Jump to ${formatClipTime(seconds)}`}
+  >
+    {formatClipTime(seconds)}
+  </button>
+)
+
 // Detected objects and when they were on screen. Clicking one seeks there.
 //
 // These are observations, not incidents: the analyzer reports what it saw
@@ -93,14 +104,7 @@ export function DetectionTimeline({ video, onSeek }) {
           const spans = Number.isFinite(end) && end > start
           return (
             <li key={`${event.label}-${start}`} className="flex items-baseline gap-2 text-[0.9rem]">
-              <button
-                type="button"
-                className="min-w-[52px] shrink-0 cursor-pointer rounded-control border border-[#d0d7de] bg-white px-2 py-1 text-[0.85rem] tabular-nums text-brand hover:border-[#a5b4fc] hover:bg-[#eef2ff]"
-                onClick={() => onSeek(start)}
-                title={`Jump to ${formatClipTime(start)}`}
-              >
-                {formatClipTime(start)}
-              </button>
+              <SeekButton seconds={start} onSeek={onSeek} />
               <span className="font-medium text-ink">{event.label}</span>
               {spans ? (
                 <span className="text-[0.85rem] text-muted">
@@ -113,6 +117,60 @@ export function DetectionTimeline({ video, onSeek }) {
           )
         })}
       </ul>
+    </div>
+  )
+}
+
+// The only sounds the page names; the backend sends no others.
+const SOUND_LABELS = { siren: 'Possible siren' }
+
+// Named sounds and when they were heard. Clicking a time seeks there.
+//
+// The backend decides who gets a list: the owner and admins always, visitors
+// only when the owner shares it. onShare is passed for the owner alone and
+// adds the checkbox. video.sounds is null for a visitor without a shared list,
+// and missing or not available for a clip analyzed before sounds were named.
+export function SoundList({ video, onSeek, onShare, shareLoading, shareError }) {
+  const sounds = video.sounds
+  if (!sounds || sounds.available === false) {
+    return null
+  }
+
+  const items = (Array.isArray(sounds.items) ? sounds.items : []).filter((item) =>
+    Object.hasOwn(SOUND_LABELS, item.sound),
+  )
+  return (
+    <div className="mt-4">
+      <h3 className="mb-2 text-[0.95rem] font-semibold text-ink">Sounds in this video</h3>
+      {items.length > 0 ? (
+        <>
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {items.map((item) => (
+              <li key={`${item.sound}-${item.t_seconds}`} className="flex items-baseline gap-2 text-[0.9rem]">
+                <SeekButton seconds={item.t_seconds} onSeek={onSeek} />
+                <span className="font-medium text-ink">{SOUND_LABELS[item.sound]}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-[0.8rem] text-muted">
+            Found automatically. It can be wrong, and a sound that is not listed may still have happened.
+          </p>
+        </>
+      ) : (
+        <p className="text-[0.9rem] text-muted">No sounds were named. That does not prove there were none.</p>
+      )}
+      {onShare && (items.length > 0 || sounds.shared) ? (
+        <label className="mt-2 flex items-center gap-2 text-[0.9rem] text-body">
+          <input
+            type="checkbox"
+            checked={Boolean(sounds.shared)}
+            disabled={Boolean(shareLoading)}
+            onChange={(event) => onShare(event.target.checked)}
+          />
+          Show this list to visitors
+        </label>
+      ) : null}
+      {shareError ? <p role="alert" className={ANALYSIS_ERROR}>{shareError}</p> : null}
     </div>
   )
 }

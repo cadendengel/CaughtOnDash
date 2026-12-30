@@ -30,6 +30,10 @@ export const canOpenIncident = (post, userId, isAdmin) =>
 export const canOpenOriginal = (post, userId, isAdmin) =>
   canOpenIncident(post, userId, isAdmin) && post.status === 'ready'
 
+// Only the owner decides whether visitors see the clip's sounds; admins see the
+// list without the choice, as the backend answers them 403.
+export const canShareSounds = (post, userId) => Boolean(post && userId && post.owner_clerk_user_id === userId)
+
 export const canReview = (post, userId, isAdmin) => {
   if (!post || !userId) {
     return false

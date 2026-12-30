@@ -20,6 +20,8 @@ import shutil
 import subprocess
 from datetime import datetime
 
+import route
+
 # Container tags worth keeping. Most are Apple's: phones write these, dashcams
 # mostly do not, which is itself the signal.
 PROVENANCE_TAGS = (
@@ -191,7 +193,7 @@ def grid_shape(tiles: int, max_columns: int = 6) -> tuple[int, int]:
 
 
 def format_timestamp(seconds: float) -> str:
-    minutes, secs = divmod(seconds, 60)
+    minutes, secs = divmod(round(seconds, 1), 60)   # before splitting, or 59.96 reads 0:60.0
     return f'{int(minutes)}:{secs:04.1f}'
 
 
@@ -309,6 +311,10 @@ def collect(path: str, metadata: dict, out_dir: str | None, log=lambda message: 
     pass (analyze.py); given, the sheet is built from them with no decode.
     """
     private = {'provenance': provenance(path)}
+    try:
+        private['provenance']['route'] = route.read(path, log=log)
+    except Exception as exc:
+        log(f'Stored route skipped: {type(exc).__name__}')
     artifacts = []
 
     if out_dir:

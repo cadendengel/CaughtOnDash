@@ -21,7 +21,7 @@ from apps.incidents.models import (
     MomentLabel,
     OtherParty,
 )
-from apps.incidents import export, photos
+from apps.incidents import export, photos, report_pdf
 from apps.incidents.services import sha256_hex
 from apps.storage import delete_private_objects, download_private_bytes, signed_object_url, upload_private_bytes
 from apps.store import MalformedJSON, current_clerk_user_id, parse_json_request_strict, response_envelope
@@ -348,7 +348,9 @@ def incident_photo_delete_view(request, video_id, artifact_id):
 
 
 def incident_export_view(request, video_id):
-    """GET /api/videos/<video_id>/incident/export/ -- the evidence package.
+    """GET /api/videos/<video_id>/incident/export/?include=place,plates -- the evidence package.
+
+    `include` names what report.pdf may show; without it the PDF has neither.
 
     Owner and admins only, and logged as its own action: it carries the other
     party's details off the site in one file.
@@ -367,6 +369,10 @@ def incident_export_view(request, video_id):
     if not (is_owner or is_admin):
         return _not_found()
 
+    include = frozenset(filter(None, request.GET.get('include', '').split(',')))
+    if include - set(report_pdf.CHOICES):
+        return JsonResponse({'detail': f'include can only name: {", ".join(report_pdf.CHOICES)}.'}, status=400)
+
     IncidentAccessLog.objects.create(
         video=video, clerk_user_id=caller, action='export', as_admin=is_admin and not is_owner)
 
@@ -380,7 +386,7 @@ def incident_export_view(request, video_id):
     for artifact in payload['artifacts']:
         artifact['storage_path'] = paths.get(uuid.UUID(artifact['id']), '')
 
-    zip_file, missing = export.build_zip(video, payload, download_private_bytes)
+    zip_file, missing = export.build_zip(video, payload, download_private_bytes, include=include)
     if isinstance(zip_file, (bytes, bytearray)):   # a build_zip that returns the package as bytes
         zip_file = io.BytesIO(zip_file)
     if missing:

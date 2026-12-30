@@ -6,6 +6,7 @@ to the fields that matter.
 """
 
 import unittest
+from unittest import mock
 
 import evidence
 
@@ -82,6 +83,23 @@ class ProvenanceTests(unittest.TestCase):
             evidence.run_ffprobe = original
 
 
+class StoredRouteTests(unittest.TestCase):
+    def collect(self, **route_read):
+        with mock.patch.object(evidence, 'run_ffprobe', return_value=None), \
+                mock.patch.object(evidence.route, 'read', **route_read):
+            return evidence.collect('x.mp4', {}, None)[0]['provenance']
+
+    def test_the_route_is_kept_when_ffprobe_is_missing(self):
+        provenance = self.collect(return_value={'status': 'none'})
+        self.assertFalse(provenance['available'])
+        self.assertEqual(provenance['route'], {'status': 'none'})
+
+    def test_a_crash_leaves_the_rest_of_the_provenance(self):
+        provenance = self.collect(side_effect=RuntimeError('boom'))
+        self.assertFalse(provenance['available'])
+        self.assertNotIn('route', provenance)
+
+
 class ContactSheetLayoutTests(unittest.TestCase):
     def test_one_frame_a_second_for_short_clips(self):
         indices = evidence.contact_sheet_indices(300, 30.0)  # a 10s clip
@@ -108,6 +126,9 @@ class ContactSheetLayoutTests(unittest.TestCase):
     def test_timestamps(self):
         self.assertEqual(evidence.format_timestamp(25.1), '0:25.1')
         self.assertEqual(evidence.format_timestamp(61.0), '1:01.0')
+        self.assertEqual(evidence.format_timestamp(59.96), '1:00.0')
+        self.assertEqual(evidence.format_timestamp(299.96), '5:00.0')
+        self.assertEqual(evidence.format_timestamp(59.94), '0:59.9')
 
 
 if __name__ == '__main__':

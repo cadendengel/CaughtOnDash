@@ -48,6 +48,8 @@ class EvidenceRecord(models.Model):
     # Where the file came from, read by ffprobe on the worker: container tags,
     # codecs, and hints such as "this is an iPhone export, not the original".
     # Here rather than in ai_metadata because it can include the uploader's GPS.
+    # `route` in it is what the camera stored in the file: positions, times,
+    # speeds, shocks and the nearest towns. Records from before it lack the key.
     provenance = models.JSONField(default=dict, blank=True)
     provenance_at = models.DateTimeField(null=True, blank=True)
 
@@ -62,6 +64,13 @@ class EvidenceRecord(models.Model):
     # own location and speed -- the most sensitive thing stored here.
     overlay = models.JSONField(default=dict, blank=True)
     overlay_at = models.DateTimeField(null=True, blank=True)
+
+    # Sounds the analysis named, such as a siren, as services.clean_sounds
+    # leaves them. Empty until an analysis that listened. Visitors get the list
+    # only while sounds_shared is on, which is the owner's choice for this file.
+    sounds = models.JSONField(default=dict, blank=True)
+    sounds_at = models.DateTimeField(null=True, blank=True)
+    sounds_shared = models.BooleanField(default=False)
 
     @property
     def custody_status(self) -> str:
