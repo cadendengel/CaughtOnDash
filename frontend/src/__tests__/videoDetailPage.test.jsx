@@ -100,6 +100,29 @@ describe('VideoDetailPage', () => {
     expect(container.querySelector('video')).toBe(null)
   })
 
+  it.each([
+    [1, ['1 view', '1 like', '1 comment', '1 share']],
+    [0, ['0 views', '0 likes', '0 comments', '0 shares']],
+    [2, ['2 views', '2 likes', '2 comments', '2 shares']],
+  ])('words the counts for a count of %i', (count, texts) => {
+    renderPage({
+      video: { ...playable, views: count, likes_count: count, comments_count: count, shares_count: count },
+    })
+    for (const text of texts) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+  })
+
+  it.each([
+    ['missing', {}],
+    ['null', { likes_count: null, comments_count: null, shares_count: null }],
+  ])('shows 0 with the plural when the like, comment and share counts are %s', (_, fields) => {
+    renderPage({ video: { ...playable, ...fields } })
+    for (const text of ['0 likes', '0 comments', '0 shares']) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+  })
+
   it('says that a new video is being prepared, and plays the original for its owner', () => {
     const { container, unmount } = renderPage({ video: { id: 'v1', title: 'New clip', views: 0, preparing: true } })
     expect(screen.getByText('This video is being prepared.')).toBeTruthy()
