@@ -37,11 +37,11 @@ export function PostCard({
   return (
     <article className={`${CARD} overflow-hidden p-5 max-[640px]:p-5`}>
       <div className="flex items-start justify-between gap-2 pb-0.5 max-[640px]:flex-col max-[640px]:gap-3">
-        <div className="grid gap-0.5">
+        <div className="grid gap-0.5 wrap-anywhere">
           <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
           <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
         </div>
-        <span className="text-muted">{formatTimestamp(post.created_at, now)}</span>
+        <span className="shrink-0 text-muted">{formatTimestamp(post.created_at, now)}</span>
       </div>
 
       <h2 className="mt-2 text-[clamp(1.15rem,1.6vw,1.5rem)] font-bold leading-tight text-ink"><button type="button" className={`${TITLE_LINK} wrap-anywhere`} onClick={() => onOpenDetail(post.id)}>{post.title}</button></h2>

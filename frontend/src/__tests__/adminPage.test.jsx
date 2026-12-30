@@ -337,6 +337,17 @@ describe('AdminPage', () => {
     expect(container.querySelector('article').className.split(' ')).toContain('grid-cols-1')
   })
 
+  it('wraps a one-word poster name instead of letting it widen the card', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    setup({ posts: [{ ...OLD_POST, display_name: name, username: name }] })
+
+    for (const text of [name, `@${name}`]) {
+      expect(screen.getByText(text).parentElement.className.split(' ')).toContain('wrap-anywhere')
+    }
+    // The time beside the name keeps its one line.
+    expect(screen.getByText(name).parentElement.nextElementSibling.className.split(' ')).toContain('shrink-0')
+  })
+
   it('shows the load error only on the post whose comments failed, and retries just that post', () => {
     const comments = fakeComments({ commentsErrorByPostId: { p1: true } })
     const { container } = setup({
