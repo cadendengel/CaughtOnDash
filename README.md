@@ -239,9 +239,15 @@ When a copy is accepted, the clip's original moves to the private bucket and its
 
 ### Showing a clip only after its owner approved it
 
-`REQUIRE_COPY_APPROVAL` is off, and **must stay off until the site has a page where owners look at the copy and approve
-it**: there are only the requests below so far. With it on, a finished copy is a draft in the private bucket. Visitors
-see "This video is being prepared.", without a video or a still, until the clip's owner approves that copy.
+`REQUIRE_COPY_APPROVAL` is off, and **must stay off until a desktop worker that blurs the stored areas is in use**: the
+copy of a worker that does not is refused once an owner has saved areas, so the clip would stay hidden. With it on, a
+finished copy is a draft in the private bucket. Visitors see "This video is being prepared.", without a video or a
+still, until the clip's owner approves that copy.
+
+The owner does that on the page behind "Check the blurring" on the clip's page (`frontend/src/blurring/`). It plays the
+copy with a frame around each blurred area, adds and removes areas for a stretch of time, and approves the copy. The
+button shows only for the owner, while the setting is on and there is a copy, one is being made, or making it failed. The
+page uses these requests:
 
 | Request (the clip's owner only, not the admins) | What it does |
 |---|---|

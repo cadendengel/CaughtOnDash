@@ -35,6 +35,8 @@ export function VideoDetailPage({
   onBackToFeed,
   onOpenIncident,
   canOpenIncident,
+  onCheckBlurring,
+  canCheckBlurring,
   onOpenOriginal,
   canOpenOriginal,
   originalError,
@@ -166,6 +168,11 @@ export function VideoDetailPage({
         {canOpenIncident ? (
           <button type="button" className={GHOST_BTN} onClick={() => onOpenIncident()}>
             Incident report
+          </button>
+        ) : null}
+        {canCheckBlurring ? (
+          <button type="button" className={GHOST_BTN} onClick={() => onCheckBlurring()}>
+            Check the blurring
           </button>
         ) : null}
         {canOpenOriginal ? (

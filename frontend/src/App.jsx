@@ -2,6 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { SignIn, UserButton } from '@clerk/react'
 import { API_BASE, useAuthFetch } from './api'
 import { getDevAuthUserId, useAppUser } from './devAuth'
+import { BlurReviewPage } from './blurring/BlurReviewPage'
 import IncidentReport from './IncidentReport'
 import { FeedPage } from './feed/FeedPage'
 import { PostCard } from './feed/PostCard'
@@ -15,7 +16,7 @@ import { AdminPage } from './admin/AdminPage'
 import { useAdminPosts } from './admin/useAdminPosts'
 import { useAdminQueues } from './admin/useAdminQueues'
 import { useComments } from './comments/useComments'
-import { canOpenIncident, canOpenOriginal, canRequestAnalysis, canReview, canShareSounds } from './permissions'
+import { canCheckBlurring, canOpenIncident, canOpenOriginal, canRequestAnalysis, canReview, canShareSounds } from './permissions'
 import { EYEBROW, SCREEN } from './ui'
 
 // Videos per feed page; Load more fetches the next page of the same size.
@@ -1103,6 +1104,21 @@ function AppContent() {
                   onBack={() => setActivePage('detail')}
                 />
               )
+            : activePage === 'blurring' && canCheckBlurring(currentVideo, user?.id)
+              ? (
+                <BlurReviewPage
+                  videoId={currentVideo.id}
+                  videoTitle={currentVideo.title}
+                  isPrivate={currentVideo.visibility === 'private'}
+                  apiBase={API_BASE}
+                  authFetch={authFetch}
+                  onBack={() => {
+                    setActivePage('detail')
+                    // The copy may be approved or gone by now, and its address with it.
+                    loadVideoDetail(currentVideo.id, { skipViewCount: true })
+                  }}
+                />
+              )
               : (
                 <VideoDetailPage
                   video={currentVideo}
@@ -1113,6 +1129,8 @@ function AppContent() {
                   onBackToFeed={() => setActivePage('feed')}
                   onOpenIncident={() => setActivePage('incident')}
                   canOpenIncident={canOpenIncident(currentVideo, user?.id, isAdmin)}
+                  onCheckBlurring={() => setActivePage('blurring')}
+                  canCheckBlurring={canCheckBlurring(currentVideo, user?.id)}
                   onOpenOriginal={(id) => openOriginal(id)}
                   canOpenOriginal={canOpenOriginal(currentVideo, user?.id, isAdmin)}
                   originalError={originalErrorByPostId[currentVideo?.id]}
