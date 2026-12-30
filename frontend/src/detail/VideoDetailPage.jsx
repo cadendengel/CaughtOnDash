@@ -123,7 +123,7 @@ export function VideoDetailPage({
     // widest content, such as a one-word title, and pushes the page sideways.
     <section className={`${PAGE_CONTENT} grid-cols-1 video-detail-page mx-auto mt-6 max-w-[900px] px-4 max-[640px]:px-3`}>
       <div className={PAGE_HEADING}>
-        <div className="grid gap-0.5 mb-2">
+        <div className="grid gap-0.5 mb-2 wrap-anywhere">
           <span className={AUTHOR_NAME}>{getDisplayName(video)}</span>
           <span className={AUTHOR_HANDLE}>@{getHandle(video)}</span>
         </div>

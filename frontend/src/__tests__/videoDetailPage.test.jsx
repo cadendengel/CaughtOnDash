@@ -237,6 +237,16 @@ describe('VideoDetailPage', () => {
     expect(screen.getByText(description).classList.contains('wrap-anywhere')).toBe(true)
   })
 
+  it('lets an author name and handle of one long word wrap', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    renderPage({ video: { ...playable, display_name: name, username: name } })
+    // Both lines inherit the wrapping from the author block.
+    for (const text of [name, `@${name}`]) {
+      expect(screen.getByText((_, node) => node.tagName === 'SPAN' && node.textContent === text)
+        .closest('.wrap-anywhere')).toBeTruthy()
+    }
+  })
+
   it('renders comments through CommentNode and wires the comment form', () => {
     const comments = fakeComments({
       commentsByPostId: { v1: [{ id: 'c1', text: 'Great dashcam', username: 'alice', likes_count: 0 }] },
