@@ -647,6 +647,19 @@ to `~/datasets/nina`, then `fetch` (audio from YouTube via yt-dlp, which needs
 Node or another JavaScript runtime), `measure`, `score`. The audio is YouTube
 content: keep it local. Results for both are in `eval/RESULTS.md`.
 
+`eval/road_signs.py` measures `signs.py`, which reads route numbers and town
+names from road signs and names the state they point to. The analysis does not
+use it; the numbers are in `eval/RESULTS.md`. Install `requirements-signs.txt` as
+its first lines say, and put the sources and the clips in `~/datasets/signs` as
+the top of the script describes. Then run `build-list`, `measure` and `score`.
+One reader needs up to 1.5 GB of memory. The clips, the hand-made sign list and
+the readings stay on the PC; the script prints numbers only.
+
+Sources: town names from [GeoNames](https://www.geonames.org/) (CC BY 4.0) and
+roads from the US Census Bureau's TIGER/Line files (free to use; the Bureau asks
+to be named). The text reader is [RapidOCR](https://github.com/RapidAI/RapidOCR)
+with the PP-OCRv6 small models (both Apache-2.0) on onnxruntime (MIT).
+
 `eval/golden.py measure` and `score` score the whole moment output against our own labelled clips,
 which is the only way to judge a model such as BADAS that was trained on Nexar.
 `measure` runs `analyze.py` on every clip as the worker does and caches the

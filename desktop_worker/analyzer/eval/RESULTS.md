@@ -131,3 +131,50 @@ All four collisions are in drives with sound, and the ordinary rate with sound r
 
 Held out: never tune thresholds on this set.
 [//]: # (golden:end)
+
+# Road signs and the likely state (2026-12-29)
+
+`signs.py` read route numbers and town names from road signs, and named a state
+when they pointed to one clearly. **The bar was missed, so nothing was added to
+the analysis or the report page.** The bar: the right state in at least 9 of 10
+clips that get one, judged on at least 10 such clips from at least four states.
+
+Reproduce with `python eval/road_signs.py score` (`--set tune` for the first row).
+All clips are openly licensed drives whose place is known. The rule was settled on
+the tuning clips and committed before the reader saw a new one.
+
+| clips | read | state given | right | wrong | no state named |
+|---|---|---|---|---|---|
+| tuning, 22 | 17 | 3 | 3 | 0 | 14 |
+| **new, 39** | **27** | **7** | **7** | **0** | **20** |
+
+The seven right answers are in four states.
+
+| signs a person can read (the 27 new clips read) | read right | missed | kept text on no listed sign |
+|---|---|---|---|
+| 183 | 66 | 117 | 24 |
+
+A sign is right when something on it was kept, and missed when nothing was. "Kept
+text on no listed sign" counts each kept route or town that is on no sign of the
+hand-made list near that time.
+
+## Reading
+
+- The state was never wrong, but it was rarely given: 7 of 27 new clips.
+  The bar needs 10.
+- With every listed sign read perfectly the rule names a state in only 17 of the 39
+  (all right). The 12 clips left are not among those 17.
+- 12 of the 39 new clips (and 5 tuning clips) were not read for lack of time. They were put last
+  because of the hand-made list, not because of anything the reader had found.
+- Most drives have too few signs. Signs are also missed because each must be read
+  in two samples, one second apart, and because small shields stay unreadable.
+- Shop names and parts of street names that are also the name of a town somewhere
+  are the main source of wrong text.
+- One 300 s clip took 75 to 270 s on the processor, two or three at a time on a
+  shared PC. Some clips were read on the graphics card instead (same model), which
+  took about 85 s.
+- The sign list was made by Claude agents from one frame every two seconds, with
+  closer looks at single frames, without seeing what the reader had found. No
+  person has checked it.
+- Tried on Python 3.11 with opencv-python 5.1.0.95 and numpy 2.4.0, not the versions
+  pinned for the analyzer.
