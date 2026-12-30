@@ -721,6 +721,25 @@ roads from the US Census Bureau's TIGER/Line files (free to use; the Bureau asks
 to be named). The text reader is [RapidOCR](https://github.com/RapidAI/RapidOCR)
 with the PP-OCRv6 small models (both Apache-2.0) on onnxruntime (MIT).
 
+`eval/blur_trial.py` measures `blur_areas.py`, which finds faces and license
+plates in a clip and writes them as timed areas. The analysis does not use it;
+the numbers are in `eval/RESULTS.md`. Make a virtualenv of its own and install
+`requirements-blur.txt` as its first lines say. Download the two models by hand
+into one folder outside the repo, under these names, and check their SHA-256:
+
+| File | From | SHA-256 | License |
+|---|---|---|---|
+| `centerface_bnmerged.onnx` | [Star-Clouds/CenterFace](https://github.com/Star-Clouds/CenterFace), `models/onnx/` at commit `b82ec0c4844e89fd5a0305986aed9bdf33c72585` | `09189deaaf8646c5c51a68447e3c744ea1e211798155d4728c20507b9f5aefbc` | MIT |
+| `plate_tinylens.onnx` | [tinylens/license-plate-detector-base](https://huggingface.co/tinylens/license-plate-detector-base), `onnx/model.onnx` at revision `ed709402b28728add4d6a39d64850ad4ba4b4865` | `7d39a2fb552c5c36f61af8c8618a74a77ea058dca48b38612d784389e1fd50e0` | Apache-2.0 |
+
+```bash
+python blur_areas.py clip.mp4 --models ~/datasets/blur/models --output areas.json \
+    --cuda-libraries C:/path/to/torch/lib
+```
+
+It reads the clip and never writes to it. The trial's steps and files are at the
+top of `eval/blur_trial.py`; its pictures and marks stay in `~/datasets/blur`.
+
 `eval/golden.py measure` and `score` score the whole moment output against our own labelled clips,
 which is the only way to judge a model such as BADAS that was trained on Nexar.
 `measure` runs `analyze.py` on every clip as the worker does and caches the
