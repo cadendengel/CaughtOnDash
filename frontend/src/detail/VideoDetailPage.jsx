@@ -157,10 +157,10 @@ export function VideoDetailPage({
 
       <div className={`${VIDEO_META} mt-4`}>
         <span>{video.duration_seconds ? `${video.duration_seconds}s` : 'Duration unavailable'}</span>
-        <span>{video.views} views</span>
-        <span>{video.likes_count || 0} likes</span>
-        <span>{video.comments_count || 0} comments</span>
-        <span>{video.shares_count || 0} shares</span>
+        <span>{video.views} view{video.views === 1 ? '' : 's'}</span>
+        <span>{video.likes_count || 0} like{video.likes_count === 1 ? '' : 's'}</span>
+        <span>{video.comments_count || 0} comment{video.comments_count === 1 ? '' : 's'}</span>
+        <span>{video.shares_count || 0} share{video.shares_count === 1 ? '' : 's'}</span>
       </div>
 
       <div className={ACTION_ROW}>
