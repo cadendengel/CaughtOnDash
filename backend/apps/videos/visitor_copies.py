@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
+import re
 import uuid
 from datetime import timedelta
 
@@ -34,7 +36,7 @@ from apps.videos.media import (
     own_public_path,
     relocate_media,
 )
-from apps.videos.models import Video
+from apps.videos.models import BlurAreas, Video
 
 logger = logging.getLogger(__name__)
 
@@ -46,16 +48,26 @@ RETRY_AFTER = timedelta(minutes=10)
 MAX_ATTEMPTS = 3
 MAX_STILL_BYTES = 5 * 1024 * 1024
 MAX_ERROR_LENGTH = 1000
+MAX_AREAS = 20_000
+MAX_FRAME_SIDE = 65_535
+AREA_KINDS = ('face', 'plate', 'other')
+
+_COPY_NAME = re.compile(r'/copy-([0-9a-f]{32})\.mp4$')
 
 _FILE_FIELDS = [
     'original_object_path', 'original_poster_path', 'media_bucket', 'video_object_path',
     'poster_object_path', 'playback_url', 'thumbnail_url',
 ]
+_REVIEW_FIELDS = ['copy_approved_at', 'blur_version']
 _COPY_FIELDS = ['copy_status', 'copy_claimed_by', 'copy_claimed_at', 'copy_attempts', 'copy_error']
 
 
 class CopyRefused(Exception):
-    """The worker's request does not fit the video's state or the file it sent."""
+    """The request does not fit the video's state or the file that was sent."""
+
+
+class AreasInvalid(ValueError):
+    """The list of areas to blur is not in the format of analyzer/blur_areas.py."""
 
 
 def _set_state(video, status: str) -> None:
@@ -83,13 +95,12 @@ def _visitors_bucket(video, visibility: str | None = None) -> str:
     return 'public' if (visibility or video.visibility) == 'public' and not held_back(video) else PRIVATE
 
 
-def set_original(video, video_path: str, poster_path: str) -> list[str]:
-    """Record a newly uploaded file as the original, and ask for a copy if visitors may see it.
+def _drop_visitor_files(video) -> list[str]:
+    """Forget the visitor's files without saving, and note them for remove_replaced.
 
-    Sets the fields without saving; UPLOAD_FIELDS names them. What visitors
-    were sent until now shows the replaced file, so remove_replaced deletes it
-    once the row is saved: the public objects are kept on the row until they
-    are gone, the private ones are returned.
+    The public objects are kept on the row (replaced_public_paths) until they
+    are gone, the private ones are returned. Call it before the original's
+    paths or copy_status change: leftover_public_paths reads them.
     """
     public = [
         path for path in (own_public_path(video.playback_url), own_public_path(video.thumbnail_url)) if path
@@ -99,9 +110,20 @@ def set_original(video, video_path: str, poster_path: str) -> list[str]:
     if video.original_object_path and is_private_media(video):
         private = [path for path in (video.video_object_path, video.poster_object_path) if path]
     video.replaced_public_paths = list(dict.fromkeys(public)) or None
+    _reset_visitor_files(video)
+    return private
+
+
+def set_original(video, video_path: str, poster_path: str) -> list[str]:
+    """Record a newly uploaded file as the original, and ask for a copy if visitors may see it.
+
+    Sets the fields without saving; UPLOAD_FIELDS names them. What visitors
+    were sent until now shows the replaced file, so remove_replaced deletes it
+    once the row is saved, given what this returns.
+    """
+    private = _drop_visitor_files(video)
     video.original_object_path = video_path
     video.original_poster_path = poster_path
-    _reset_visitor_files(video)
     video.media_bucket = _visitors_bucket(video)
     _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
     return private
@@ -300,10 +322,10 @@ def _delete_quietly(paths: list[str], private: bool) -> bool:
 
 
 def remove_replaced(video, private: list[str]) -> None:
-    """Delete what a new upload replaced, given what set_original returned.
+    """Delete what a new upload or new areas replaced, given what _drop_visitor_files returned.
 
-    The new upload stands if this fails: queue_visitor_copies --apply tries
-    the public files again.
+    The change stands if this fails: queue_visitor_copies --apply tries the
+    public files again.
     """
     if leftover_public_paths(video):
         remove_old_public_files(video)
@@ -407,6 +429,130 @@ def accept_copy(video_id, worker_id: str, copy: bytes, still: bytes, sha256: str
     if old_public:
         remove_old_public_files(video)
     return video.copy_status
+
+
+def _number(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise AreasInvalid('Times and boxes must be numbers.')
+    try:
+        value = float(value)
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value):
+        raise AreasInvalid('Times and boxes must be finite numbers.')
+    return value
+
+
+def validate_areas(width, height, areas) -> dict:
+    """{'width', 'height', 'areas'} as analyzer/blur_areas.py writes them; AreasInvalid otherwise.
+
+    Rounded as the analyzer does, then checked, so an area that rounding
+    empties is refused and not stored. Unknown keys are dropped.
+    """
+    for side in (width, height):
+        if isinstance(side, bool) or not isinstance(side, int) or not 0 < side <= MAX_FRAME_SIDE:
+            raise AreasInvalid(f'width and height must be whole numbers from 1 to {MAX_FRAME_SIDE}.')
+    if not isinstance(areas, list) or len(areas) > MAX_AREAS:
+        raise AreasInvalid(f'areas must be a list of at most {MAX_AREAS} areas.')
+    clean = []
+    for area in areas:
+        if not isinstance(area, dict):
+            raise AreasInvalid('Each area must be an object.')
+        box = area.get('box')
+        if not isinstance(box, list) or len(box) != 4:
+            raise AreasInvalid('box must be [x1, y1, x2, y2].')
+        start, end = (round(_number(area.get(name)), 3) for name in ('start', 'end'))
+        x1, y1, x2, y2 = box = [round(_number(value), 1) for value in box]
+        if not 0 <= start < end:
+            raise AreasInvalid('An area must start at 0 or later and end after it starts.')
+        if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+            raise AreasInvalid('A box must have a size and lie inside the frame.')
+        if area.get('kind') not in AREA_KINDS:
+            raise AreasInvalid(f"kind must be one of {', '.join(AREA_KINDS)}.")
+        clean.append({'start': start, 'end': end, 'box': box, 'kind': area['kind']})
+    return {'width': width, 'height': height, 'areas': clean}
+
+
+def stored_areas(video) -> dict | None:
+    """{'width', 'height', 'areas'} of the clip, or None when they were never set."""
+    return BlurAreas.objects.filter(video=video).values('width', 'height', 'areas').first()
+
+
+def copy_id(video) -> str:
+    """Names one finished copy: new for each copy, and the same in either bucket. '' without one."""
+    match = _COPY_NAME.search(video.video_object_path or '')
+    return match.group(1) if match and video.original_object_path else ''
+
+
+def review_state(video) -> str:
+    """What the owner can do about the copy: none, preparing, failed, to_approve or approved."""
+    if copy_id(video):
+        if video.copy_approved_at:
+            return 'approved'
+        # One published before approval was required waits for move_private_media.
+        return 'to_approve' if is_private_media(video) else 'preparing'
+    if video.copy_status == 'failed':
+        return 'failed'
+    return 'preparing' if video.copy_status in ('pending', 'processing') else 'none'
+
+
+def _reviewed(video_id) -> Video:
+    """The clip, locked, for a change its owner asks for; CopyRefused when it is gone."""
+    video = Video.objects.select_for_update().filter(
+        id=video_id, deleted_at__isnull=True, status='ready').first()
+    if video is None:
+        raise CopyRefused('The video is no longer there.')
+    return video
+
+
+def change_areas(video_id, version: int, areas: dict) -> Video:
+    """Store what validate_areas returned, withdraw the approval and ask for a new copy.
+
+    `version` is the blur_version the owner saw: another one is refused, so an
+    old page cannot undo a newer change. The same areas again change nothing.
+    """
+    private: list[str] = []
+    with transaction.atomic():
+        video = _reviewed(video_id)
+        if version != video.blur_version:
+            raise CopyRefused('The areas or the file changed meanwhile. Load them again.')
+        if areas == stored_areas(video):
+            return video
+        if not video.original_object_path and not shows_old_original(video):
+            raise CopyRefused('The video is not in our storage.')
+        BlurAreas.objects.update_or_create(video=video, defaults=areas)
+        video.blur_version += 1
+        video.copy_approved_at = None
+        # The visitor fields of a clip from before copies existed name its original: keep them.
+        if video.original_object_path:
+            private = _drop_visitor_files(video)
+            video.media_bucket = _visitors_bucket(video)
+        _set_state(video, 'pending' if video.visibility in VISITOR_VISIBILITIES else '')
+        video.save(update_fields=[*UPLOAD_FIELDS, *_REVIEW_FIELDS, 'updated_at'])
+    remove_replaced(video, private)
+    return video
+
+
+def approve_copy(video_id, wanted_copy_id: str) -> Video:
+    """Show visitors the draft with this id. Any other copy is refused.
+
+    An error from storage changes nothing.
+    """
+    with transaction.atomic():
+        video = _reviewed(video_id)
+        if not wanted_copy_id or wanted_copy_id != copy_id(video):
+            raise CopyRefused('This copy was replaced. Look at the new one first.')
+        if video.copy_approved_at:
+            return video
+        if not is_private_media(video):
+            raise CopyRefused('This copy cannot be approved yet.')
+        # Saved first: relocate_media publishes only an approved copy, and if it
+        # raises, this is rolled back too.
+        video.copy_approved_at = timezone.now()
+        video.save(update_fields=['copy_approved_at', 'updated_at'])
+        if _visitors_bucket(video) == 'public':
+            relocate_media(video, to_private=False)
+    return video
 
 
 def with_old_public_files():

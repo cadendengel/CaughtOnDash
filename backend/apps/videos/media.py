@@ -154,6 +154,12 @@ def media_urls(row, *, original: bool = False) -> dict:
     return media_urls_for_many([row], original=original)[str(_field(row, 'id'))]
 
 
+def draft_urls(video) -> dict:
+    """Signed links to a copy in the private bucket, approved or not: only for the clip's owner."""
+    paths = (_field(video, 'video_object_path') or '', _field(video, 'poster_object_path') or '')
+    return _signed_urls([('draft', paths)])['draft']
+
+
 def own_public_path(url: str) -> str:
     """The object path of `url` if it is in this project's public bucket, else ''."""
     base = (storage.SUPABASE_URL or '').rstrip('/')

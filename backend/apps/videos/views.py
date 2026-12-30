@@ -5,6 +5,7 @@ from uuid import UUID
 
 from django.views.decorators.csrf import csrf_exempt
 
+from django.core.exceptions import RequestDataTooBig
 from django.http import JsonResponse
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Prefetch
@@ -49,8 +50,21 @@ from apps.incidents.models import EvidenceRecord
 from apps.incidents.services import record_upload, sounds_for
 from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_private_bytes
 from apps.videos.cleanup import delete_video_storage
-from apps.videos.media import media_urls
-from apps.videos.visitor_copies import UPLOAD_FIELDS, remove_replaced, set_original, set_visibility
+from apps.videos.media import draft_urls, media_urls
+from apps.videos.visitor_copies import (
+    UPLOAD_FIELDS,
+    AreasInvalid,
+    CopyRefused,
+    approve_copy,
+    change_areas,
+    copy_id,
+    remove_replaced,
+    review_state,
+    set_original,
+    set_visibility,
+    stored_areas,
+    validate_areas,
+)
 from apps.videos.worker_services import decide_approval, open_analysis_run, request_analysis
 
 
@@ -492,6 +506,105 @@ def video_original_view(request, video_id):
     response = JsonResponse(response_envelope('video-original', {'url': url}), status=200)
     response['Cache-Control'] = 'no-store'
     return response
+
+
+def _video_to_review(request, video_id) -> Video | None:
+    """The clip if the caller owns it and approval is required, else None. Admins do not count."""
+    if not settings.REQUIRE_COPY_APPROVAL:
+        return None
+    video = Video.objects.filter(id=video_id, deleted_at__isnull=True, status='ready').first()
+    if video is None or not _is_owner(resolve_current_clerk_user_id(request), video.owner_clerk_user_id):
+        return None
+    return video
+
+
+def _copy_review_response(video, *, changed: bool = False) -> JsonResponse:
+    """The copy, its areas and its links. A copy that cannot be opened answers 502.
+
+    Not after a change (changed=True): that one was saved, so it is reported,
+    with empty links.
+    """
+    state = review_state(video)
+    urls = {'playback_url': '', 'thumbnail_url': ''}
+    if state == 'to_approve':
+        urls = draft_urls(video)
+    elif state == 'approved':
+        urls = media_urls(video)
+    if state in ('to_approve', 'approved') and not urls['playback_url'] and not changed:
+        return JsonResponse({'detail': 'Could not open the copy. Please try again later.'}, status=502)
+    response = JsonResponse(response_envelope('video-copy-review', {'copy_review': {
+        'state': state,
+        'version': video.blur_version,
+        'copy_id': copy_id(video) if state in ('to_approve', 'approved') else '',
+        # All null while the areas were never set; an empty list blurs nothing.
+        **(stored_areas(video) or {'width': None, 'height': None, 'areas': None}),
+        'approved_at': video.copy_approved_at.isoformat() if video.copy_approved_at else None,
+        **urls,
+    }}), status=200)
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+def _review_body(request) -> dict | JsonResponse:
+    try:
+        return parse_json_request_strict(request)
+    except MalformedJSON as exc:
+        return JsonResponse({'detail': str(exc)}, status=400)
+    except RequestDataTooBig:
+        return JsonResponse({'detail': 'The request is too large.'}, status=413)
+
+
+@csrf_exempt
+def video_copy_review_view(request, video_id):
+    # GET /api/videos/<video_id>/copy-review/ - the copy waiting for the owner, and the areas it blurs.
+    # PUT - change the areas: withdraws the approval and asks for a new copy.
+    if request.method not in ('GET', 'PUT'):
+        return _method_not_allowed('GET', 'PUT')
+    video = _video_to_review(request, video_id)
+    if video is None:
+        return JsonResponse({'detail': 'Video not found.'}, status=404)
+    if request.method == 'GET':
+        return _copy_review_response(video)
+
+    payload = _review_body(request)
+    if isinstance(payload, JsonResponse):
+        return payload
+    version = payload.get('version')
+    if isinstance(version, bool) or not isinstance(version, int):
+        return JsonResponse({'detail': 'version must be a whole number.'}, status=400)
+    try:
+        areas = validate_areas(payload.get('width'), payload.get('height'), payload.get('areas'))
+        video = change_areas(video.id, version, areas)
+    except AreasInvalid as exc:
+        return JsonResponse({'detail': str(exc)}, status=400)
+    except CopyRefused as exc:
+        return JsonResponse({'detail': str(exc)}, status=409)
+    return _copy_review_response(video, changed=True)
+
+
+@csrf_exempt
+def video_copy_approve_view(request, video_id):
+    # POST /api/videos/<video_id>/copy-review/approve/ - show visitors the copy the owner looked at.
+    if request.method != 'POST':
+        return _method_not_allowed('POST')
+    video = _video_to_review(request, video_id)
+    if video is None:
+        return JsonResponse({'detail': 'Video not found.'}, status=404)
+
+    payload = _review_body(request)
+    if isinstance(payload, JsonResponse):
+        return payload
+    wanted = payload.get('copy_id')
+    if not isinstance(wanted, str) or not wanted:
+        return JsonResponse({'detail': 'copy_id is required.'}, status=400)
+    try:
+        video = approve_copy(video.id, wanted)
+    except CopyRefused as exc:
+        return JsonResponse({'detail': str(exc)}, status=409)
+    except Exception:
+        logger.exception('Publishing the approved copy of video %s failed', video_id)
+        return JsonResponse({'detail': 'Could not publish the copy; it is not approved.'}, status=502)
+    return _copy_review_response(video, changed=True)
 
 
 def video_status_view(request, video_id):
