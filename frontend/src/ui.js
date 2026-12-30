@@ -72,14 +72,14 @@ export const COMMENT_STYLES = {
   detail: {
     card: 'mb-2 rounded-panel border border-ink/5 border-t-ink/10 bg-ink/[0.03] px-4 py-3',
     head: 'flex items-center justify-between gap-2',
-    authorBlock: 'flex items-baseline gap-2',
+    authorBlock: 'flex min-w-0 flex-wrap items-baseline gap-x-2 wrap-anywhere',
     name: 'text-[0.94rem] font-semibold text-ink',
     handle: 'text-[0.9rem] text-muted',
   },
   admin: {
     card: 'rounded-panel border border-ink/5 bg-ink/[0.03] p-4',
     head: 'flex items-start justify-between gap-2',
-    authorBlock: 'grid gap-0.5',
+    authorBlock: 'grid min-w-0 gap-0.5 wrap-anywhere',
     name: 'text-[0.94rem] font-bold text-ink',
     handle: 'text-[0.82rem] text-muted',
   },

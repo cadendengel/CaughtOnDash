@@ -205,6 +205,40 @@ player needs, its length must match the video's within 0.5 s, and it must fit
 the storage limit (`--max-bytes`, 50 MB). Otherwise the step fails and nothing
 is published. Text burned into the picture stays.
 
+With one of these it is also blurred, and so is the still:
+
+```bash
+# the areas in a list, in the format blur_areas.py writes
+python visitor_copy.py clip.mp4 --output copy.mp4 --poster copy.jpg --areas areas.json
+# find faces and plates, write them to the file and blur them
+python visitor_copy.py clip.mp4 --output copy.mp4 --poster copy.jpg --find-areas areas.json \
+    --blur-python /path/to/blur-venv/python --blur-models ~/datasets/blur/models \
+    --cuda-libraries C:/path/to/torch/lib
+```
+
+An area is blurred up to 0.1 s longer on each side and up to a few pixels wider
+than listed. A list that is damaged, a finder that fails or a blur that cannot be
+drawn ends the step without a copy. Exit code 5 means that the blur tool is
+missing. The video itself is only read.
+
+### The blur tool
+
+Only `--find-areas` needs it, and it needs an NVIDIA GPU:
+
+1. Make a virtualenv of its own and install `requirements-blur.txt` as its first
+   lines say.
+2. Download the two models by hand into one folder outside the repo, under these
+   names, and check their SHA-256:
+
+   | File | From | SHA-256 | License |
+   |---|---|---|---|
+   | `centerface_bnmerged.onnx` | [Star-Clouds/CenterFace](https://github.com/Star-Clouds/CenterFace), `models/onnx/` at commit `b82ec0c4844e89fd5a0305986aed9bdf33c72585` | `09189deaaf8646c5c51a68447e3c744ea1e211798155d4728c20507b9f5aefbc` | MIT |
+   | `plate_tinylens.onnx` | [tinylens/license-plate-detector-base](https://huggingface.co/tinylens/license-plate-detector-base), `onnx/model.onnx` at revision `ed709402b28728add4d6a39d64850ad4ba4b4865` | `7d39a2fb552c5c36f61af8c8618a74a77ea058dca48b38612d784389e1fd50e0` | Apache-2.0 |
+
+3. Try it on a clip with the second command above.
+4. For the worker, set `BlurPython`, `BlurModels` and `BlurCudaLibraries` in
+   `appsettings.json`, then restart it and connect.
+
 It is not part of `analyze.py`: a clip gets its copy whether or not it is
 analyzed. Later changes to what visitors see or hear belong here, in
 `PICTURE_FILTERS` and `SOUND_FILTERS`.
@@ -753,15 +787,9 @@ to be named). The text reader is [RapidOCR](https://github.com/RapidAI/RapidOCR)
 with the PP-OCRv6 small models (both Apache-2.0) on onnxruntime (MIT).
 
 `eval/blur_trial.py` measures `blur_areas.py`, which finds faces and license
-plates in a clip and writes them as timed areas. The analysis does not use it;
-the numbers are in `eval/RESULTS.md`. Make a virtualenv of its own and install
-`requirements-blur.txt` as its first lines say. Download the two models by hand
-into one folder outside the repo, under these names, and check their SHA-256:
-
-| File | From | SHA-256 | License |
-|---|---|---|---|
-| `centerface_bnmerged.onnx` | [Star-Clouds/CenterFace](https://github.com/Star-Clouds/CenterFace), `models/onnx/` at commit `b82ec0c4844e89fd5a0305986aed9bdf33c72585` | `09189deaaf8646c5c51a68447e3c744ea1e211798155d4728c20507b9f5aefbc` | MIT |
-| `plate_tinylens.onnx` | [tinylens/license-plate-detector-base](https://huggingface.co/tinylens/license-plate-detector-base), `onnx/model.onnx` at revision `ed709402b28728add4d6a39d64850ad4ba4b4865` | `7d39a2fb552c5c36f61af8c8618a74a77ea058dca48b38612d784389e1fd50e0` | Apache-2.0 |
+plates in a clip and writes them as timed areas. The visitor's copy uses it, the
+analysis does not; the numbers are in `eval/RESULTS.md`. Set it up as
+[The blur tool](#the-blur-tool) says:
 
 ```bash
 python blur_areas.py clip.mp4 --models ~/datasets/blur/models --output areas.json \

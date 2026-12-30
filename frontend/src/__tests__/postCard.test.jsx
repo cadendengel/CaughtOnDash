@@ -84,6 +84,16 @@ describe('PostCard', () => {
     expect(screen.getByText(name).parentElement.nextElementSibling.className.split(' ')).toContain('shrink-0')
   })
 
+  it('lets a long one-word author name and handle wrap inside the card', () => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    renderCard({ ...fullPost, display_name: name, username: name })
+    const block = screen.getByText(name).parentElement
+    expect(screen.getByText(`@${name}`).parentElement).toBe(block)
+    expect(block.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'wrap-anywhere']))
+    // On a wide screen the header is a row: the time must not be squeezed.
+    expect(block.nextElementSibling.className.split(' ')).toContain('shrink-0')
+  })
+
   it('opens the detail from the title and the Comment button', () => {
     const { callbacks } = renderCard(fullPost)
     fireEvent.click(screen.getByRole('button', { name: 'Red light runner' }))

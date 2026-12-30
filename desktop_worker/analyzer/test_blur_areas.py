@@ -14,6 +14,7 @@ from unittest import mock
 import numpy as np
 
 import blur_areas
+import visitor_copy
 from clip_making import write_clip
 
 
@@ -155,6 +156,18 @@ class ScriptTests(unittest.TestCase):
     def test_missing_models_are_named(self):
         with self.assertRaisesRegex(RuntimeError, 'centerface_bnmerged.onnx is not in the models folder'):
             blur_areas.Finder(self.folder)
+
+    def test_what_is_missing_for_every_clip_has_its_own_exit_code(self):
+        output = self.folder / 'areas.json'
+        command = [str(self.clip), '--models', str(self.folder), '--output', str(output)]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(blur_areas.main(command), blur_areas.EXIT_NOT_INSTALLED)
+            for name in (blur_areas.FACE_MODEL, blur_areas.PLATE_MODEL):
+                (self.folder / name).touch()
+            with mock.patch.dict(sys.modules, {'onnxruntime': None}):
+                self.assertEqual(blur_areas.main(command), blur_areas.EXIT_NOT_INSTALLED)
+        self.assertEqual(visitor_copy.FINDER_EXIT_NOT_INSTALLED, blur_areas.EXIT_NOT_INSTALLED)
+        self.assertFalse(output.exists())
 
     def test_importing_it_loads_no_model_library(self):
         import subprocess

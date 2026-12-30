@@ -100,6 +100,33 @@ describe('CommentNode', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).toBe(null)
   })
 
+  // jsdom does no layout, so this checks the classes that let long words break.
+  it.each([
+    ['video page', false],
+    ['admin list', true],
+  ])('wraps a long one-word author and text on the %s', (_, showAdminActions) => {
+    const name = `Night_drive_${'x'.repeat(90)}`
+    const author = { username: name, display_name: name }
+    const comment = {
+      id: 'c1',
+      text: 'a'.repeat(102),
+      ...author,
+      replies: [{ id: 'r1', text: 'b'.repeat(102), ...author }],
+    }
+    render(
+      <CommentNode comment={comment} videoId="v1" showAdminActions={showAdminActions} comments={fakeComments()} now={NOW} />,
+    )
+    const names = screen.getAllByText(name)
+    expect(names).toHaveLength(2)
+    for (const element of names) {
+      expect(element.parentElement.classList.contains('wrap-anywhere')).toBe(true)
+      expect(element.parentElement.classList.contains('min-w-0')).toBe(true)
+    }
+    for (const text of [comment.text, comment.replies[0].text]) {
+      expect(screen.getByText(text).classList.contains('wrap-anywhere')).toBe(true)
+    }
+  })
+
   it('wires Like, Reply and the open composer to the hook', () => {
     const comments = fakeComments({
       replyComposerOpenByCommentId: { c1: true },

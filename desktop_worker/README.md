@@ -93,9 +93,16 @@ token:
   "PythonExecutable": "/absolute/path/to/analyzer/.venv/bin/python",
   "AnalyzerScriptPath": "/absolute/path/to/analyzer/analyze.py",
   "AnalyzerTimeoutSeconds": 900,
-  "RequireRiskModel": true
+  "RequireRiskModel": true,
+  "BlurPython": "/absolute/path/to/the/blur/venv/python",
+  "BlurModels": "/absolute/path/to/the/two/models",
+  "BlurCudaLibraries": "/absolute/path/to/torch/lib"
 }
 ```
+
+The three `Blur` settings are needed only once the backend's `REQUIRE_COPY_APPROVAL`
+is on; see [The visitor's copy](#the-visitors-copy). `BlurCudaLibraries` can be left
+out when CUDA 13's libraries are on `PATH`.
 
 `"Analyzer": "placeholder"` skips Python entirely and returns stub results —
 useful for exercising the queue on a host with no Python environment. It is the
@@ -209,17 +216,26 @@ clip is tried again after 10 minutes, three times in all; a claim that is never
 finished is given out again after 30 minutes. A new clip whose copy failed stays
 hidden from visitors and its owner can still open the original.
 
-The backend can hold areas to blur for a clip (faces and plates). This worker does
-not draw them yet; the fields are there for the one that will:
+Faces, plates and what the owner marked are blurred in the copy and its still:
 
-- The claim then has `areas` (`{"width", "height", "areas": [{"start", "end", "box", "kind"}]}`,
+- The claim has `areas` (`{"width", "height", "areas": [{"start", "end", "box", "kind"}]}`,
   or null when they were never set) and `areas_version`. Both are missing while the
-  backend's `REQUIRE_COPY_APPROVAL` is off and the clip has no areas.
-- Send `areas_version` back with the copy. When areas are stored, a copy without it or
-  with an older one is refused with 409.
-- For a clip without stored areas, `areas` may be sent with the copy: the output of
-  `analyzer/blur_areas.py` that was blurred, at most 20,000 areas. It is ignored while
-  `REQUIRE_COPY_APPROVAL` is off.
+  backend's `REQUIRE_COPY_APPROVAL` is off and the clip has no areas; such a copy is not
+  blurred.
+- With a list, also an empty one, exactly that list is blurred and nothing is looked
+  for, so an area the owner removed stays removed. This needs no blur tool.
+- With `areas` null the worker looks for faces and plates, blurs them and sends the list
+  as `areas` with the copy, at most 20,000 areas. This needs the blur tool.
+- `areas_version` goes back with the copy. When areas are stored, a copy without it or
+  with an older one is refused with 409, and the clip is tried again with the new list.
+
+The blur tool is a second Python with two models and needs an NVIDIA GPU. Set it up as
+[`analyzer/README.md`](analyzer/README.md#the-blur-tool) says and name it in
+`appsettings.json` (`BlurPython`, `BlurModels`, `BlurCudaLibraries`). When it is needed
+and missing, that one clip is reported as failed, the log says `No more copies for
+visitors until the blur tool is set up`, and the worker makes no copies, also not of
+other clips, until it is restarted and connected again. Analysis goes on as usual. A copy that
+could not be blurred is never sent.
 
 It needs `"Analyzer": "python"` and the packages in `analyzer/requirements.txt`,
 which bring their own ffmpeg. Without them the log says `Not making copies for

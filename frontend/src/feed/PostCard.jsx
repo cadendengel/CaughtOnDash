@@ -37,7 +37,7 @@ export function PostCard({
   return (
     <article className={`${CARD} overflow-hidden p-5 max-[640px]:p-5`}>
       <div className="flex items-start justify-between gap-2 pb-0.5 max-[640px]:flex-col max-[640px]:gap-3">
-        <div className="grid gap-0.5 wrap-anywhere">
+        <div className="grid min-w-0 gap-0.5 wrap-anywhere">
           <span className={AUTHOR_NAME}>{getDisplayName(post)}</span>
           <span className={AUTHOR_HANDLE}>@{getHandle(post)}</span>
         </div>
