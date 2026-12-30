@@ -72,6 +72,9 @@ SOUND_FILTERS = ['aresample=async=1:first_pts=0']
 # are 10 ms.
 MUTE_FRAME_SECONDS = 0.01
 MUTE_FRAMES = ['aresample=48000', 'asetnsamples=n=480:p=0']
+# ffmpeg refuses an expression that adds up more than 100 terms, so a long list
+# of parts is spread over several filters.
+MUTE_PARTS_PER_FILTER = 50
 # AAC smears a sound a little into the silence beside it.
 MUTE_EDGE_SECONDS = 0.05
 MUTE_MAX_LEVEL = 0.001
@@ -186,8 +189,10 @@ def read_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> array:
 def _mute_filters(muted: list) -> list[str]:
     if not muted:
         return []
-    inside = '+'.join(f'between(t,{start - MUTE_FRAME_SECONDS:.3f},{end:.3f})' for start, end in muted)
-    return [*MUTE_FRAMES, f"volume=0:enable='{inside}'"]
+    inside = [f'between(t,{start - MUTE_FRAME_SECONDS:.3f},{end:.3f})' for start, end in muted]
+    return [*MUTE_FRAMES, *(
+        f"volume=0:enable='{'+'.join(inside[at:at + MUTE_PARTS_PER_FILTER])}'"
+        for at in range(0, len(inside), MUTE_PARTS_PER_FILTER))]
 
 
 def check_muted(path: Path, muted: list, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:

@@ -206,6 +206,20 @@ class MadeUpClipTests(unittest.TestCase):
                 self.assertGreater(self.level(output, 1.75, 2.4), 0.05)
                 self.assertEqual(source.read_bytes(), before)
 
+    def test_as_many_parts_as_are_allowed_can_be_muted(self):
+        long = self.folder / 'long.mp4'
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=64x36:rate=5:duration=81',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=81', str(long))
+        parts = [[round(n * 0.4 + 0.2, 1), round(n * 0.4 + 0.4, 1)] for n in range(voices.MAX_PARTS)]
+        result, output, _ = self.copy(long, mute=parts)
+        self.assertEqual(result['muted'], parts)
+        samples = visitor_copy.read_sound(output)
+        for start, end in parts:
+            silent = samples[int((start + 0.05) * voices.RATE):int((end - 0.05) * voices.RATE)]
+            heard = samples[int((start - 0.15) * voices.RATE):int((start - 0.05) * voices.RATE)]
+            self.assertLess(max(map(abs, silent)), 0.001, start)
+            self.assertGreater(max(heard), 0.05, start)
+
     def test_the_second_try_for_a_small_limit_is_muted_too(self):
         real, tries = visitor_copy._encode, []
 
