@@ -251,6 +251,95 @@ function RoadSigns({ signs }) {
   )
 }
 
+const PLATES_NOTE = 'Reads the number plates in this video. A reading is a lead, never proof: compare it with the ' +
+  'picture. A ? is a character that is not certain. This is not part of the evidence package.'
+
+// Plates read from the video, only after its owner asks. Every action changes
+// the reading alone, so what is typed elsewhere on the page stays.
+function VideoPlates({ reading, base, authFetch, onChange }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const plates = Array.isArray(reading.plates) ? reading.plates : []
+
+  const send = async (path, method, problem) => {
+    setBusy(true)
+    setError('')
+    try {
+      const response = await authFetch(`${base}${path}`, { method })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || !data.plate_reading) throw new Error(data.detail || problem)
+      onChange(data.plate_reading)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const ask = () => send('/incident/plates/', 'POST', 'Could not ask for the plates.')
+  const check = () => send('/incident/', 'GET', 'Could not check.')
+  const remove = () => send('/incident/plates/', 'DELETE', 'Could not delete the result.')
+  const confirmRemove = () => {
+    if (window.confirm('Delete the plates read from this video, with their pictures?')) remove()
+  }
+
+  const button = (label, onClick) => (
+    <button type="button" className={GHOST_BTN} onClick={onClick} disabled={busy}>{label}</button>
+  )
+  const text = (words) => <p className="mt-3 text-[0.92rem] text-body">{words}</p>
+
+  let content
+  if (reading.status === 'pending' || reading.status === 'processing') {
+    content = (
+      <>
+        {text('Waiting to be read. This can take a while.')}
+        <div className={ACTION_ROW}>{button('Check again', check)}{button('Cancel', remove)}</div>
+      </>
+    )
+  } else if (reading.status === 'done') {
+    content = (
+      <>
+        {plates.length ? (
+          <ul className="mt-3 grid gap-4 sm:grid-cols-2">
+            {plates.map((plate, i) => (
+              <li key={i} className="grid min-w-0 content-start gap-1" data-testid="video-plate">
+                <span className="flex flex-wrap items-baseline gap-x-3">
+                  <PlateReading plate={plate} />
+                  <span className="text-[0.88rem] text-muted">at {formatSeconds(plate.t_seconds)}</span>
+                </span>
+                <Image artifact={plate} alt={`Plate at ${formatSeconds(plate.t_seconds)}`} />
+              </li>
+            ))}
+          </ul>
+        ) : text('No plate could be read.')}
+        {reading.checked_seconds != null ? (
+          <p className={SECTION_NOTE}>Only the first {formatSeconds(reading.checked_seconds)} of the video was checked.</p>
+        ) : null}
+        <div className={ACTION_ROW}>{button('Delete the result', confirmRemove)}</div>
+      </>
+    )
+  } else if (reading.status === 'failed') {
+    content = (
+      <>
+        {text(`The plates could not be read.${reading.error === 'too_long' ? ' The video is too long.' : ''}`)}
+        {reading.can_request ? <div className={ACTION_ROW}>{button('Try again', ask)}</div> : null}
+      </>
+    )
+  } else {
+    content = reading.can_request
+      ? <div className={ACTION_ROW}>{button('Read the plates', ask)}</div>
+      : text('The plates have not been read.')
+  }
+
+  return (
+    <section className={SECTION} data-testid="video-plates">
+      <h3 className={SECTION_TITLE}>Number plates</h3>
+      <p className={SECTION_NOTE}>{PLATES_NOTE}</p>
+      {content}
+      {error ? <p className={FORM_MESSAGE_ERROR} role="alert">{error}</p> : null}
+    </section>
+  )
+}
+
 function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
   const [report, setReport] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -729,6 +818,15 @@ function IncidentReport({ videoId, videoTitle, apiBase, authFetch, onBack }) {
           </div>
         ) : null}
       </section>
+
+      {report.plate_reading ? (
+        <VideoPlates
+          reading={report.plate_reading}
+          base={base}
+          authFetch={authFetch}
+          onChange={(reading) => setReport((current) => ({ ...current, plate_reading: reading }))}
+        />
+      ) : null}
 
       <section className={SECTION}>
         <h3 className={SECTION_TITLE}>Photos of the other vehicle</h3>

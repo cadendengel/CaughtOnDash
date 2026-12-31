@@ -60,6 +60,12 @@ namespace CaughtOnDash.Worker.Services
             return Path.Combine(_workDirectory, $"copy_{videoId}");
         }
 
+        /// <summary>Per-clip directory for reading plates, apart from the copy and the job.</summary>
+        public string GetPlateDirectory(Guid videoId)
+        {
+            return Path.Combine(_workDirectory, $"plates_{videoId}");
+        }
+
         public void CleanupDirectory(string directory)
         {
             try

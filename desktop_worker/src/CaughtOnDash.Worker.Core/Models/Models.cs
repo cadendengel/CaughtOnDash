@@ -360,4 +360,24 @@ namespace CaughtOnDash.Worker.Models
         [JsonProperty("copy")]
         public CopyJob? Copy { get; set; }
     }
+
+    /// <summary>A clip whose owner asked for its plates to be read.</summary>
+    public class PlateJob
+    {
+        [JsonProperty("video_id")]
+        public Guid VideoId { get; set; }
+
+        /// <summary>Goes back with the result: the backend takes one only for the claim it gave out last.</summary>
+        [JsonProperty("claim_id")]
+        public string ClaimId { get; set; } = "";
+
+        [JsonProperty("video_url")]
+        public string VideoUrl { get; set; } = "";
+    }
+
+    public class PlateClaim
+    {
+        [JsonProperty("reading")]
+        public PlateJob? Reading { get; set; }
+    }
 }

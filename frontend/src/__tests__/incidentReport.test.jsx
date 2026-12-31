@@ -465,6 +465,124 @@ describe('road signs', () => {
   })
 })
 
+describe('number plates', () => {
+  const EMPTY = { status: '', error: '', checked_seconds: null, plates: [], can_request: true }
+  const DONE = {
+    ...EMPTY, status: 'done', can_request: false,
+    plates: [
+      { text: 'AB?1234', t_seconds: 12, url: 'https://signed/plate-1.jpg' },
+      { text: 'XY98?', t_seconds: 61.5, url: null },
+    ],
+  }
+  const reply = (body, ok = true) => async () => ({ ok, json: async () => body })
+  const show = async (reading, overrides = {}) => {
+    const fetch = renderReport({ 'GET /incident/': reply({ ...REPORT, plate_reading: reading }), ...overrides })
+    await screen.findByTestId('stored-route')
+    return { ...fetch, section: screen.queryByTestId('video-plates') }
+  }
+  const press = (name) => fireEvent.click(screen.getByRole('button', { name }))
+  const buttons = (section) => within(section).queryAllByRole('button').map((b) => b.textContent)
+
+  it('asks only when the owner presses the button, and keeps notes that are not saved', async () => {
+    const { calls, section } = await show(EMPTY, {
+      'POST /incident/plates/': reply({ plate_reading: { ...EMPTY, status: 'pending', can_request: false } }),
+    })
+    expect(calls.map((c) => c.method)).toEqual(['GET'])
+    expect(section.textContent).toContain('A reading is a lead, never proof')
+    expect(section.textContent).toContain('This is not part of the evidence package.')
+    fireEvent.change(screen.getByLabelText('Your notes'), { target: { value: 'not saved yet' } })
+    press('Read the plates')
+    expect(await within(section).findByText('Waiting to be read. This can take a while.')).toBeTruthy()
+    expect(buttons(section)).toEqual(['Check again', 'Cancel'])
+    expect(calls.map((c) => c.method)).toEqual(['GET', 'POST'])
+    expect(screen.getByLabelText('Your notes').value).toBe('not saved yet')
+  })
+
+  it.each(['pending', 'processing'])('checks again while it is %s, and keeps notes that are not saved', async (status) => {
+    let reading = { ...EMPTY, status, can_request: false }
+    const { section } = await show(reading, {
+      'GET /incident/': async () => ({ ok: true, json: async () => ({ ...REPORT, plate_reading: reading }) }),
+    })
+    fireEvent.change(screen.getByLabelText('Your notes'), { target: { value: 'not saved yet' } })
+    reading = DONE
+    press('Check again')
+    expect(await within(section).findAllByTestId('video-plate')).toHaveLength(2)
+    expect(screen.getByLabelText('Your notes').value).toBe('not saved yet')
+  })
+
+  it('cancels a request without a question', async () => {
+    const confirm = vi.spyOn(window, 'confirm')
+    const { section } = await show({ ...EMPTY, status: 'pending', can_request: false }, {
+      'DELETE /incident/plates/': reply({ plate_reading: EMPTY }),
+    })
+    press('Cancel')
+    expect(await within(section).findByText('Read the plates')).toBeTruthy()
+    expect(confirm).not.toHaveBeenCalled()
+    confirm.mockRestore()
+  })
+
+  it('shows each reading with its time and its picture', async () => {
+    const { section } = await show({ ...DONE, checked_seconds: 180 })
+    const [first, second] = within(section).getAllByTestId('video-plate')
+    expect(first.textContent).toBe('AB?1234at 0:12.0')
+    expect(within(first).getByAltText('Plate at 0:12.0').getAttribute('src')).toBe('https://signed/plate-1.jpg')
+    expect(second.textContent).toContain('at 1:01.5')
+    expect(second.textContent).toContain('Image unavailable')
+    expect(section.textContent).toContain('Only the first 3:00.0 of the video was checked.')
+    expect(buttons(section)).toEqual(['Delete the result'])
+  })
+
+  it.each([['with plates', DONE.plates], ['without a plate', []]])(
+    'says nothing about a part when the whole video was read, %s', async (_, plates) => {
+      const { section } = await show({ ...DONE, plates })
+      expect(buttons(section)).toEqual(['Delete the result'])
+      expect(section.textContent).not.toContain('Only the first')
+    })
+
+  it('deletes the result only after a yes, and keeps notes that are not saved', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const { calls, section } = await show(DONE, { 'DELETE /incident/plates/': reply({ plate_reading: EMPTY }) })
+    fireEvent.change(screen.getByLabelText('Your notes'), { target: { value: 'not saved yet' } })
+    press('Delete the result')
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    confirm.mockReturnValue(true)
+    press('Delete the result')
+    expect(await within(section).findByText('Read the plates')).toBeTruthy()
+    expect(within(section).queryByTestId('video-plate')).toBeNull()
+    expect(screen.getByLabelText('Your notes').value).toBe('not saved yet')
+    confirm.mockRestore()
+  })
+
+  it('says when no plate could be read', async () => {
+    const { section } = await show({ ...DONE, plates: [] })
+    expect(section.textContent).toContain('No plate could be read.')
+  })
+
+  it.each([['failed', false], ['too_long', true]])('offers another try after the failure %s', async (error, long) => {
+    const { section } = await show({ ...EMPTY, status: 'failed', error })
+    expect(section.textContent).toContain('The plates could not be read.')
+    expect(section.textContent.includes('The video is too long.')).toBe(long)
+    expect(buttons(section)).toEqual(['Try again'])
+  })
+
+  it('gives an admin no button to ask', async () => {
+    const { section } = await show({ ...EMPTY, can_request: false })
+    expect(section.textContent).toContain('The plates have not been read.')
+    expect(buttons(section)).toEqual([])
+  })
+
+  it('says why a request was refused, and can be pressed again', async () => {
+    const { section } = await show(EMPTY, { 'POST /incident/plates/': reply({ detail: 'The video is not ready.' }, false) })
+    press('Read the plates')
+    expect((await within(section).findByRole('alert')).textContent).toBe('The video is not ready.')
+    expect(screen.getByRole('button', { name: 'Read the plates' }).disabled).toBe(false)
+  })
+
+  it.each([[undefined], [null]])('is not there when the server does not send it (%j)', async (reading) => {
+    expect((await show(reading)).section).toBeNull()
+  })
+})
+
 describe('formatSeconds', () => {
   it('rounds a time just under a minute up to the minute', () => {
     expect([59.94, 59.96, 299.96].map(formatSeconds)).toEqual(['0:59.9', '1:00.0', '5:00.0'])

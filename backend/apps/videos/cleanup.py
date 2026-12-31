@@ -7,7 +7,7 @@ another video's files. Kept out of views.py so a management command can use it.
 from __future__ import annotations
 
 from apps import storage
-from apps.incidents.models import EvidenceArtifact
+from apps.incidents.models import EvidenceArtifact, PlateReading
 from apps.videos.media import is_private_media, own_public_path
 
 
@@ -30,6 +30,9 @@ def storage_paths_for_video(video) -> tuple[list[str], list[str]]:
         'storage_path', 'preview_path'
     ):
         private_paths.extend(path for path in (storage_path, preview_path) if path)
+    # Only this column: loading the result would need the encryption key.
+    for pictures in PlateReading.objects.filter(video=video).values_list('pictures', flat=True):
+        private_paths.extend(pictures or [])
 
     return list(dict.fromkeys(public_paths)), list(dict.fromkeys(private_paths))
 

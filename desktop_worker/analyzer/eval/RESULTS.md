@@ -397,3 +397,67 @@ nearly all of the gain is. This split was added after round 1.
   openly licensed drives that are not in the golden set. There too it missed the
   bar: median -16%, 6 of 13 worse.
 - Passing traffic counts partly as shake, so small changes mean little.
+
+# Reading plates from a video, as a lead (2026-12-30)
+
+`plate_reader.py` follows each plate, reads its 15 clearest pictures and lets the
+reads vote on every character. A character in doubt is "?". The bar: of the
+characters shown without "?", at least 95% are right, on the open drives and on
+made-up plates, each on its own. Fewer than 50 characters that can be checked, or
+fewer than 8 vehicles, on the drives would have been too little to judge.
+
+**The bar is reached on both. But a reading is rare: only 16 of the 67 plates that
+the eye can read at least partly got one, and 3 of 40 were read whole.**
+
+Reproduce with `python eval/plate_trial.py score`.
+
+| | open drives | made-up plates |
+|---|---|---|
+| shown characters that are right | 82 of 82 (100.0%) | 728 of 738 (98.6%) |
+| the same, with O as 0 and I as 1 | 82 of 82 (100.0%) | 733 of 738 (99.3%) |
+| characters in doubt ("?") in the readings | 28 of 110 (25.5%) | 171 of 909 (18.8%) |
+| readable characters that are shown and right | 82 of 401 (20.4%) | 728 of 2578 (28.2%) |
+| readings with nothing wrong in them | 16 of 16 (100.0%) | 132 of 142 (93.0%) |
+| whole plates read without "?" and right | 3 of 40 (7.5%) | 50 of 400 (12.5%) |
+| readable plates that got a reading | 16 of 67 (23.9%) | 142 of 400 (35.5%) |
+| different vehicles with a reading that can be checked | 11 | 142 |
+| shown characters where the eye could not tell | 0 | 0 |
+| readings of plates nobody can read (could not be checked) | 0 of 147 | - |
+| readings of something that is not a plate | 0 of 7 | - |
+| verdict | reached | reached |
+
+A plate here is one unbroken stretch in which it was followed, so a vehicle can
+count more than once. A whole plate counts only where the eye could tell every
+character. 543 more stretches had fewer than four pictures and were left out.
+
+## How it was done
+
+- The settings were chosen on 400 made-up plates, then frozen: at least 35 pixels
+  wide, 4 reads, a mean probability of 0.9 and 60% of the reads agreeing. The rule
+  was the most right characters with at least 99% right. It was 98% at first and
+  was raised for more margin before a drive or a test plate had been read.
+- The test used 400 other made-up plates and 25 open drives (34.6 minutes, 221
+  stretches). Each was read once. No Nexar clip was used and nothing was tuned on
+  a drive.
+- A Claude agent wrote down by eye what each plate in the drives says, and it was
+  locked by checksum before the reader ran. No person has checked it. Where the eye
+  could not tell, for example E from F or D from Q, the character is "?".
+- A character outside A-Z and 0-9, such as the first one on a Chinese plate, is not
+  in the truth, so a reading that shows a letter for it counts as wrong.
+- Reader: cct_s_v2_global of fast-plate-ocr, the reader FastALPR uses (MIT for code
+  and weights, as its maker says in issues 97 to 99). Finder: tinylens
+  license-plate-detector-base (Apache-2.0). FastALPR's own finder was not used: its
+  maker has not confirmed a license for the weights.
+
+## Time and memory
+
+- Finding took 26 s per minute of video on an RTX 5070 Ti, with at most 1.82 GB of
+  private memory. Reading all 621 plates took 41 s on the processor.
+
+## Reading
+
+- 82 characters from 11 vehicles is thin. With none wrong of 82, the true share of
+  wrong characters may still be up to about 4%.
+- On made-up plates most mistakes in the tuning set were O for 0 and I for 1. The
+  text next to a reading must keep saying that it is a lead.
+- No drive shows the night well enough to judge it apart.

@@ -580,6 +580,64 @@ namespace CaughtOnDash.Worker.Services
             }
         }
 
+        /// <summary>Take the next clip whose plates are wanted. Null when the backend gave no answer.</summary>
+        public Task<PlateClaim?> ClaimPlates(string workerId, CancellationToken cancellationToken = default) =>
+            SendRequest<PlateClaim>(
+                "POST", "/api/videos/worker/plates/claim/", new { worker_id = workerId }, cancellationToken);
+
+        /// <summary>`error` is one of the backend's fixed codes, never a message.</summary>
+        public async Task FailPlates(PlateJob job, string error, CancellationToken cancellationToken = default)
+        {
+            await SendRequest<dynamic>(
+                "POST", $"/api/videos/worker/plates/{job.VideoId}/fail/", new { claim_id = job.ClaimId, error },
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Send what plate_reader.py wrote into `folder`. Returns null when the
+        /// backend accepted it, else the status code: never what was sent.
+        /// </summary>
+        public async Task<int?> UploadPlates(
+            PlateJob job, string folder, string sourceSha256, CancellationToken cancellationToken = default)
+        {
+            var result = await File.ReadAllTextAsync(Path.Combine(folder, "result.json"), cancellationToken);
+            for (var attempt = 1; ; attempt++)
+            {
+                await WaitOutBackoff(cancellationToken);
+
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Post, $"{_backendUrl}/api/videos/worker/plates/{job.VideoId}/");
+                request.Headers.Add("Authorization", GetAuthorizationHeader());
+                var form = new MultipartFormDataContent();
+                request.Content = form;
+                form.Add(new StringContent(job.ClaimId), "claim_id");
+                form.Add(new StringContent(sourceSha256), "source_sha256");
+                form.Add(new StringContent(result), "result");
+                for (var number = 1; File.Exists(Path.Combine(folder, $"plate-{number}.jpg")); number++)
+                {
+                    form.Add(FileContent(Path.Combine(folder, $"plate-{number}.jpg"), "image/jpeg"),
+                        $"picture_{number}", $"plate-{number}.jpg");
+                }
+
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
+                if (Backoff.IsThrottle(response.StatusCode))
+                {
+                    _backoff.OnThrottled(
+                        Backoff.ParseRetryAfter(response.Headers.RetryAfter, DateTimeOffset.UtcNow), DateTimeOffset.UtcNow);
+                    if (attempt < ThrottledAttempts)
+                    {
+                        continue;
+                    }
+                }
+                if (!response.IsSuccessStatusCode)
+                {
+                    return (int)response.StatusCode;
+                }
+                _backoff.OnSuccess();
+                return null;
+            }
+        }
+
         private static StreamContent FileContent(string path, string contentType)
         {
             var content = new StreamContent(File.OpenRead(path));

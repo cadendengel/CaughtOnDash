@@ -93,6 +93,11 @@ class Tracker:
             self._all.append(track)
             self._open.append({'track': track, 'misses': 0})
 
+    def latest(self) -> list[tuple[int, dict]]:
+        """(track id, observation) of each track that the last update() continued or began."""
+        return [(record['track']['id'], record['track']['observations'][-1])
+                for record in self._open if record['misses'] == 0]
+
     def reset(self) -> None:
         """Close every open track, e.g. at a scene cut."""
         self._open = []

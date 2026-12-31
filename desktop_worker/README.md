@@ -244,6 +244,20 @@ visitors`, analysis goes on as usual, and new public clips keep waiting. After
 installing them, disconnect and connect again. What the copy holds is described in
 [`analyzer/README.md`](analyzer/README.md#the-visitors-copy).
 
+### Reading plates when an owner asks
+
+On the private incident report the owner of a clip can ask for its plates to be read.
+When no copy is waiting, the same loop asks `POST /api/videos/worker/plates/claim/`,
+runs `analyzer/plate_reader.py` on the original and sends the result with its pictures
+to `POST /api/videos/worker/plates/<uuid:video_id>/`, or a fixed failure code to
+`.../fail/`. The retry rules are those of a copy. No plate is written to the log, and
+the local files are deleted afterwards, also when it failed.
+
+It needs the three `Blur` settings and one more model in the `BlurModels` folder,
+`cct_s_v2_global.onnx`: see [`analyzer/README.md`](analyzer/README.md#the-blur-tool).
+Without it the log says once `Not reading plates on this PC`, no request is taken, and
+copies go on as before.
+
 ## What the analyzer reports
 
 Real container metadata — resolution, fps, frame count, duration — and object
