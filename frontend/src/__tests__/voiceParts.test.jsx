@@ -117,6 +117,34 @@ describe('what the owner can change', () => {
     }
   })
 
+  it('says what an approval that is needed means for visitors', () => {
+    const later = 'When the new version is ready, visitors cannot see the video until you approve it.'
+    const made = 'Visitors cannot see this video until a new version is ready and you approve it.'
+    const shared = 'Visitors can see this video only after you share it and approve its new version.'
+    const cases = [
+      ['ready', 'approved', 'public', '', `Not saved yet. ${later}`],
+      ['waiting', 'approved', 'unlisted',
+        `The new version is being made. Visitors hear the old one until it is ready. Reload the page to check. ${later}`,
+        `Not saved yet. ${later}`],
+      ['waiting', 'preparing', 'public',
+        `The version for visitors is being made. Reload the page to check. ${made}`, `Not saved yet. ${made}`],
+      ['ready', 'to_approve', 'public',
+        'Visitors cannot see this video until you approve the new version under "Check the blurring".',
+        `Not saved yet. ${made}`],
+      ['failed', 'failed', 'public',
+        `The new version could not be made. Save again to retry. ${made}`, `Not saved yet. ${made}`],
+      ['ready', 'approved', 'private', '', `Not saved yet. ${shared}`],
+      ['', 'none', 'private', shared, `Not saved yet. ${shared}`],
+    ]
+    for (const [state, approval, visibility, saved, changed] of cases) {
+      show({ ...FOUND, state, approval }, { video: { visibility, preparing: approval !== 'approved' } })
+      expect(screen.getByRole('status').textContent).toBe(saved)
+      fireEvent.click(box('Mute 0:05 to 0:19'))
+      expect(screen.getByRole('status').textContent).toBe(changed)
+      cleanup()
+    }
+  })
+
   it('asks to listen when no voices were found, and a part can still be added', () => {
     show({ choice: { off: false, parts: [] }, muted: [], state: 'ready' })
     expect(screen.queryByText('Voices muted')).toBe(null)

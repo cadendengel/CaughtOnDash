@@ -149,16 +149,20 @@ def voices_for(video, *, full: bool) -> dict | None:
     """What the clip's page says about muted voices.
 
     Visitors get only the times that are silent in the copy they hear, and
-    None when there are none. The owner and the admins (full) get everything.
+    None when there are none. The owner and the admins (full) get everything,
+    and while clips need the owner's approval also how that stands.
     """
     if not full:
         return {'muted': video.copy_muted} if video.copy_muted and not held_back(video) else None
     states = {'pending': 'waiting', 'processing': 'waiting', 'ready': 'ready', 'cleanup': 'ready', 'failed': 'failed'}
-    return {
+    voices = {
         'choice': video.voice_choice,
         'muted': video.copy_muted,
         'state': states.get(video.copy_status, ''),
     }
+    if settings.REQUIRE_COPY_APPROVAL:
+        voices['approval'] = review_state(video)
+    return voices
 
 
 def _copy_paths(video) -> tuple[list[str], list[str]]:

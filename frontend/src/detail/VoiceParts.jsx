@@ -5,6 +5,9 @@
 // something is. The owner and admins also get the saved choice and the state of
 // the copy. onSave is passed for the owner alone and adds the controls. Every
 // save makes the visitors' copy again, so changes stay a draft until Save.
+//
+// voices.approval is there only while clips need the owner's approval: none,
+// preparing, failed, to_approve or approved.
 import { useState } from 'react'
 import { formatClipTime } from '../videoFormat'
 import { ANALYSIS_ERROR, GHOST_BTN } from '../ui'
@@ -55,6 +58,22 @@ const savedChoice = ({ voices, visibility }) => {
   return { off: older, parts: null }
 }
 
+// While clips need the owner's approval: what that means for visitors.
+const approvalText = ({ voices, visibility }, changed) => {
+  const approved = voices.approval === 'approved'
+  if (visibility === 'private') {
+    return approved && !changed ? '' : 'Visitors can see this video only after you share it and approve its new version.'
+  }
+  if (approved) {
+    return changed || voices.state === 'waiting'
+      ? 'When the new version is ready, visitors cannot see the video until you approve it.'
+      : ''
+  }
+  return voices.approval === 'to_approve' && !changed
+    ? 'Visitors cannot see this video until you approve the new version under "Check the blurring".'
+    : 'Visitors cannot see this video until a new version is ready and you approve it.'
+}
+
 const statusText = ({ voices, preparing }) => {
   if (voices.state === 'failed') {
     return 'The new version could not be made. Save again to retry.'
@@ -84,6 +103,10 @@ function OwnerControls({ video, onSeek, onSave, saving, error }) {
   const [addError, setAddError] = useState('')
 
   const { off, parts } = draft || savedChoice(video)
+  const status = [
+    draft ? 'Not saved yet.' : statusText(video),
+    video.voices.approval ? approvalText(video, draft !== null) : '',
+  ].filter(Boolean).join(' ')
   const canSave = !saving && (draft !== null || video.voices.state === 'failed')
 
   const save = async () => {
@@ -176,7 +199,7 @@ function OwnerControls({ video, onSeek, onSave, saving, error }) {
         {saving ? 'Saving...' : 'Save sound'}
       </button>
       <p role="status" className="mt-2 text-[0.85rem] text-muted">
-        {draft ? 'Not saved yet.' : statusText(video)}
+        {status}
       </p>
       {error ? <p role="alert" className={ANALYSIS_ERROR}>{error}</p> : null}
     </>
