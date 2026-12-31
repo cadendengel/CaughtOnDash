@@ -5,7 +5,10 @@
 
 It writes result.json and one picture for each reading into the output folder:
 
-    {"checked_seconds", "plates": [{"text", "t_seconds", "picture"}]}
+    {"plates": [{"text", "t_seconds", "picture"}]}
+
+When the looking stopped before the end of the clip, "checked_seconds" is there
+too and says how far it got.
 
 The clip is looked at five times a second with the plate finder of blur_areas.py.
 Finds that belong together are linked, the clearest pictures of each plate are
@@ -143,15 +146,19 @@ class PlateSampler:
         self.fps = fps if fps and fps > 0 else 30.0
         self.step = max(1, round(self.fps / blur_areas.SAMPLES_PER_SECOND))
         self.looked = 0               # pictures looked at
-        self.stopped = False
+        self.stopped_at: float | None = None   # the first time in the clip that was not looked at
         self._min_width = min_width
         self._deadline = time.monotonic() + max_seconds
         self._tracker = tracking.Tracker()
         self._best = defaultdict(list)
 
     def wants(self, index: int) -> bool:
-        self.stopped = self.stopped or time.monotonic() > self._deadline
-        return not self.stopped and index % self.step == 0
+        if self.stopped_at is not None or index % self.step:
+            return False
+        if time.monotonic() > self._deadline:
+            self.stopped_at = round(index / self.fps, 1)
+            return False
+        return True
 
     def take(self, index: int, frame) -> None:
         self.looked += 1
@@ -179,8 +186,8 @@ class PlateSampler:
         return [kept for _, kept in sorted(self._best.items())]
 
 
-def follow_plates(clip: Path, find, min_width: int = SETTINGS.min_width) -> tuple[list[list[dict]], float]:
-    """The pictures of each plate in a clip, and the seconds that were looked at. No plate is read."""
+def follow_plates(clip: Path, find, min_width: int = SETTINGS.min_width) -> tuple[list[list[dict]], float | None]:
+    """The pictures of each plate in a clip, and where the looking stopped early, if it did. No plate is read."""
     import cv2
 
     import frames
@@ -190,28 +197,27 @@ def follow_plates(clip: Path, find, min_width: int = SETTINGS.min_width) -> tupl
         if not capture.isOpened():
             raise RuntimeError('the clip could not be opened')
         sampler = PlateSampler(find, float(capture.get(cv2.CAP_PROP_FPS) or 0.0), min_width)
-        count = frames.feed(capture, [sampler])
+        frames.feed(capture, [sampler])
     finally:
         capture.release()
     if not sampler.looked:
         raise RuntimeError('no picture of the clip could be read')
-    looked_to = sampler.looked * sampler.step if sampler.stopped else count
-    return sampler.plates(), round(min(looked_to, count) / sampler.fps, 1)
+    return sampler.plates(), sampler.stopped_at
 
 
-def read_clip(clip: Path, find, reader) -> tuple[list[dict], float]:
-    """The clearest readings of a clip in order of time, and the seconds that were looked at."""
-    followed, seconds = follow_plates(clip, find)
+def read_clip(clip: Path, find, reader) -> tuple[list[dict], float | None]:
+    """The clearest readings of a clip in order of time, and where the looking stopped early, if it did."""
+    followed, stopped_at = follow_plates(clip, find)
     readings = []
     for pictures in followed:
         text = read_plate([p['crop'] for p in pictures], reader)
         if text:
             readings.append(dict(pictures[0], text=text))
     readings.sort(key=lambda r: (-sure_characters(r['text']), -r['clearness']))
-    return sorted(readings[:MAX_PLATES], key=lambda r: r['t_seconds']), seconds
+    return sorted(readings[:MAX_PLATES], key=lambda r: r['t_seconds']), stopped_at
 
 
-def write_result(folder: Path, readings: list[dict], seconds: float) -> None:
+def write_result(folder: Path, readings: list[dict], stopped_at: float | None) -> None:
     import cv2
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -228,8 +234,10 @@ def write_result(folder: Path, readings: list[dict], seconds: float) -> None:
             raise RuntimeError('a picture could not be written')
         (folder / name).write_bytes(data.tobytes())
         plates.append({'text': reading['text'], 't_seconds': reading['t_seconds'], 'picture': name})
-    (folder / 'result.json').write_text(json.dumps({'checked_seconds': seconds, 'plates': plates}) + '\n',
-                                        encoding='utf-8')
+    result = {'plates': plates}
+    if stopped_at is not None:
+        result['checked_seconds'] = stopped_at
+    (folder / 'result.json').write_text(json.dumps(result) + '\n', encoding='utf-8')
 
 
 def main(argv=None) -> int:
@@ -253,8 +261,8 @@ def main(argv=None) -> int:
         reader = Reader(args.models)
         if args.check:
             return 0
-        readings, seconds = read_clip(args.clip, finder.plates, reader)
-        write_result(args.output, readings, seconds)
+        readings, stopped_at = read_clip(args.clip, finder.plates, reader)
+        write_result(args.output, readings, stopped_at)
     except blur_areas.NotInstalled as error:
         print(f'Error: {error}', file=sys.stderr)
         return blur_areas.EXIT_NOT_INSTALLED

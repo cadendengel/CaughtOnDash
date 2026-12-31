@@ -256,8 +256,9 @@ python plate_reader.py --check --models ~/datasets/blur/models --cuda-libraries 
 ```
 
 It writes `result.json` and one picture for each reading: at most the 10 clearest
-plates, with "?" for each character in doubt. It prints a count and never a reading.
-Exit code 3 means that a model or a package is missing. `analyze.py` does not call it.
+plates, with "?" for each character in doubt. `checked_seconds` is there only when
+the looking stopped before the end of the clip, and says how far it got. It prints a
+count and never a reading. Exit code 3 means that a model or a package is missing. `analyze.py` does not call it.
 `eval/plate_trial.py` measures it; the numbers are in `eval/RESULTS.md`.
 
 ## Protocol

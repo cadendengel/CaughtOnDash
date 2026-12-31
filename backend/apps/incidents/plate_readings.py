@@ -242,11 +242,13 @@ def _seconds(value) -> float:
     return round(float(value), 3)
 
 
-def _check_result(result: str, pictures: list[bytes]) -> tuple[float, list[tuple[str, float, bytes]]]:
+def _check_result(result: str, pictures: list[bytes]) -> tuple[float | None, list[tuple[str, float, bytes]]]:
     try:
         sent = json.loads(result)
         plates = sent['plates']
-        checked = _seconds(sent['checked_seconds'])
+        # Only there when the worker stopped before the end of the clip.
+        checked = sent.get('checked_seconds')
+        checked = None if checked is None else _seconds(checked)
         rows = [(plate['text'], _seconds(plate['t_seconds'])) for plate in plates]
     except (ValueError, KeyError, TypeError, RecursionError):
         # The cause is left out: its text can quote what was sent.

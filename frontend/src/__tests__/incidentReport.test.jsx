@@ -532,6 +532,13 @@ describe('number plates', () => {
     expect(buttons(section)).toEqual(['Delete the result'])
   })
 
+  it.each([['with plates', DONE.plates], ['without a plate', []]])(
+    'says nothing about a part when the whole video was read, %s', async (_, plates) => {
+      const { section } = await show({ ...DONE, plates })
+      expect(buttons(section)).toEqual(['Delete the result'])
+      expect(section.textContent).not.toContain('Only the first')
+    })
+
   it('deletes the result only after a yes, and keeps notes that are not saved', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const { calls, section } = await show(DONE, { 'DELETE /incident/plates/': reply({ plate_reading: EMPTY }) })

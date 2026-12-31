@@ -254,6 +254,14 @@ class WorkerTests(PlateTestCase):
         self.assertEqual(self.hand_in(claim, {'checked_seconds': 1, 'plates': []}, []).status_code, 200)
         self.assertEqual((self.state()['status'], self.state()['plates']), ('done', []))
 
+    def test_a_clip_read_to_its_end_has_no_checked_length(self):
+        for result in ({'plates': []}, {'checked_seconds': None, 'plates': []}):
+            self.plates()
+            response = self.hand_in(self.take()['claim_id'], result, [])
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual((self.state()['status'], self.state()['checked_seconds']), ('done', None))
+            self.plates('delete')
+
     def test_a_deleted_clip_is_not_given_out_and_takes_no_result(self):
         self.plates()
         claim = self.take()['claim_id']

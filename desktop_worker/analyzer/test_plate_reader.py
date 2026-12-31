@@ -91,8 +91,17 @@ class FollowTests(unittest.TestCase):
     def test_it_stops_looking_when_the_time_is_up(self):
         sampler = plate_reader.PlateSampler(lambda _: [], 30.0, max_seconds=-1)
         self.assertFalse(sampler.wants(0))
-        self.assertTrue(sampler.stopped)
+        self.assertEqual(sampler.stopped_at, 0.0)
         self.assertTrue(plate_reader.PlateSampler(lambda _: [], 30.0).wants(6 * 5000))
+
+    def test_time_that_runs_out_after_the_last_picture_is_not_an_early_stop(self):
+        sampler = plate_reader.PlateSampler(lambda _: [], 30.0)
+        self.assertTrue(sampler.wants(0))
+        sampler._deadline = 0
+        self.assertFalse(any(sampler.wants(index) for index in range(1, 6)))
+        self.assertIsNone(sampler.stopped_at)
+        self.assertFalse(sampler.wants(6))
+        self.assertEqual(sampler.stopped_at, 0.2)
 
 
 class ScriptTests(unittest.TestCase):
@@ -118,15 +127,23 @@ class ScriptTests(unittest.TestCase):
         code, printed = self.run_main(lambda crops: np.stack([read('AB12CD')] * len(crops)))
         self.assertEqual((code, printed), (0, '1 readings written\n'))
         result = json.loads((self.output / 'result.json').read_text(encoding='utf-8'))
-        self.assertEqual(result, {'checked_seconds': 2.0, 'plates': [
+        self.assertEqual(result, {'plates': [
             {'text': 'AB12CD', 't_seconds': 0.0, 'picture': 'plate-1.jpg'}]})
         self.assertEqual((self.output / 'plate-1.jpg').read_bytes()[:2], b'\xff\xd8')
+
+    def test_a_clip_that_was_not_looked_at_to_its_end_says_how_far(self):
+        # A picture every 0.2 s: the time is up at the fourth one.
+        with mock.patch.object(plate_reader.time, 'monotonic', side_effect=[0, 1, 2, 3, 10 ** 6]):
+            code, _ = self.run_main(lambda crops: np.stack([read('AB12CD')] * len(crops)))
+        self.assertEqual(code, 0)
+        result = json.loads((self.output / 'result.json').read_text(encoding='utf-8'))
+        self.assertEqual(result['checked_seconds'], 0.6)
 
     def test_only_the_ten_clearest_are_returned_in_order_of_time(self):
         def plate(number):
             return [{'clearness': number, 't_seconds': 20.0 - number, 'crop': np.zeros((20, 50, 3), np.uint8),
                      'picture': None}] * plate_reader.SETTINGS.min_reads
-        with mock.patch.object(plate_reader, 'follow_plates', return_value=([plate(n) for n in range(12)], 20.0)):
+        with mock.patch.object(plate_reader, 'follow_plates', return_value=([plate(n) for n in range(12)], None)):
             readings, _ = plate_reader.read_clip(self.clip, None,
                                                  lambda crops: np.stack([read('AB12CD')] * len(crops)))
         self.assertEqual([r['clearness'] for r in readings], list(range(11, 1, -1)))
