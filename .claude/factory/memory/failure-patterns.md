@@ -423,3 +423,93 @@ Symptom: a Typst report leaves page 1 mostly blank and starts its content on pag
 Symptom: Python programs started by a session end with exit code 1 and no message when several run at once. Cause: the factory stops the largest program when all programs of a session together pass session_memory_gb (auto is 15% of the PC's memory, about 4.8 GB on DESKTOP-M6KG2F8). Fix: add up the private memory first and run fewer at once; one RapidOCR reader takes up to 1.4 GB on the CPU and 2.3 GB with DirectML.
 
 *2026-12-29, from FAC-1585.*
+
+## Symptom: yt-dlp section downloads (download_ranges, through ffmpeg) from YouTube fail w...
+
+Symptom: yt-dlp section downloads (download_ranges, through ffmpeg) from YouTube fail with '403 Forbidden' for about half the videos, and from Python 'ffmpeg is not installed' although ffmpeg_location is set. Fix: put the ffmpeg folder (~/datasets/tools on main-pc) on PATH, and set source_address '0.0.0.0' with at most 2 downloads at once; every refused video then downloaded on retry.
+
+*2026-12-30, from FAC-1603.*
+
+## Symptom: an ONNX model runs on the CPU although onnxruntime-gpu lists CUDAExecutionProv...
+
+Symptom: an ONNX model runs on the CPU although onnxruntime-gpu lists CUDAExecutionProvider on main-pc, or DirectML stops with 80070057 while loading a D-FINE model. Cause: the onnxruntime-gpu 1.22.0 in C:/cod-venv needs CUDA 12 libraries while its torch brings CUDA 13, and DirectML 1.24.4 cannot load that model. Fix: use a separate venv with onnxruntime-gpu 1.32.0, put torch/lib of C:/cod-venv on PATH and in os.add_dll_directory before importing onnxruntime, and check session.get_providers().
+
+*2026-12-30, from FAC-1613.*
+
+## Symptom: a test in desktop_worker/analyzer/test_visitor_copy.py that depends on the exa...
+
+Symptom: a test in desktop_worker/analyzer/test_visitor_copy.py that depends on the exact size of an encoded copy passes alone and fails now and then. Cause: x264 with several threads and a rate limit writes slightly different sizes from run to run. Fix: do not compare exact sizes; wrap visitor_copy._encode and overwrite the first output with a file that is too large to force the second try.
+
+*2026-12-30, from FAC-1581.*
+
+## Symptom: ffmpeg 9.0.2 fails with 'Error opening output files: Cannot allocate memory' w...
+
+Symptom: ffmpeg 9.0.2 fails with 'Error opening output files: Cannot allocate memory' when a filter expression such as volume's enable= adds more than 100 between() terms. Cause: a limit in ffmpeg's expression parser, not real memory. Fix: split the terms over several filters or nest the sum, and test at the largest count the code allows.
+
+*2026-12-30, from FAC-1581.*
+
+## Symptom: ffmpeg 9.0.2 exits with 'Error opening output files: Cannot allocate memory' a...
+
+Symptom: ffmpeg 9.0.2 exits with 'Error opening output files: Cannot allocate memory' although memory is free. Cause: a filter expression such as volume=enable='between(..)+between(..)+...' adds up more than 100 terms, which ffmpeg's expression parser refuses. Fix: spread the terms over several chained filters (visitor_copy._mute_filters uses 50 each), and test lists at their allowed maximum with the real ffmpeg.
+
+*2026-12-30, from FAC-1581.*
+
+## Symptom: areas or marks found with OpenCV land at the wrong time in the visitors' copy...
+
+Symptom: areas or marks found with OpenCV land at the wrong time in the visitors' copy of a variable-rate or late-starting clip. Cause: blur_areas.py and analyze.py count time as frame number divided by the header's frame rate, while the copy keeps the real frame times. Fix: search a 5 fps sample video made by ffmpeg with the copy's own PICTURE_FILTERS plus tpad=stop_mode=clone:stop_duration=0.4,fps=5:round=up:start_time=0, so that frame number / 5 is the time in the copy; rotation and size then match too.
+
+*2026-12-30, from FAC-1615.*
+
+## In QA with the Playwright run-code tool, a script that fails with 'Route is already han...
+
+In QA with the Playwright run-code tool, a script that fails with 'Route is already handled' keeps running in the same tab, so the next script's measurements get mixed up with it. Open a new page inside each script, close it at the end, and clear routes with unrouteAll({behavior: 'ignoreErrors'}). To open a clip saved through the Post Video form without storage, abort the DELETE request in the browser, because the form deletes the clip when the file transfer fails.
+
+*2026-12-30, from FAC-1619.*
+
+## origin/dev can move while a card waits for QA and may already hold the same fix from a...
+
+origin/dev can move while a card waits for QA and may already hold the same fix from a duplicate card, so a 'before' copy made from origin/dev shows the fault as already gone. Build the 'before' copy from git merge-base HEAD origin/dev, and diff the git merge-tree result against origin/dev to see what the card still adds.
+
+*2026-12-30, from FAC-1624.*
+
+## Symptom: a visitor's copy passes check_muted but Chrome still plays sound in the muted...
+
+Symptom: a visitor's copy passes check_muted but Chrome still plays sound in the muted part. Cause: when the source's sound changes channels or sample rate partway, ffmpeg appears to rebuild the filters and aresample first_pts=0 fills silence from zero again. Fix direction: bring the sound to one format and one timeline before muting, and check the finished copy by decoding it in order without aresample; test with joined stereo and mono clips.
+
+*2026-12-30, from FAC-1581.*
+
+## Symptom: a card already fixed on dev is rejected with 'no commits on the branch' althou...
+
+Symptom: a card already fixed on dev is rejected with 'no commits on the branch' although its criterion expects an empty diff. Cause: the one_shot step does not accept 'built' without a commit. Fix: verify the criterion, add no empty commit, and ask a person to close the card by hand (seen on FAC-1638).
+
+*2026-12-30, from FAC-1638.*
+
+## Symptom: sound times are wrong or overlap for clips whose sound changes channels or sam...
+
+Symptom: sound times are wrong or overlap for clips whose sound changes channels or sample rate partway (joined recordings). Cause: ffmpeg rebuilds its filters at the change, so stateful ones such as aresample=async=1:first_pts=0 start again from 0. Fix: decode to one format in a separate ffmpeg run first (NUT with PCM keeps the times), then filter, as visitor_copy.py _one_format does. Do not use ffmpeg 9.0.2's loopback decoder (-dec) for this: together with the libx264 encode it hung on a 3 s clip. Check a finished copy by decoding it without the filter that made it.
+
+*2026-12-30, from FAC-1581.*
+
+## Symptom: a card that was already fixed on dev is retried although its criterion expects...
+
+Symptom: a card that was already fixed on dev is retried although its criterion expects an empty diff. Cause: the factory does not accept a 'built' result without a commit (FAC-1638, two attempts). Fix: do not add an empty or filler commit; report that there is nothing to build and ask a person to close the card as a duplicate.
+
+*2026-12-30, from FAC-1638.*
+
+## Symptom: dotnet test in desktop_worker/src aborts on main-pc with 'You must install or...
+
+Symptom: dotnet test in desktop_worker/src aborts on main-pc with 'You must install or update .NET' (only the .NET 10 runtime is there). Cause: the projects target net8.0. Fix: run it with DOTNET_ROLL_FORWARD=Major.
+
+*2026-12-30, from FAC-1581.*
+
+## On main-pc Smart App Control can refuse a freshly built .NET harness (FileLoadException...
+
+On main-pc Smart App Control can refuse a freshly built .NET harness (FileLoadException 0x800711C7). Do not work around it: do the worker's steps through its API from a Python script with the real analyzer script and models, and record the .NET run as blocked. Also, Vite 8 allows one dev server per project folder, so check several signed-in users one after another on one port.
+
+*2026-12-30, from FAC-1587.*
+
+## Symptom: QA fails a CaughtOnDash card because the pull request text lacks something the...
+
+Symptom: QA fails a CaughtOnDash card because the pull request text lacks something the card asks for, such as licenses, although the build reported it. Cause: the repo is public, so the factory does not add a run's pr_note to the pull request text. Fix: when the card or a person asks for it in the pull request text, check with gh pr view, add only that public-safe text with gh pr edit --body-file, and keep the existing text.
+
+*2026-12-30, from FAC-1587.*
