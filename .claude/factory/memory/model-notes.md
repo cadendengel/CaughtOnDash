@@ -49,3 +49,9 @@ A builder's 'Improvement' finding filed as its own card (here FAC-477) can merge
 The factory's plan check rejects any angle-bracket text (<...>) anywhere in a plan file as placeholder text, including route paths in interfaces and criteria, decisions and data fields, quoted error messages, and JSX or HTML tags. Seen with <id>, <video_id>, <username>, <created_at iso>, <engine path>, <reason>, <dev id> and <SignIn>. Fix: write routes with curly names, such as /api/auth/profiles/{username}/ or {video_id}, or the test's {self.private.id}; use concrete example values in criteria and data; use $VAR for shell values; and name components and tags in plain words, such as 'the SearchPage component', 'the CommentNode component' or 'the video element'.
 
 *2026-12-17, from FAC-47, FAC-50, FAC-57, FAC-64, FAC-69, FAC-292, FAC-371, FAC-373, FAC-491, added to on 2026-12-27.*
+
+## Worker sessions have SUPABASE_ACCESS_TOKEN in their environment. Never run env or grep...
+
+Worker sessions have SUPABASE_ACCESS_TOKEN in their environment. Never run env or grep it by a pattern such as SUPABASE; read only the named variables you need, for example echo $FACTORY_PORT.
+
+*2026-12-30, from FAC-1580.*
