@@ -17,6 +17,12 @@ PostgreSQL and Storage and Clerk sign-in.
   and the template `report.typ` with [Typst](https://typst.app) (Apache-2.0), in a process of its own.
   It holds only the values named in `report_pdf.py`; the place and plates need
   `?include=place,plates`. Without Typst the package comes without the PDF and says so.
+  `plate_readings.py` keeps the plates read from a clip when its owner asks:
+  `POST /api/videos/<id>/incident/plates/` asks (owner only), `DELETE` removes the result (owner and
+  admins), and `GET /api/videos/<id>/incident/` shows it as `plate_reading`. The text is encrypted, so it
+  needs `INCIDENT_ENCRYPTION_KEYS`. It is never in the evidence package, a public answer or a log. The
+  desktop worker claims and answers at `/api/videos/worker/plates/`. A release from before it cannot
+  purge a clip that has a row in `incidents_platereading`: delete those rows before going back to one.
 - `apps/store.py` - caller identity (`get_identity`, `current_clerk_user_id`) and request helpers.
 - `apps/storage.py` - Supabase Storage uploads and signed URLs.
 - `scripts/smoke.sh` - post-deploy check of the health endpoint and the WebSocket upgrade.

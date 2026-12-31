@@ -36,11 +36,11 @@ Backend:
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_KEY`
 - `SUPABASE_BUCKET`
-- `SUPABASE_EVIDENCE_BUCKET` — private bucket for incident frames and crops,
+- `SUPABASE_EVIDENCE_BUCKET` — private bucket for incident frames, crops and plate pictures,
   default `evidence`. Create it as **private** in Supabase; its objects are
   served only through 15-minute signed URLs, never a public link.
-- `INCIDENT_ENCRYPTION_KEYS` — Fernet keys encrypting incident notes and
-  other-party details, comma-separated, newest first. Generate one with
+- `INCIDENT_ENCRYPTION_KEYS` — Fernet keys encrypting incident notes,
+  other-party details and plates read from a clip, comma-separated, newest first. Generate one with
   `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
   Unset, the site runs but refuses to store or read those fields rather than
   write them in plaintext. Rotate by prepending a new key; **never remove a

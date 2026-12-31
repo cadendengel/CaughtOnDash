@@ -1,5 +1,6 @@
 # Finding faces and plates (blur_areas.py) for the visitor's copy, and its trial
-# (eval/blur_trial.py). Needed while the backend's REQUIRE_COPY_APPROVAL is on (its default).
+# (eval/blur_trial.py), and reading plates (plate_reader.py, eval/plate_trial.py), which needs
+# nothing more than what is listed here. Needed while the backend's REQUIRE_COPY_APPROVAL is on (its default).
 # The analysis does not use it, and CI does not install it.
 #
 # Install into a virtualenv of its own, after numpy and opencv-python from
@@ -12,7 +13,7 @@
 # onnxruntime-gpu 1.32.0 needs CUDA 13 libraries; those in the lib folder of a
 # CUDA build of torch work (see --cuda-libraries).
 #
-# The two models are downloaded by hand; the README names them, their checksums
+# The models are downloaded by hand; the README names them, their checksums
 # and their licenses.
 #
 # --no-deps, so everything these two need beyond requirements.txt is listed here.

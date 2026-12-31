@@ -21,7 +21,7 @@ from apps.incidents.models import (
     MomentLabel,
     OtherParty,
 )
-from apps.incidents import export, photos, report_pdf
+from apps.incidents import export, photos, plate_readings, report_pdf
 from apps.incidents.services import sha256_hex
 from apps.storage import delete_private_objects, download_private_bytes, signed_object_url, upload_private_bytes
 from apps.store import MalformedJSON, current_clerk_user_id, parse_json_request_strict, response_envelope
@@ -200,6 +200,8 @@ def incident_view(request, video_id):
 
     try:
         payload = _report_payload(video)
+        # Added here and not in _report_payload, which the evidence package uses too.
+        payload['plate_reading'] = plate_readings.payload(video, is_owner=is_owner)
     except ImproperlyConfigured as exc:
         logger.error('Incident read refused for %s: %s', video.id, exc)
         return JsonResponse({'detail': 'Incident storage is not configured on this server.'}, status=503)
@@ -345,6 +347,52 @@ def incident_photo_delete_view(request, video_id, artifact_id):
     logger.info('Photo %s (sha256 %s) and %d crop(s) deleted from %s by %s',
                 photo.id, photo.sha256, len(crops), video.id, caller)
     return JsonResponse(response_envelope('incident-photo-deleted', {'artifact_id': str(photo.id), 'crops_removed': len(crops)}))
+
+
+@csrf_exempt
+def incident_plates_view(request, video_id):
+    """POST or DELETE /api/videos/<video_id>/incident/plates/ -- plates read from the clip.
+
+    POST asks a worker to read them: the clip's owner only. DELETE removes the
+    result, or the request while it waits: owner and admins. Both answer with
+    the state that incident_view shows as `plate_reading`.
+    """
+    if request.method not in ('POST', 'DELETE'):
+        return JsonResponse({'detail': 'Method not allowed.', 'allowed': ['POST', 'DELETE']}, status=405)
+
+    caller = current_clerk_user_id(request)
+    if not caller:
+        return JsonResponse({'detail': 'Authentication required.'}, status=401)
+    video = Video.objects.filter(id=video_id, deleted_at__isnull=True).first()
+    if video is None:
+        return _not_found()
+    is_owner = caller == video.owner_clerk_user_id
+    is_admin = AdminUser.is_admin_for(caller)
+    if not (is_owner or is_admin):
+        return _not_found()
+    if request.method == 'POST' and not is_owner:
+        return JsonResponse({'detail': 'Only the owner of the video can ask for this.'}, status=403)
+
+    try:
+        if request.method == 'POST':
+            plate_readings.request_reading(video, caller)
+        else:
+            try:
+                plate_readings.delete_reading(video)
+            except Exception as exc:
+                logger.error('Could not delete the plate reading of %s: %s', video.id, type(exc).__name__)
+                return JsonResponse(
+                    {'detail': 'Storage would not delete the pictures; nothing was removed.'}, status=502)
+        IncidentAccessLog.objects.create(
+            video=video, clerk_user_id=caller, action='update' if request.method == 'POST' else 'delete',
+            as_admin=is_admin and not is_owner)
+        state = plate_readings.payload(video, is_owner=is_owner)
+    except plate_readings.ReadingRefused as exc:
+        return JsonResponse({'detail': str(exc)}, status=409)
+    except ImproperlyConfigured as exc:
+        logger.error('Plate reading refused for %s: %s', video.id, exc)
+        return JsonResponse({'detail': 'Incident storage is not configured on this server.'}, status=503)
+    return JsonResponse(response_envelope('plate-reading', {'plate_reading': state}))
 
 
 def incident_export_view(request, video_id):

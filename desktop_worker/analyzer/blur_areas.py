@@ -139,11 +139,28 @@ def tiles(width: int, height: int) -> list[tuple[int, int, int, int]]:
     return [whole] + [part for part in parts if part != whole]
 
 
-class Finder:
-    """Both models. Calling it with a BGR frame gives (kind, score, box) finds."""
+def start_session(source, device: str):
+    """One model in onnxruntime, on `device` and nowhere else."""
+    import onnxruntime
 
-    def __init__(self, models: Path, device: str = 'cuda', cuda_libraries: Path | None = None):
-        for name in (FACE_MODEL, PLATE_MODEL):
+    wanted = 'CUDAExecutionProvider' if device == 'cuda' else 'CPUExecutionProvider'
+    # Grow memory by what is asked for, not by doubling: frame sizes vary per clip.
+    options = {'arena_extend_strategy': 'kSameAsRequested'} if device == 'cuda' else {}
+    loaded = onnxruntime.InferenceSession(source, providers=[(wanted, options)])
+    if loaded.get_providers()[0] != wanted:
+        raise NotInstalled('CUDA could not be started for the models. Pass --cuda-libraries with the '
+                           'folder of the CUDA 13 libraries, or --device cpu, which is much slower.')
+    return loaded
+
+
+class Finder:
+    """Both models. Calling it with a BGR frame gives (kind, score, box) finds.
+
+    With faces=False only plates() works, and neither the face model nor onnx is needed.
+    """
+
+    def __init__(self, models: Path, device: str = 'cuda', cuda_libraries: Path | None = None, faces: bool = True):
+        for name in (FACE_MODEL, PLATE_MODEL) if faces else (PLATE_MODEL,):
             if not (Path(models) / name).is_file():
                 raise NotInstalled(f'{name} is not in the models folder; see the README')
         if cuda_libraries:
@@ -157,26 +174,17 @@ class Finder:
         try:
             import cv2  # noqa: F401  (used further down; a missing package is found here)
             import numpy  # noqa: F401
-            import onnx  # noqa: F401
             import onnxruntime
+            if faces:
+                import onnx  # noqa: F401
         except ImportError as error:
             raise NotInstalled(f'a package of requirements-blur.txt is missing: {error}') from error
 
         onnxruntime.set_default_logger_severity(3)
-        wanted = 'CUDAExecutionProvider' if device == 'cuda' else 'CPUExecutionProvider'
-        # Grow memory by what is asked for, not by doubling: frame sizes vary per clip.
-        options = {'arena_extend_strategy': 'kSameAsRequested'} if device == 'cuda' else {}
-
-        def session(source):
-            loaded = onnxruntime.InferenceSession(source, providers=[(wanted, options)])
-            if loaded.get_providers()[0] != wanted:
-                raise NotInstalled('CUDA could not be started for the models. Pass --cuda-libraries with the '
-                                   'folder of the CUDA 13 libraries, or --device cpu, which is much slower.')
-            return loaded
-
-        self._faces = session(dynamic_face_model(Path(models) / FACE_MODEL))
-        self._plates = session(str(Path(models) / PLATE_MODEL))
-        self._face_input = self._faces.get_inputs()[0].name
+        if faces:
+            self._faces = start_session(dynamic_face_model(Path(models) / FACE_MODEL), device)
+            self._face_input = self._faces.get_inputs()[0].name
+        self._plates = start_session(str(Path(models) / PLATE_MODEL), device)
         self._plate_input = self._plates.get_inputs()[0].name
 
     def __call__(self, frame) -> list[tuple]:
