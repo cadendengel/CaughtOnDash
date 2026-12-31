@@ -138,7 +138,9 @@ export function VideoDetailPage({
       <AnalysisStatus post={video} />
 
       {video.playback_url ? (
-        <video ref={playerRef} className="detail-video w-full max-h-[560px] rounded-card bg-black shadow-card max-[640px]:max-h-[360px]" controls preload="metadata">
+        // A new key loads the new file: a player that stays ignores a changed source,
+        // and would go on with the original after the copy was approved.
+        <video key={video.playing_original ? 'original' : 'copy'} ref={playerRef} className="detail-video w-full max-h-[560px] rounded-card bg-black shadow-card max-[640px]:max-h-[360px]" controls preload="metadata">
           <source src={video.playback_url} type="video/mp4" />
           Your browser does not support the video tag.
         </video>

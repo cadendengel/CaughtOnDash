@@ -634,6 +634,7 @@ class MutedVoicesReviewTests(OwnerTestCase):
             content_type='application/json', HTTP_X_CLERK_USER_ID=OWNER)
         video.refresh_from_db()
         self.assertEqual(response.status_code, 200, response.content)
+        return response.json()['video']['voices']
 
     def muted_draft(self, visibility='public'):
         video = self.upload(visibility)
@@ -676,6 +677,32 @@ class MutedVoicesReviewTests(OwnerTestCase):
         self.assertEqual(self.detail(video, OWNER)['voices']['muted'], self.FOUND)
         self.assertEqual(self.approve(video).status_code, 200)
         self.assertEqual(self.detail(video)['voices'], {'muted': self.FOUND})
+
+    def test_the_owner_is_told_about_the_approval_and_when_the_original_plays(self):
+        def told(video):
+            data = self.detail(video, OWNER)
+            self.assertEqual(video.original_object_path in data['playback_url'], data['playing_original'])
+            return data['voices']['state'], data['voices']['approval'], data['playing_original']
+
+        video = self.upload()
+        self.assertEqual(told(video), ('waiting', 'preparing', True))
+        self.make_copy(video, muted=json.dumps(self.FOUND))
+        self.assertEqual(told(video), ('ready', 'to_approve', True))
+        self.approve(video)
+        self.assertEqual(told(video), ('ready', 'approved', False))
+
+        answer = self.choose(video, off=True)
+        self.assertEqual((answer['state'], answer['approval']), ('waiting', 'approved'))
+        self.assertEqual(told(video), ('waiting', 'approved', False))
+        self.make_copy(video, muted='[]')
+        self.assertEqual(told(video), ('ready', 'to_approve', True))
+
+        for user in (ADMIN, STRANGER, None):
+            self.assertNotIn('playing_original', self.detail(video, user), user)
+        self.switch(False)
+        data = self.detail(video, OWNER)
+        self.assertNotIn('playing_original', data)
+        self.assertNotIn('approval', data['voices'])
 
     def test_new_areas_keep_the_choice_about_the_voices(self):
         video = self.muted_draft()

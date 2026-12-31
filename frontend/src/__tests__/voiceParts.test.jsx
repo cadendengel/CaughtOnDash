@@ -145,6 +145,26 @@ describe('what the owner can change', () => {
     }
   })
 
+  it('never offers the original sound as the muted result', () => {
+    const video = { playing_original: true, playback_url: 'https://x.test/original.mp4' }
+    const cases = [
+      ['ready', 'to_approve', /nothing muted\. To hear the new version, open "Check the blurring" below\.$/],
+      ['waiting', 'preparing', /nothing muted\. When the new version is ready, you can hear it under "Check the blurring"\.$/],
+      ['failed', 'failed', /nothing muted\.$/],
+    ]
+    for (const [state, approval, text] of cases) {
+      const { onSeek } = show({ ...FOUND, state, approval }, { video })
+      expect(screen.getByText(text)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /^Listen from/ })).toBe(null)
+      fireEvent.click(screen.getByRole('button', { name: 'Listen to the original from 1:10' }))
+      expect(onSeek).toHaveBeenCalledWith(68)
+      cleanup()
+    }
+    show({ ...FOUND, approval: 'approved' }, { video: { ...video, playing_original: false } })
+    expect(screen.queryByText(/original sound/)).toBe(null)
+    expect(screen.getByRole('button', { name: 'Listen from 1:10' })).toBeTruthy()
+  })
+
   it('asks to listen when no voices were found, and a part can still be added', () => {
     show({ choice: { off: false, parts: [] }, muted: [], state: 'ready' })
     expect(screen.queryByText('Voices muted')).toBe(null)

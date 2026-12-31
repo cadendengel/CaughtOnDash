@@ -7,7 +7,8 @@
 // save makes the visitors' copy again, so changes stay a draft until Save.
 //
 // voices.approval is there only while clips need the owner's approval: none,
-// preparing, failed, to_approve or approved.
+// preparing, failed, to_approve or approved. video.playing_original then says
+// that the player on the page has the uploaded file, with nothing muted.
 import { useState } from 'react'
 import { formatClipTime } from '../videoFormat'
 import { ANALYSIS_ERROR, GHOST_BTN } from '../ui'
@@ -35,15 +36,16 @@ const parseTime = (text) => {
   return Number(hours) * 3600 + Number(minutes || 0) * 60 + Number(seconds)
 }
 
-function ListenButton({ start, onSeek }) {
+function ListenButton({ start, original, onSeek }) {
+  const label = original ? 'Listen to the original' : 'Listen'
   return (
     <button
       type="button"
       className={`${GHOST_BTN} ${TARGET}`}
-      aria-label={`Listen from ${formatClipTime(start)}`}
+      aria-label={`${label} from ${formatClipTime(start)}`}
       onClick={() => onSeek(Math.max(0, start - LEAD_SECONDS))}
     >
-      Listen
+      {label}
     </button>
   )
 }
@@ -72,6 +74,16 @@ const approvalText = ({ voices, visibility }, changed) => {
   return voices.approval === 'to_approve' && !changed
     ? 'Visitors cannot see this video until you approve the new version under "Check the blurring".'
     : 'Visitors cannot see this video until a new version is ready and you approve it.'
+}
+
+const originalText = ({ voices }) => {
+  const text = 'The video on this page still has its original sound, with nothing muted.'
+  if (voices.approval === 'to_approve') {
+    return `${text} To hear the new version, open "Check the blurring" below.`
+  }
+  return voices.state === 'waiting'
+    ? `${text} When the new version is ready, you can hear it under "Check the blurring".`
+    : text
 }
 
 const statusText = ({ voices, preparing }) => {
@@ -103,6 +115,7 @@ function OwnerControls({ video, onSeek, onSave, saving, error }) {
   const [addError, setAddError] = useState('')
 
   const { off, parts } = draft || savedChoice(video)
+  const original = Boolean(video.playing_original && video.playback_url)
   const status = [
     draft ? 'Not saved yet.' : statusText(video),
     video.voices.approval ? approvalText(video, draft !== null) : '',
@@ -143,6 +156,7 @@ function OwnerControls({ video, onSeek, onSave, saving, error }) {
         Mute voices for visitors
       </label>
       <p className="mt-1 text-[0.85rem] text-muted">{partsText({ off, parts })}</p>
+      {original ? <p className="mt-1 text-[0.85rem] text-body">{originalText(video)}</p> : null}
 
       {!off && parts ? (
         <>
@@ -166,7 +180,7 @@ function OwnerControls({ video, onSeek, onSave, saving, error }) {
                   />
                   Mute {range(part.start, part.end)}
                 </label>
-                <ListenButton start={part.start} onSeek={onSeek} />
+                <ListenButton start={part.start} original={original} onSeek={onSeek} />
               </li>
             ))}
           </ul>

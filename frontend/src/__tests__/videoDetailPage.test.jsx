@@ -176,6 +176,19 @@ describe('VideoDetailPage', () => {
     expect(player.currentTime).toBe(8)
   })
 
+  it('loads the approved copy in place of the original', () => {
+    const page = (video) => (
+      <VideoDetailPage {...handlers()} video={{ ...playable, ...video }} now={NOW} comments={fakeComments()} />
+    )
+    const { container, rerender } = render(page({ playing_original: true }))
+    const player = container.querySelector('video')
+    rerender(page({ playing_original: true, likes_count: 1 }))
+    expect(container.querySelector('video')).toBe(player)
+    rerender(page({ playing_original: false, playback_url: 'https://x.test/copy.mp4' }))
+    expect(container.querySelector('video')).not.toBe(player)
+    expect(container.querySelector('source').getAttribute('src')).toBe('https://x.test/copy.mp4')
+  })
+
   it('offers the blurring check only where it is allowed', () => {
     const { unmount } = renderPage({ video: playable })
     expect(screen.queryByRole('button', { name: 'Check the blurring' })).toBe(null)

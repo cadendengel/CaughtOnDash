@@ -50,7 +50,7 @@ from apps.incidents.models import EvidenceRecord
 from apps.incidents.services import record_upload, sounds_for
 from apps.storage import SUPABASE_PRIVATE_VIDEO_BUCKET, upload_private_bytes
 from apps.videos.cleanup import delete_video_storage
-from apps.videos.media import draft_urls, media_urls
+from apps.videos.media import draft_urls, media_urls, visitors_may_play
 from apps.videos.visitor_copies import (
     UPLOAD_FIELDS,
     AreasInvalid,
@@ -495,6 +495,8 @@ def video_detail_view(request, video_id):
     # Only for the owner, as in _video_to_review: whether there is a copy to check, or will be.
     if settings.REQUIRE_COPY_APPROVAL and _is_owner(current_clerk_user_id, video.owner_clerk_user_id):
         video_data['can_review_copy'] = review_state(video) != 'none'
+        # As in Video.to_dict: until a copy is approved, its owner's player gets the uploaded file.
+        video_data['playing_original'] = not visitors_may_play(video)
 
     return JsonResponse(response_envelope('video', {'video': video_data}), status=200)
 
