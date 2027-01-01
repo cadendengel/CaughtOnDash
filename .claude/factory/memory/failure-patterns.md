@@ -513,3 +513,15 @@ On main-pc Smart App Control can refuse a freshly built .NET harness (FileLoadEx
 Symptom: QA fails a CaughtOnDash card because the pull request text lacks something the card asks for, such as licenses, although the build reported it. Cause: the repo is public, so the factory does not add a run's pr_note to the pull request text. Fix: when the card or a person asks for it in the pull request text, check with gh pr view, add only that public-safe text with gh pr edit --body-file, and keep the existing text.
 
 *2026-12-30, from FAC-1587.*
+
+## Symptom: after currentVideo is loaded again (for example on returning from the blurring...
+
+Symptom: after currentVideo is loaded again (for example on returning from the blurring page), the player on the clip's page goes on with the old file. Cause: a video element ignores a changed src on its <source> child until load() is called or it is mounted again, and jsdom tests do not show this. Fix: give the video element a React key that changes when the file changes, as VideoDetailPage.jsx does with playing_original.
+
+*2026-12-31, from FAC-1581.*
+
+## Symptom: npm update <package> --package-lock-only in frontend with npm 11 on Windows al...
+
+Symptom: npm update <package> --package-lock-only in frontend with npm 11 on Windows also rewrites unrelated optional wasm entries (@napi-rs/wasm-runtime, @tybys/wasm-util, bundled @tailwindcss/oxide-wasm32-wasi packages). Cause: npm re-resolves optional packages for other platforms. Fix: for a patch bump of an indirect package, edit only its version, resolved and integrity lines (npm view <package>@<version> dist.integrity), then run npm ci and npm ls <package>.
+
+*2026-12-31, from FAC-1675.*
