@@ -1,6 +1,7 @@
 """Make the copy of a clip that visitors watch, and its still picture.
 
     python visitor_copy.py <video> --output copy.mp4 --poster copy.jpg [--max-bytes N]
+                           [--mute-voices | --mute '[[start, end], ...]']
                            [--areas areas.json |
                             --find-areas areas.json --blur-python PYTHON --blur-models DIR]
     python visitor_copy.py --check
@@ -16,20 +17,28 @@ This is the one place where the copy is made. A later change to what visitors
 see or hear belongs in PICTURE_FILTERS or SOUND_FILTERS; the still is taken
 from the finished copy, so it follows by itself.
 
+With --mute-voices the parts where people talk (voices.py) are silent in the
+copy, with --mute the parts given, in seconds. The finished copy is decoded
+again to check that they are. The uploaded video is only read.
+
+
 With --areas the places in that list, as blur_areas.py writes it, are blurred
 for as long as the list says. A list that cannot be read or drawn fails the
 step: a copy without its blur is never left behind. The video is only read.
 With --find-areas blur_areas.py looks for faces and plates first, in a small
 temporary sample of the clip; they are written to that file and blurred.
 
-It is separate from analyze.py on purpose: it needs none of its packages, and
-a clip gets its copy whether or not it is ever analyzed. ffmpeg comes from the
+It is separate from analyze.py on purpose: it needs none of its packages, only
+--mute-voices needs torch and silero-vad, and a clip gets its copy whether or
+not it is ever analyzed. ffmpeg comes from the
 imageio-ffmpeg package and runs as a program of its own. It is not put on
 PATH, where moments.py and evidence.py would start to use it.
 
---check only says whether ffmpeg is there. Prints one JSON line on success. On failure it prints the reason to stderr and
-exits with 1, with 3 when ffmpeg is not installed, or with 5 when the finder of
-faces and plates, its packages or its models are not.
+--check only says whether ffmpeg and the voice finder are there. Prints one
+JSON line on success; its "muted" lists the silent parts. On failure it prints
+the reason to stderr and exits with 1, with 3 when ffmpeg is not installed, with
+4 when the voice finder is not, or with 5 when the finder of faces and plates,
+its packages or its models are not.
 """
 from __future__ import annotations
 
@@ -41,9 +50,13 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
+from array import array
 from pathlib import Path
 from typing import Iterable, Iterator
+
+import voices
 
 # What a stored file may weigh (MAX_UPLOAD_BYTES in the backend).
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
@@ -59,6 +72,7 @@ DEFAULT_TIMEOUT_SECONDS = 1800
 
 EXIT_FAILED = 1
 EXIT_NO_FFMPEG = 3
+EXIT_NO_VOICE_FINDER = 4
 EXIT_NO_BLUR_TOOL = 5
 
 # Runs with a Python of its own: its packages do not go together with the analyzer's.
@@ -70,8 +84,22 @@ FINDER_EXIT_NOT_INSTALLED = 3  # blur_areas.EXIT_NOT_INSTALLED
 # filters run, so rotation is not lost. H.264 with 4:2:0 colour needs an even
 # width and height.
 PICTURE_FILTERS = ['sidedata=mode=delete', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p']
-# Fills gaps and a late start with silence, so sound stays with the picture.
+# Fills gaps and a late start with silence, so sound stays with the picture. It
+# only gets sound from _one_format: ffmpeg starts its filters again when the
+# sound changes format partway, and this one would then fill from 0 once more.
 SOUND_FILTERS = ['aresample=async=1:first_pts=0']
+# Added to the times in the file between two steps, which cannot hold one below 0.
+SOUND_TIME_OFFSET = 10
+# ffmpeg mutes whole sound frames, and at a low rate one can last 0.13 s: these
+# are 10 ms.
+MUTE_FRAME_SECONDS = 0.01
+MUTE_FRAMES = ['aresample=48000', 'asetnsamples=n=480:p=0']
+# ffmpeg refuses an expression that adds up more than 100 terms, so a long list
+# of parts is spread over several filters.
+MUTE_PARTS_PER_FILTER = 50
+# AAC smears a sound a little into the silence beside it.
+MUTE_EDGE_SECONDS = 0.05
+MUTE_MAX_LEVEL = 0.001
 
 # The blur: the picture is reduced to this many cells along its longer side, and
 # the listed areas show that. A plate 400 of 1920 pixels wide is under 7 cells.
@@ -136,7 +164,7 @@ def _process_flags() -> int:
     return 0
 
 
-def _run(arguments: list[str], timeout: float, feed: Iterable[bytes] | None = None) -> str:
+def _run_bytes(arguments: list[str], timeout: float, feed: Iterable[bytes] | None = None) -> bytes:
     """Run ffmpeg and return its stdout; CopyError when it fails. `feed` is written to its stdin."""
     flags = _process_flags()
     command = [ffmpeg_path(), '-hide_banner', '-nostdin', '-loglevel', 'error', *arguments]
@@ -152,7 +180,11 @@ def _run(arguments: list[str], timeout: float, feed: Iterable[bytes] | None = No
     if done.returncode != 0:
         lines = done.stderr.decode('utf-8', 'replace').strip().splitlines()
         raise CopyError(f'ffmpeg failed: {lines[-1][:300] if lines else done.returncode}')
-    return done.stdout.decode('utf-8', 'replace')
+    return done.stdout
+
+
+def _run(arguments: list[str], timeout: float, feed: Iterable[bytes] | None = None) -> str:
+    return _run_bytes(arguments, timeout, feed).decode('utf-8', 'replace')
 
 
 def _run_fed(command: list[str], timeout: float, flags: int, feed: Iterable[bytes]) -> subprocess.CompletedProcess:
@@ -216,6 +248,81 @@ def played_seconds(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> floa
     if end <= 0:
         raise CopyError('the length of the video could not be read')
     return end
+
+
+def has_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> bool:
+    out = _run([
+        *INPUT_LIMITS, '-i', str(path), '-map', '0:V:0', '-map', '0:a:0?', '-c', 'copy', '-t', '0.1',
+        '-f', 'framecrc', '-',
+    ], timeout)
+    return re.search(r'^#media_type \d+: audio', out, re.MULTILINE) is not None
+
+
+def _one_format(path: Path, folder: str, channels: int, rate: int, timeout: float) -> list[str]:
+    """Decode the sound into one format, its times kept; returns the arguments that open the result.
+
+    A file can change its channels or rate partway, for example when two
+    recordings were joined.
+
+    The picture is read along and thrown away: without it ffmpeg would count
+    the time of some files from the first sound instead of the first picture.
+    """
+    decoded = str(Path(folder) / 'sound.nut')
+    _run([
+        '-y', *INPUT_LIMITS, '-i', str(path),
+        '-map', '0:a:0', '-ac', str(channels), '-ar', str(rate), '-c:a', 'pcm_f32le', '-map_metadata', '-1',
+        '-output_ts_offset', str(SOUND_TIME_OFFSET), '-f', 'nut', decoded,
+        '-map', '0:V:0', '-c', 'copy', '-f', 'null', '-',
+    ], timeout)
+    return ['-copyts', '-itsoffset', str(-SOUND_TIME_OFFSET), '-protocol_whitelist', 'file', '-f', 'nut', '-i', decoded]
+
+
+def read_sound(path: Path, timeout: float = DEFAULT_TIMEOUT_SECONDS, scratch: Path | None = None) -> array:
+    """The sound as mono samples at voices.RATE, on the time scale of the copy.
+
+    A temporary file is written in `scratch`, or in the system's folder for them.
+    """
+    samples = array('f')
+    with tempfile.TemporaryDirectory(dir=scratch) as folder:
+        samples.frombytes(_run_bytes([
+            *_one_format(path, folder, 1, voices.RATE, timeout), '-af', ','.join(SOUND_FILTERS),
+            '-ac', '1', '-ar', str(voices.RATE), '-f', 'f32le', '-',
+        ], timeout))
+    return samples
+
+
+def _read_sound_in_order(path: Path, timeout: float) -> array:
+    """The sound of a finished copy, one packet after the other, whatever their times say.
+
+    Browsers play it like this, so sound whose times overlap is heard later
+    than read_sound puts it.
+    """
+    samples = array('f')
+    samples.frombytes(_run_bytes([
+        *INPUT_LIMITS, '-i', str(path), '-map', '0:a:0', '-ac', '1', '-ar', str(voices.RATE), '-f', 'f32le', '-',
+    ], timeout))
+    return samples
+
+
+def _mute_filters(muted: list) -> list[str]:
+    if not muted:
+        return []
+    inside = [f'between(t,{start - MUTE_FRAME_SECONDS:.3f},{end:.3f})' for start, end in muted]
+    return [*MUTE_FRAMES, *(
+        f"volume=0:enable='{'+'.join(inside[at:at + MUTE_PARTS_PER_FILTER])}'"
+        for at in range(0, len(inside), MUTE_PARTS_PER_FILTER))]
+
+
+def check_muted(path: Path, muted: list, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+    """Raise CopyError if any of the parts can be heard in the finished copy."""
+    if not muted or not has_sound(path, timeout):
+        return
+    for samples in (read_sound(path, timeout, path.parent), _read_sound_in_order(path, timeout)):
+        for start, end in muted:
+            part = samples[int((start + MUTE_EDGE_SECONDS) * voices.RATE):
+                           max(0, int((end - MUTE_EDGE_SECONDS) * voices.RATE))]
+            if part and max(max(part), -min(part)) > MUTE_MAX_LEVEL:
+                raise CopyError(f'the copy is not silent from {start:.2f} to {end:.2f} s')
 
 
 def _bits_per_second(max_bytes: int, seconds: float) -> int:
@@ -341,32 +448,45 @@ def _blur_graph(width: int, height: int) -> str:
         '[sharp][patches]overlay=format=yuv420:shortest=1,format=yuv420p[v]')
 
 
-def _encode(source: Path, output: Path, video_rate: int, timeout: float,
+def _encode(source: Path, output: Path, video_rate: int, timeout: float, muted: list,
             blur: dict | None = None, seconds: float = 0.0) -> None:
-    """Write the copy, with the areas of `blur` blurred in a clip that is `seconds` long."""
-    # 0:V leaves out cover pictures, which some files list as video.
-    masks, mask_input, track, filters = None, [], '0:V:0', ['-vf', ','.join(PICTURE_FILTERS)]
-    if blur and blur['areas']:
-        width, height = _copy_dimensions(source, timeout)
-        columns, rows = _mask_size(width, height)
-        masks = _masks(blur, columns, rows, seconds)
-        mask_input = ['-f', 'rawvideo', '-pixel_format', 'gray', '-video_size', f'{columns}x{rows}',
-                      '-framerate', str(MASKS_PER_SECOND), '-i', 'pipe:0']
-        track, filters = '[v]', ['-filter_complex', _blur_graph(width, height)]
-    _run([
-        '-y', *INPUT_LIMITS, '-i', str(source), *mask_input,
-        '-map', track, '-map', '0:a:0?', '-dn', '-sn',
-        '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
-        *filters, '-fps_mode', 'passthrough',
-        '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
-        '-maxrate', str(video_rate), '-bufsize', str(video_rate * 2),
-        # No captions, and no SEI units: free text lives there.
-        '-a53cc', '0', '-bsf:v', 'filter_units=remove_types=6',
-        '-af', ','.join(SOUND_FILTERS), '-c:a', 'aac', '-b:a', str(AUDIO_BITS_PER_SECOND),
-        '-ac', '2', '-ar', '48000',
-        '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
-        '-write_tmcd', '0', '-movflags', '+faststart', '-f', 'mp4', str(output),
-    ], timeout, masks)
+    """Write the copy, silent in the `muted` parts and with the areas of `blur`
+    blurred in a clip that is `seconds` long."""
+    # Beside the copy, which the worker clears even after a run it had to stop.
+    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        # Finished sound without a header: it starts at 0 and has no gaps.
+        ready, sound = str(Path(folder) / 'sound.f32'), ['-f', 'f32le', '-ar', '48000', '-ac', '2']
+        opened, first, mapped = [], [], []
+        if has_sound(source, timeout):
+            _run([*_one_format(source, folder, 2, 48000, timeout),
+                  '-af', ','.join([*SOUND_FILTERS, *_mute_filters(muted)]), *sound, ready], timeout)
+            opened = [*sound, '-i', ready]
+            # The video's own sound is read along and thrown away, as in _one_format.
+            first = ['-map', '0:a:0', '-c', 'copy', '-f', 'null', '-']
+        # 0:V leaves out cover pictures, which some files list as video.
+        masks, mask_input, track, filters = None, [], '0:V:0', ['-vf', ','.join(PICTURE_FILTERS)]
+        if blur and blur['areas']:
+            width, height = _copy_dimensions(source, timeout)
+            columns, rows = _mask_size(width, height)
+            masks = _masks(blur, columns, rows, seconds)
+            mask_input = ['-f', 'rawvideo', '-pixel_format', 'gray', '-video_size', f'{columns}x{rows}',
+                          '-framerate', str(MASKS_PER_SECOND), '-i', 'pipe:0']
+            track, filters = '[v]', ['-filter_complex', _blur_graph(width, height)]
+        if opened:
+            # After the video and, when there are any, the masks.
+            mapped = ['-map', f'{2 if masks else 1}:a:0', '-c:a', 'aac', '-b:a', str(AUDIO_BITS_PER_SECOND)]
+        _run([
+            '-y', *INPUT_LIMITS, '-i', str(source), *mask_input, *opened, *first,
+            '-map', track, *mapped, '-dn', '-sn',
+            '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
+            *filters, '-fps_mode', 'passthrough',
+            '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
+            '-maxrate', str(video_rate), '-bufsize', str(video_rate * 2),
+            # No captions, and no SEI units: free text lives there.
+            '-a53cc', '0', '-bsf:v', 'filter_units=remove_types=6',
+            '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
+            '-write_tmcd', '0', '-movflags', '+faststart', '-f', 'mp4', str(output),
+        ], timeout, masks)
 
 
 def _still(copy: Path, poster: Path, seconds: float, timeout: float) -> None:
@@ -437,27 +557,32 @@ def check_still(path: Path) -> None:
 
 
 def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT_MAX_BYTES,
-              timeout: float = DEFAULT_TIMEOUT_SECONDS, areas: Path | None = None,
-              finder: list[str] | None = None) -> dict:
+              timeout: float = DEFAULT_TIMEOUT_SECONDS, mute: list | tuple = (), find_voices: bool = False,
+              areas: Path | None = None, finder: list[str] | None = None) -> dict:
     """Write the visitor's copy and its still. Neither is left behind on failure.
 
-    `areas` is a file with the areas to blur in both. With `finder` (see
-    finder_command) they are looked for and written there first.
+    Silent in the copy are the parts in `mute`, or with find_voices those
+    where people talk. `areas` is a file with the areas to blur in both. With
+    `finder` (see finder_command) they are looked for and written there first.
     """
     try:
         if finder:
             find_areas(source, areas, finder, timeout)
         blur = read_areas(areas) if areas else None
+        muted = [list(part) for part in mute]
+        if find_voices:
+            muted = voices.find(read_sound(source, timeout, output.parent)) if has_sound(source, timeout) else []
         seconds = played_seconds(source, timeout)
         rate = _bits_per_second(max_bytes, seconds)
-        _encode(source, output, rate, timeout, blur, seconds)
+        _encode(source, output, rate, timeout, muted, blur, seconds)
         size = output.stat().st_size
         if size > max_bytes:
-            _encode(source, output, int(rate * max_bytes / size * 0.9), timeout, blur, seconds)
+            _encode(source, output, int(rate * max_bytes / size * 0.9), timeout, muted, blur, seconds)
             size = output.stat().st_size
             if size > max_bytes:
                 raise CopyError(f'the copy is {size} bytes, over the limit of {max_bytes}')
         check_copy(output)
+        check_muted(output, muted, timeout)
         copy_seconds = played_seconds(output, timeout)
         if abs(copy_seconds - seconds) > MAX_LENGTH_DIFFERENCE_SECONDS:
             raise CopyError(f'the copy lasts {copy_seconds:.2f} s and the video {seconds:.2f} s')
@@ -469,16 +594,31 @@ def make_copy(source: Path, output: Path, poster: Path, max_bytes: int = DEFAULT
         if finder:
             areas.unlink(missing_ok=True)
         raise
-    return {'size_bytes': size, 'duration_seconds': round(copy_seconds, 3), 'source_seconds': round(seconds, 3)}
+    return {'size_bytes': size, 'duration_seconds': round(copy_seconds, 3), 'source_seconds': round(seconds, 3),
+            'muted': muted}
+
+
+def _parts(text: str) -> list[list[float]]:
+    """The value of --mute."""
+    try:
+        parts = [[float(start), float(end)] for start, end in json.loads(text)]
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError('a list of [start, end] is needed') from exc
+    if not all(math.isfinite(end) and 0 <= start < end for start, end in parts):
+        raise argparse.ArgumentTypeError('each part must start at 0 or later and end after its start')
+    return parts
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description='Make the copy of a video that visitors watch.')
     parser.add_argument('video', type=Path, nargs='?')
-    parser.add_argument('--check', action='store_true', help='only check that ffmpeg is installed')
+    parser.add_argument('--check', action='store_true', help='only check that ffmpeg and the voice finder work')
     parser.add_argument('--output', type=Path, help='where to write the MP4')
     parser.add_argument('--poster', type=Path, help='where to write the still (JPEG)')
     parser.add_argument('--max-bytes', type=int, default=DEFAULT_MAX_BYTES)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument('--mute-voices', action='store_true', help='make the parts silent where people talk')
+    which.add_argument('--mute', type=_parts, default=[], help='make these parts silent: [[start, end], ...]')
     blur = parser.add_mutually_exclusive_group()
     blur.add_argument('--areas', type=Path, help='blur the areas in this file (JSON as blur_areas.py writes it)')
     blur.add_argument('--find-areas', type=Path, help='find faces and plates, write them to this file and blur them')
@@ -497,15 +637,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check:
             _run(['-version'], 60)
+            voices.load()
             return 0
         finder = None
         if args.find_areas:
             finder = finder_command(args.blur_python, args.blur_models, args.cuda_libraries)
         result = make_copy(args.video, args.output, args.poster, args.max_bytes, args.timeout,
-                           args.areas or args.find_areas, finder)
+                           mute=args.mute, find_voices=args.mute_voices,
+                           areas=args.areas or args.find_areas, finder=finder)
     except NoFfmpeg as exc:
         print(exc, file=sys.stderr)
         return EXIT_NO_FFMPEG
+    except voices.NoVoiceFinder as exc:
+        print(exc, file=sys.stderr)
+        return EXIT_NO_VOICE_FINDER
     except NoBlurTool as exc:
         print(exc, file=sys.stderr)
         return EXIT_NO_BLUR_TOOL

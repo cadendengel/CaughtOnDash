@@ -233,7 +233,7 @@ namespace CaughtOnDash.Worker.Core.Tests
             {
             }
 
-            protected override async Task<(int ExitCode, string Stderr)> RunPythonAsync(
+            protected override async Task<(int ExitCode, string Stdout, string Stderr)> RunPythonAsync(
                 string[] arguments, TimeSpan timeout, CancellationToken cancellationToken)
             {
                 if (arguments[0] != "--check")
@@ -241,7 +241,7 @@ namespace CaughtOnDash.Worker.Core.Tests
                     await File.WriteAllTextAsync(arguments[2], "copy", cancellationToken);
                     await File.WriteAllTextAsync(arguments[4], "still", cancellationToken);
                 }
-                return (0, "");
+                return (0, "{\"muted\": []}", "");
             }
         }
 

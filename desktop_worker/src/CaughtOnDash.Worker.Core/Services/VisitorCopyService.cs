@@ -27,6 +27,9 @@ namespace CaughtOnDash.Worker.Services
         /// <summary>visitor_copy.py's exit code when ffmpeg is not installed.</summary>
         private const int ExitNoFfmpeg = 3;
 
+        /// <summary>Its exit code when the package that finds voices is not installed.</summary>
+        private const int ExitNoVoiceFinder = 4;
+
         /// <summary>visitor_copy.py's exit code when faces and plates cannot be found on this PC.</summary>
         private const int ExitNoBlurTool = 5;
 
@@ -154,10 +157,10 @@ namespace CaughtOnDash.Worker.Services
                 {
                     await File.WriteAllTextAsync(areas, job.Areas.ToString(Formatting.None), cancellationToken);
                 }
-                await RunScriptAsync(source, copy, still, job, areas, cancellationToken);
+                var muted = await RunScriptAsync(source, copy, still, job, areas, cancellationToken);
                 var foundAreas = findAreas ? await File.ReadAllTextAsync(areas, cancellationToken) : null;
                 var error = await _apiClient.UploadCopy(
-                    job.VideoId, _config.WorkerId, copy, still, sourceSha256,
+                    job.VideoId, _config.WorkerId, copy, still, sourceSha256, muted,
                     job.AreasVersion, foundAreas, cancellationToken);
                 if (error != null)
                 {
@@ -194,7 +197,7 @@ namespace CaughtOnDash.Worker.Services
         {
             try
             {
-                var (exitCode, stderr) = await RunPythonAsync(new[] { "--check" }, CheckTimeout, cancellationToken);
+                var (exitCode, _, stderr) = await RunPythonAsync(new[] { "--check" }, CheckTimeout, cancellationToken);
                 return exitCode == 0 ? null : DescribeFailure(exitCode, stderr);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -203,7 +206,8 @@ namespace CaughtOnDash.Worker.Services
             }
         }
 
-        private async Task RunScriptAsync(
+        /// <summary>Make the copy and return the parts that are silent in it, as JSON.</summary>
+        private async Task<string> RunScriptAsync(
             string source, string copy, string still, CopyJob job, string areas, CancellationToken cancellationToken)
         {
             var arguments = new List<string>
@@ -226,7 +230,16 @@ namespace CaughtOnDash.Worker.Services
                     arguments.AddRange(new[] { "--cuda-libraries", _config.BlurCudaLibraries });
                 }
             }
-            var (exitCode, stderr) = await RunPythonAsync(arguments.ToArray(), CopyTimeout, cancellationToken);
+            if (job.Voices?.Mute == null)
+            {
+                arguments.Add("--mute-voices");
+            }
+            else
+            {
+                arguments.Add("--mute");
+                arguments.Add(JsonConvert.SerializeObject(job.Voices.Mute));
+            }
+            var (exitCode, stdout, stderr) = await RunPythonAsync(arguments.ToArray(), CopyTimeout, cancellationToken);
             if (exitCode == ExitNoBlurTool)
             {
                 throw new BlurToolMissingException(DescribeFailure(exitCode, stderr));
@@ -235,6 +248,23 @@ namespace CaughtOnDash.Worker.Services
             {
                 throw new InvalidOperationException(DescribeFailure(exitCode, stderr));
             }
+            return JsonConvert.SerializeObject(ReadMuted(stdout));
+        }
+
+        private static List<double[]> ReadMuted(string stdout)
+        {
+            // The last line: a package may print something of its own before it.
+            var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            CopyResult? result = null;
+            try
+            {
+                result = lines.Length > 0 ? JsonConvert.DeserializeObject<CopyResult>(lines[^1]) : null;
+            }
+            catch (JsonException)
+            {
+            }
+            return result?.Muted
+                ?? throw new InvalidOperationException($"{ScriptName} did not say what is silent in the copy");
         }
 
         /// <summary>Faces and plates cannot be found on this PC, whatever the clip.</summary>
@@ -251,13 +281,17 @@ namespace CaughtOnDash.Worker.Services
             {
                 return "ffmpeg is not installed (pip install -r requirements.txt in the analyzer's environment)";
             }
+            if (exitCode == ExitNoVoiceFinder)
+            {
+                return "the voice finder is not installed (pip install -r requirements.txt in the analyzer's environment)";
+            }
             // The last line only: the rest of a traceback says nothing to a reader.
             var lines = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             return lines.Length > 0 ? lines[^1] : $"{ScriptName} ended with code {exitCode}";
         }
 
         /// <summary>Runs the script. Virtual so tests need no Python.</summary>
-        protected virtual Task<(int ExitCode, string Stderr)> RunPythonAsync(
+        protected virtual Task<(int ExitCode, string Stdout, string Stderr)> RunPythonAsync(
             string[] arguments, TimeSpan timeout, CancellationToken cancellationToken) =>
             PythonScript.RunAsync(
                 _config.PythonExecutable, PythonScript.Find(_config, ScriptName), arguments, timeout, cancellationToken);

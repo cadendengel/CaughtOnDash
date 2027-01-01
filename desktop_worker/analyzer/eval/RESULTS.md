@@ -104,6 +104,43 @@ The same settings on 26 openly licensed drives, which have no labels: 22 have so
   labelled, 292 are in the 16 videos that have labelled sirens, and 1 in the other 113.
 - The sirens come from few recordings: one video gives 85 of the 264 right names.
 
+# Muted voices on NINA (2026-12-30)
+
+Silero VAD 6.3 (`voices.py`) on the labelled in-car recordings that can still be
+downloaded. The settings were fixed before the run and not changed after it: threshold
+0.3, 300 ms added on each side, gaps under 1 s joined. Reproduce with
+`python eval/nina.py fetch`, `voices`.
+
+The bar: at least 90% of the labelled talking time is muted. **It is met: 93.4%.**
+
+| labelled sound | recordings | parts | seconds | muted |
+|---|---|---|---|---|
+| talk | 26 | 34 | 107 | 93.4% |
+| all other sounds | 125 | 533 | 4541 | 0.8% |
+| meteo | 60 | 77 | 1812 | 0.7% |
+| pothole | 51 | 107 | 112 | 6.8% |
+| driving | 17 | 18 | 107 | 0.0% |
+| music | 13 | 17 | 87 | 3.9% |
+| police | 8 | 39 | 289 | 0.4% |
+| scream | 6 | 7 | 6 | 52.6% |
+| horn | 6 | 13 | 11 | 25.6% |
+| ambulance | 5 | 160 | 1264 | 0.1% |
+| firetruck | 5 | 76 | 823 | 0.0% |
+| acceleration | 2 | 2 | 10 | 0.0% |
+| tire | 2 | 5 | 6 | 33.3% |
+| crash | 2 | 10 | 13 | 30.6% |
+| door | 2 | 3 | 1 | 23.5% |
+
+Seconds are counted, not parts. Other sounds within 1 s of labelled talk are left out.
+Labels that overlap are counted once in the row of all other sounds.
+
+- The sample is small. Drawing whole recordings again gives a likely range of 89% to 98%,
+  so the true share may be just under the bar.
+- One recording was missed completely. The page therefore never promises that all talk is gone.
+- Short loud sounds suffer most: about a quarter of the horns and a third of the crash and
+  tire sounds, on 30 s together. Talk that nobody labelled may be part of that.
+- On 12 unlabelled open drives with sound, 0.19 hours together, 9.7% is muted, right or not.
+
 # Paired sound-and-picture footage: none left publicly (2026-09-30)
 
 Testing the fused rule needs crashes with sound and picture recorded together.

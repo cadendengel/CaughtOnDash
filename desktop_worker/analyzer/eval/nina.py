@@ -26,6 +26,13 @@ it and never train it, and its settings are not tuned on them:
 With `--drives DIR`, `tag` also scores a folder of unlabelled drives, and
 `names` then prints how often each sound was named there, as totals only.
 
+One more measures how much of the labelled talk the voice finder (voices.py)
+would mute, and how much of the other labelled sounds by mistake:
+
+    python eval/nina.py voices    # shares of seconds; needs silero-vad and torch
+
+With `--drives DIR` it also prints the share muted there, as information only.
+
 Labels come from a clone of the NINA repository (default ~/datasets/nina).
 The audio is YouTube content: it stays local and is never redistributed.
 """
@@ -37,6 +44,8 @@ import bisect
 import hashlib
 import json
 import math
+import random
+import re
 import shutil
 import sys
 from collections import defaultdict
@@ -70,6 +79,13 @@ MIN_JUDGED = 10
 MIN_JUDGED_VIDEOS = 3
 # `tag` reads this much of a recording at a time.
 TAG_PART_SECONDS = 1800
+
+# The voice finder hears this much of the recording around a label as well.
+VOICE_CONTEXT_SECONDS = 10
+# Other sounds this close to labelled talk are not counted as other sounds.
+TALK_MARGIN_SECONDS = 1.0
+# Share of the talking time that must be muted.
+MIN_TALK_MUTED = 0.9
 
 
 # --- Labels -----------------------------------------------------------------
@@ -355,18 +371,22 @@ def _tag_into(cache: Path, files: dict[str, Path]) -> None:
     print(f'Tagged {len(todo)} new files.')
 
 
+def _drive_files(drives: Path) -> dict[str, Path]:
+    """Only finished files (a download still running has another suffix), and
+    each once: the same drive can be there under two names."""
+    unique = {}
+    for path in sorted(drives.iterdir()):
+        if path.suffix.lower() in youtube.MEDIA_SUFFIXES:
+            with path.open('rb') as file:
+                unique.setdefault(hashlib.file_digest(file, 'sha256').digest(), path)
+    return {path.stem: path for path in unique.values()}
+
+
 def tag(data: Path, drives: Path | None) -> None:
     found = {video_id: _audio_file(data / 'audio', video_id) for video_id in read_labels(data / 'labels')}
     _tag_into(data / 'tagged', {name: path for name, path in found.items() if path})
     if drives:
-        # Only finished files (a download still running has another suffix), and
-        # each once: the same drive can be there under two names.
-        unique = {}
-        for path in sorted(drives.iterdir()):
-            if path.suffix.lower() in youtube.MEDIA_SUFFIXES:
-                with path.open('rb') as file:
-                    unique.setdefault(hashlib.file_digest(file, 'sha256').digest(), path)
-        _tag_into(data / 'tagged-drives', {path.stem: path for path in unique.values()})
+        _tag_into(data / 'tagged-drives', _drive_files(drives))
 
 
 def _tagged(cache: Path) -> dict[str, dict]:
@@ -445,13 +465,128 @@ def names(data: Path) -> None:
             print(f'| {sound} | {sum(found)} | {sum(found) / hours:.1f} | {sum(1 for n in found if n)} |')
 
 
+# --- Muted voices -----------------------------------------------------------
+
+def _merged(spans, gap: float = 0.0) -> list[list[float]]:
+    import voices
+
+    return voices.join_parts(spans, gap, limit=sys.maxsize)
+
+
+def _seconds_in(spans, parts) -> float:
+    """Seconds of `spans` that lie inside `parts`; neither list overlaps itself."""
+    return sum(max(0.0, min(end, stop) - max(start, begin)) for start, end in spans for begin, stop in parts)
+
+
+def split_talk(segments: list[dict]) -> tuple[list, dict[str, list]]:
+    """(talk spans, {other class: spans}) of one recording.
+
+    A few labels have a backslash or the next label's time stuck to their
+    name, so only the leading letters count.
+    """
+    spans = defaultdict(list)
+    for segment in segments:
+        if segment['end'] > segment['start']:
+            name = re.match('[a-z]*', segment['cls'])[0]
+            spans[name].append([segment['start'], segment['end']])
+    talk = _merged(spans.pop('talking', []))
+    near = [[start - TALK_MARGIN_SECONDS, end + TALK_MARGIN_SECONDS] for start, end in talk]
+    others = {}
+    for name, found in spans.items():
+        kept = [span for span in found if not _seconds_in([span], near)]
+        if kept:
+            others[name] = _merged(kept)
+    return talk, others
+
+
+def likely_range(per_video: list[tuple[float, float]], rounds: int = 10_000) -> tuple[float, float]:
+    """95% range of the muted share when whole recordings are drawn again; [(muted, labelled), ...]."""
+    draw = random.Random(0)
+    shares = []
+    for _ in range(rounds):
+        picked = draw.choices(per_video, k=len(per_video))
+        shares.append(sum(muted for muted, _ in picked) / sum(labelled for _, labelled in picked))
+    shares.sort()
+    return shares[int(rounds * 0.025)], shares[int(rounds * 0.975)]
+
+
+def _muted_near(path: Path, spans: list, model) -> list | None:
+    """What the finder mutes around the spans, or None when the sound cannot be read."""
+    import moments
+    import voices
+
+    windows = _merged([max(0.0, start - VOICE_CONTEXT_SECONDS), end + VOICE_CONTEXT_SECONDS] for start, end in spans)
+    muted = []
+    for start, end in windows:
+        samples = moments.read_audio(str(path), voices.RATE, start=start, seconds=end - start)
+        if samples is None:
+            return None
+        muted += [[start + begin, start + stop] for begin, stop in voices.find(samples, model)]
+    return _merged(muted)
+
+
+def voices_trial(data: Path, drives: Path | None) -> None:
+    import moments
+    import voices
+
+    if shutil.which('ffmpeg') is None:
+        raise SystemExit('ffmpeg is not on PATH.')
+    model = voices.load()
+    talk_seen, others_seen, unread = [], defaultdict(list), 0
+    for video_id, segments in read_labels(data / 'labels').items():
+        path = _audio_file(data / 'audio', video_id)
+        if path is None:
+            continue
+        talk, others = split_talk(segments)
+        every = _merged(talk + [span for spans in others.values() for span in spans])
+        muted = _muted_near(path, every, model)
+        if muted is None:
+            unread += 1
+            continue
+        if talk:
+            talk_seen.append((_seconds_in(talk, muted), _seconds_in(talk, talk), len(talk)))
+        for name, spans in others.items():
+            others_seen[name].append((_seconds_in(spans, muted), _seconds_in(spans, spans), len(spans)))
+        if others:
+            spans = _merged(span for found in others.values() for span in found)
+            others_seen['all other sounds'].append((_seconds_in(spans, muted), _seconds_in(spans, spans), len(spans)))
+    if not talk_seen:
+        raise SystemExit('No labelled talk could be read: run `fetch` first.')
+
+    print(f'{unread} recordings could not be read.\n')
+    print('| labelled sound | recordings | parts | seconds | muted |')
+    print('|---|---|---|---|---|')
+    for name, rows in [('talk', talk_seen), *sorted(others_seen.items(), key=lambda row: -len(row[1]))]:
+        muted, seconds, parts = (sum(column) for column in zip(*rows))
+        print(f'| {name} | {len(rows)} | {parts} | {seconds:.0f} | {100 * muted / seconds:.1f}% |')
+    share = sum(row[0] for row in talk_seen) / sum(row[1] for row in talk_seen)
+    low, high = likely_range([row[:2] for row in talk_seen])
+    print(f'\nTalk: likely range {100 * low:.0f}% to {100 * high:.0f}%; '
+          f'{sum(1 for row in talk_seen if not row[0])} recordings missed completely; '
+          f"{'passes' if share >= MIN_TALK_MUTED else 'below the bar'}.")
+
+    if drives:
+        seconds = muted = 0.0
+        files = 0
+        for path in _drive_files(drives).values():
+            samples = moments.read_audio(str(path), voices.RATE)
+            if samples is None or not samples.any():
+                continue
+            files += 1
+            seconds += len(samples) / voices.RATE
+            muted += sum(end - start for start, end in voices.find(samples, model))
+        if seconds:
+            print(f'Unlabelled drives with sound: {files} files, {seconds / 3600:.2f} hours, '
+                  f'{100 * muted / seconds:.1f}% muted, right or not.')
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('command', choices=('fetch', 'measure', 'score', 'tag', 'names'))
+    parser.add_argument('command', choices=('fetch', 'measure', 'score', 'tag', 'names', 'voices'))
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--nexar', type=Path, default=DEFAULT_NEXAR)
     parser.add_argument('--pause', type=float, default=8.0, help='fetch: seconds between downloads')
-    parser.add_argument('--drives', type=Path, help='tag: also score the drives in this folder')
+    parser.add_argument('--drives', type=Path, help='tag, voices: also use the drives in this folder')
     args = parser.parse_args(argv)
     if args.command == 'fetch':
         fetch(args.data, args.pause)
@@ -461,6 +596,8 @@ def main(argv=None) -> None:
         tag(args.data, args.drives)
     elif args.command == 'names':
         names(args.data)
+    elif args.command == 'voices':
+        voices_trial(args.data, args.drives)
     else:
         score(args.data, args.nexar)
 

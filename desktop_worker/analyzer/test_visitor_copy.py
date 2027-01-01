@@ -17,6 +17,7 @@ from unittest import mock
 import numpy as np
 
 import visitor_copy
+import voices
 
 HERE = Path(__file__).resolve().parent
 # blur_areas.py with a stand-in for its models: it finds what is nearly white.
@@ -143,6 +144,18 @@ class CheckTests(unittest.TestCase):
                 mock.patch('sys.stderr'):
             self.assertEqual(visitor_copy.main(['--check']), visitor_copy.EXIT_NO_FFMPEG)
 
+    def test_without_the_voice_finder_the_exit_code_says_so(self):
+        with mock.patch.object(visitor_copy, '_run'), mock.patch('sys.stderr'), \
+                mock.patch.object(voices, 'load', side_effect=voices.NoVoiceFinder('none')):
+            self.assertEqual(visitor_copy.main(['--check']), visitor_copy.EXIT_NO_VOICE_FINDER)
+
+    def test_parts_that_make_no_sense_are_refused(self):
+        for text in ('x', '{}x', '3', '[1]', '[[1]]', '[[2, 1]]', '[[-1, 1]]', '[[0, Infinity]]', '[[NaN, 1]]'):
+            with self.subTest(text), self.assertRaises(visitor_copy.argparse.ArgumentTypeError):
+                visitor_copy._parts(text)
+        self.assertEqual(visitor_copy._parts('[[1, 2.5]]'), [[1.0, 2.5]])
+        self.assertEqual(visitor_copy._parts('[]'), [])
+
 
 @unittest.skipUnless(FFMPEG, 'imageio-ffmpeg is not installed')
 class MadeUpClipTests(unittest.TestCase):
@@ -231,6 +244,113 @@ class MadeUpClipTests(unittest.TestCase):
         result, output, _ = self.copy(self.dirty, max_bytes=130_000)
         self.assertLessEqual(output.stat().st_size, 130_000)
         self.assertAlmostEqual(result['duration_seconds'], 3.0, delta=0.1)
+
+    def level(self, path, start, end):
+        samples = visitor_copy.read_sound(path)[int(start * voices.RATE):int(end * voices.RATE)]
+        return max(max(samples), -min(samples))
+
+    def test_given_parts_are_silent_and_the_rest_is_heard(self):
+        late, slow = self.folder / 'late.mkv', self.folder / 'slow.mp4'
+        # Sound that starts a second after the picture, and at a rate with long sound frames.
+        self.ffmpeg(*self.picture(), '-itsoffset', '1', *self.sound(), '-map', '0', '-map', '1', str(late))
+        self.ffmpeg(*self.picture(), *self.sound(), '-ar', '8000', str(slow))
+        for source in (self.dirty, late, slow):
+            with self.subTest(source.name):
+                before = source.read_bytes()
+                result, output, _ = self.copy(source, mute=[[1.2, 1.7], [2.5, 9]])
+                self.assertEqual(result['muted'], [[1.2, 1.7], [2.5, 9]])
+                self.assertLess(self.level(output, 1.25, 1.65), 0.001)
+                self.assertLess(self.level(output, 2.55, 2.95), 0.001)
+                self.assertGreater(self.level(output, 1.05, 1.15), 0.05)
+                self.assertGreater(self.level(output, 1.75, 2.4), 0.05)
+                self.assertEqual(source.read_bytes(), before)
+
+    def test_as_many_parts_as_are_allowed_can_be_muted(self):
+        long = self.folder / 'long.mp4'
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=64x36:rate=5:duration=81',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=81', str(long))
+        parts = [[round(n * 0.4 + 0.2, 1), round(n * 0.4 + 0.4, 1)] for n in range(voices.MAX_PARTS)]
+        result, output, _ = self.copy(long, mute=parts)
+        self.assertEqual(result['muted'], parts)
+        samples = visitor_copy.read_sound(output)
+        for start, end in parts:
+            silent = samples[int((start + 0.05) * voices.RATE):int((end - 0.05) * voices.RATE)]
+            heard = samples[int((start - 0.15) * voices.RATE):int((start - 0.05) * voices.RATE)]
+            self.assertLess(max(map(abs, silent)), 0.001, start)
+            self.assertGreater(max(heard), 0.05, start)
+
+    def test_the_second_try_for_a_small_limit_is_muted_too(self):
+        real, tries = visitor_copy._encode, []
+
+        def encode(source, output, *rest):
+            real(source, output, *rest)
+            tries.append(output.stat().st_size)
+            if len(tries) == 1:
+                output.write_bytes(bytes(2_000_000))   # the first try comes out too large
+
+        with mock.patch.object(visitor_copy, '_encode', encode):
+            _, output, _ = self.copy(self.dirty, max_bytes=1_000_000, mute=[[1, 2]])
+        self.assertEqual(len(tries), 2)
+        self.assertLess(self.level(output, 1.05, 1.95), 0.001)
+
+    def test_found_voices_are_muted_and_a_clip_without_sound_has_none(self):
+        silent = self.folder / 'nosound.mp4'
+        self.ffmpeg(*self.picture(), str(silent))
+        with mock.patch.object(voices, 'find', return_value=[[0.5, 1.5]]) as find:
+            result, output, _ = self.copy(self.dirty, find_voices=True)
+            self.assertAlmostEqual(len(find.call_args.args[0]) / voices.RATE, 3.0, delta=0.1)
+            self.assertEqual(result['muted'], [[0.5, 1.5]])
+            self.assertLess(self.level(output, 0.55, 1.45), 0.001)
+            find.reset_mock()
+            self.assertEqual(self.copy(silent, find_voices=True)[0]['muted'], [])
+            find.assert_not_called()
+        self.assertEqual(self.copy(silent, mute=[[0, 1]])[0]['duration_seconds'], 3.0)
+
+    def joined(self):
+        """3 s of quiet stereo, then 5 s of mono with a tone from 5 to 7 s."""
+        first, second, joined = (self.folder / name for name in ('first.ts', 'second.ts', 'joined.ts'))
+        picture = ['-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=15']
+        self.ffmpeg(*picture, '-f', 'lavfi', '-i', 'anoisesrc=amplitude=0.002:sample_rate=48000', '-t', '3',
+                    '-ac', '2', '-c:a', 'aac', str(first))
+        self.ffmpeg(*picture, '-f', 'lavfi', '-i', "sine=frequency=440,volume=0:enable='not(between(t,2,4))'",
+                    '-t', '5', '-ac', '1', '-c:a', 'aac', '-output_ts_offset', '3', str(second))
+        joined.write_bytes(first.read_bytes() + second.read_bytes())
+        return joined
+
+    def test_sound_that_changes_format_partway_keeps_its_times(self):
+        source = self.joined()
+        self.assertLess(self.level(source, 0, 4.8), 0.02)
+        self.assertGreater(self.level(source, 5.2, 6.8), 0.05)
+        self.assertLess(self.level(source, 7.2, 8), 0.02)
+        self.assertAlmostEqual(len(visitor_copy.read_sound(source)) / voices.RATE, 8, delta=0.1)
+        _, output, _ = self.copy(source, mute=[[5.5, 6.5]])
+        for samples in (visitor_copy.read_sound(output), visitor_copy._read_sound_in_order(output, 60)):
+            def level(start, end):
+                return max(map(abs, samples[int(start * voices.RATE):int(end * voices.RATE)]))
+            self.assertAlmostEqual(len(samples) / voices.RATE, 8, delta=0.1)
+            self.assertGreater(level(5.2, 5.4), 0.05)
+            self.assertLess(level(5.55, 6.45), 0.001)
+            self.assertGreater(level(6.6, 6.8), 0.05)
+
+    def test_a_copy_whose_sound_times_overlap_is_refused(self):
+        # What a copy was before its sound was brought into one format first.
+        overlapping = self.folder / 'overlapping.mp4'
+        self.ffmpeg('-i', str(self.joined()), '-af', 'aresample=async=1:first_pts=0', '-c:a', 'aac', '-ac', '2',
+                    '-ar', '48000', str(overlapping))
+        with self.assertRaisesRegex(visitor_copy.CopyError, 'not silent'):
+            visitor_copy.check_muted(overlapping, [[8.2, 9.8]])
+
+    def test_a_copy_that_is_not_silent_is_refused(self):
+        with mock.patch.object(visitor_copy, '_mute_filters', return_value=[]), \
+                self.assertRaisesRegex(visitor_copy.CopyError, 'not silent'):
+            self.copy(self.dirty, mute=[[1, 2]])
+        self.assertFalse((self.folder / 'copy.mp4').exists())
+
+    def test_without_the_voice_finder_there_is_no_copy(self):
+        with mock.patch.object(voices, 'load', side_effect=voices.NoVoiceFinder('none')), \
+                self.assertRaises(voices.NoVoiceFinder):
+            self.copy(self.dirty, find_voices=True)
+        self.assertFalse((self.folder / 'copy.mp4').exists())
 
     def test_a_failure_leaves_no_files_behind(self):
         broken = self.folder / 'broken.mp4'
@@ -341,6 +461,14 @@ class MadeUpClipTests(unittest.TestCase):
         self.assertEqual(encode.call_count, 2)
         self.assertTrue(all(self.blurred(picture, box) for _, picture in self.frames(output, 320, 180)))
 
+    def test_a_copy_is_blurred_and_muted_in_one_go(self):
+        source, box = self.pattern('squares.mp4'), (40, 40, 104, 88)
+        result, output, _ = self.copy(source, areas=self.areas((0, 3, box)), mute=[[1, 2]])
+        self.assertEqual(result['muted'], [[1, 2]])
+        self.assertLess(self.level(output, 1.05, 1.95), 0.001)
+        self.assertGreater(self.level(output, 2.2, 2.8), 0.05)
+        self.assertTrue(all(self.blurred(picture, box) for _, picture in self.frames(output, 320, 180)))
+
     def test_an_empty_list_gives_the_same_copy_as_none(self):
         _, output, _ = self.copy(self.dirty)
         plain = output.read_bytes()
@@ -445,7 +573,7 @@ class MadeUpClipTests(unittest.TestCase):
         done = run(self.dirty, *targets)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertGreater(json.loads(done.stdout)['size_bytes'], 0)
-        self.assertEqual(run('--check').returncode, 0)
+        self.assertIn(run('--check').returncode, (0, visitor_copy.EXIT_NO_VOICE_FINDER))
         failed = run(self.folder / 'missing.mp4', *targets)
         self.assertEqual(failed.returncode, visitor_copy.EXIT_FAILED)
         self.assertTrue(failed.stderr.strip())

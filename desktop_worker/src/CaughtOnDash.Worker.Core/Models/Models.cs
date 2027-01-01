@@ -324,6 +324,10 @@ namespace CaughtOnDash.Worker.Models
         [JsonProperty("max_bytes")]
         public long MaxBytes { get; set; } = 50 * 1024 * 1024;
 
+        /// <summary>Which parts to make silent. Null from a backend that does not say: find the voices.</summary>
+        [JsonProperty("voices")]
+        public CopyVoices? Voices { get; set; }
+
         /// <summary>
         /// The areas to blur, as blur_areas.py writes them. Null with an
         /// AreasVersion means that this worker is to find them.
@@ -334,6 +338,21 @@ namespace CaughtOnDash.Worker.Models
         /// <summary>Goes back with the copy. Null when the backend asks for no blur.</summary>
         [JsonProperty("areas_version")]
         public long? AreasVersion { get; set; }
+    }
+
+    public class CopyVoices
+    {
+        /// <summary>[start, end] in seconds for each part; null when the voices are to be found.</summary>
+        [JsonProperty("mute")]
+        public List<double[]>? Mute { get; set; }
+    }
+
+    /// <summary>The line visitor_copy.py prints when it made a copy.</summary>
+    public class CopyResult
+    {
+        /// <summary>[start, end] in seconds for each part that is silent in the copy.</summary>
+        [JsonProperty("muted")]
+        public List<double[]>? Muted { get; set; }
     }
 
     public class CopyClaim

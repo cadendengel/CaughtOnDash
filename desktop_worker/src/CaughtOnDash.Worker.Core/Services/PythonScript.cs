@@ -15,8 +15,8 @@ namespace CaughtOnDash.Worker.Services
         public static string Find(WorkerConfig config, string scriptName) =>
             Path.Combine(Path.GetDirectoryName(PythonAnalyzer.ResolveScriptPath(config)) ?? "", scriptName);
 
-        /// <summary>Its exit code and what it wrote to stderr. A TimeoutException when it took too long.</summary>
-        public static async Task<(int ExitCode, string Stderr)> RunAsync(
+        /// <summary>Its exit code and what it wrote to stdout and stderr. A TimeoutException when it took too long.</summary>
+        public static async Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(
             string python, string script, IEnumerable<string> arguments, TimeSpan timeout,
             CancellationToken cancellationToken, bool belowNormalPriority = false)
         {
@@ -62,8 +62,7 @@ namespace CaughtOnDash.Worker.Services
                 var stdout = process.StandardOutput.ReadToEndAsync(linked.Token);
                 var stderr = process.StandardError.ReadToEndAsync(linked.Token);
                 await process.WaitForExitAsync(linked.Token);
-                await stdout;
-                return (process.ExitCode, await stderr);
+                return (process.ExitCode, await stdout, await stderr);
             }
             catch (OperationCanceledException)
             {

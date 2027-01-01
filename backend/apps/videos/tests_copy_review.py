@@ -623,6 +623,95 @@ class DeleteTests(OwnerTestCase):
         self.assertFalse(BlurAreas.objects.exists())
 
 
+class MutedVoicesReviewTests(OwnerTestCase):
+    """Muted voices and the owner's approval together."""
+
+    FOUND = [[10.0, 12.0]]
+
+    def choose(self, video, **voices):
+        response = self.client.patch(
+            f'/api/videos/{video.id}/manage/', data=json.dumps({'voices': voices}),
+            content_type='application/json', HTTP_X_CLERK_USER_ID=OWNER)
+        video.refresh_from_db()
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()['video']['voices']
+
+    def muted_draft(self, visibility='public'):
+        video = self.upload(visibility)
+        self.make_copy(video, muted=json.dumps(self.FOUND))
+        return video
+
+    def test_a_draft_with_the_old_sound_can_no_longer_be_approved(self):
+        for visibility in ('public', 'unlisted'):
+            with self.subTest(visibility):
+                Video.objects.all().delete()
+                self.storage.files.clear()
+                video = self.muted_draft(visibility)
+                old = self.review(video)['copy_id']
+
+                self.choose(video, off=True)
+
+                self.assertEqual(self.review(video)['state'], 'preparing')
+                self.assertEqual(self.approve(video, old).status_code, 409)
+                self.assertIsNone(video.copy_muted)
+                self.assertEqual(self.storage.paths(PRIVATE), sorted(
+                    [video.original_object_path, video.original_poster_path]))
+                self.assertEqual(self.claim()['voices'], {'mute': []})
+
+    def test_the_approved_copy_plays_until_the_new_one_which_needs_approval(self):
+        video = self.approved()
+        self.choose(video, off=False, parts=[{'start': 1, 'end': 2, 'muted': True}])
+        self.assertEqual(self.review(video)['state'], 'approved')
+        self.assert_shown(video)
+
+        self.make_copy(video, muted='[[1, 2]]')
+
+        self.assertIsNone(video.copy_approved_at)
+        self.assert_hidden(video)
+        self.assertEqual(self.storage.paths(PUBLIC), [])
+        self.assertEqual(self.review(video)['state'], 'to_approve')
+
+    def test_the_times_are_told_only_with_a_copy_visitors_may_play(self):
+        video = self.muted_draft()
+        self.assertIsNone(self.detail(video)['voices'])
+        self.assertEqual(self.detail(video, OWNER)['voices']['muted'], self.FOUND)
+        self.assertEqual(self.approve(video).status_code, 200)
+        self.assertEqual(self.detail(video)['voices'], {'muted': self.FOUND})
+
+    def test_the_owner_is_told_about_the_approval_and_when_the_original_plays(self):
+        def told(video):
+            data = self.detail(video, OWNER)
+            self.assertEqual(video.original_object_path in data['playback_url'], data['playing_original'])
+            return data['voices']['state'], data['voices']['approval'], data['playing_original']
+
+        video = self.upload()
+        self.assertEqual(told(video), ('waiting', 'preparing', True))
+        self.make_copy(video, muted=json.dumps(self.FOUND))
+        self.assertEqual(told(video), ('ready', 'to_approve', True))
+        self.approve(video)
+        self.assertEqual(told(video), ('ready', 'approved', False))
+
+        answer = self.choose(video, off=True)
+        self.assertEqual((answer['state'], answer['approval']), ('waiting', 'approved'))
+        self.assertEqual(told(video), ('waiting', 'approved', False))
+        self.make_copy(video, muted='[]')
+        self.assertEqual(told(video), ('ready', 'to_approve', True))
+
+        for user in (ADMIN, STRANGER, None):
+            self.assertNotIn('playing_original', self.detail(video, user), user)
+        self.switch(False)
+        data = self.detail(video, OWNER)
+        self.assertNotIn('playing_original', data)
+        self.assertNotIn('approval', data['voices'])
+
+    def test_new_areas_keep_the_choice_about_the_voices(self):
+        video = self.muted_draft()
+        choice = video.voice_choice
+        self.change(video)
+        self.assertEqual((video.voice_choice, video.copy_muted), (choice, None))
+        self.assertEqual(self.claim()['voices'], {'mute': self.FOUND})
+
+
 class WorkerTests(OwnerTestCase):
     FOUND = {**FRAME, 'fps': 30.0, 'areas': [AREA]}
 
@@ -637,7 +726,7 @@ class WorkerTests(OwnerTestCase):
     def test_with_the_setting_off_the_claim_is_as_before_unless_areas_are_set(self):
         video = self.upload()
         self.switch(False)
-        self.assertEqual(set(self.claim()), {'video_id', 'video_url', 'max_bytes'})
+        self.assertEqual(set(self.claim()), {'video_id', 'video_url', 'max_bytes', 'voices'})
         self.switch(True)
         self.change(video)
         self.switch(False)
@@ -873,6 +962,7 @@ class UncheckedCopyTests(OwnerTestCase):
         self.assertIn('1 unchecked copy(ies) removed', self.queue('--apply'))
         video.refresh_from_db()
         self.assertEqual((video.video_object_path, video.copy_status), ('', 'pending'))
+        self.assertIsNone(video.copy_muted)  # it said what was silent in the removed copy
         self.assertFalse([path for _bucket, path in self.storage.files if old_copy.rsplit('/')[-1] in path])
         self.assertIsNone(self.claim()['areas'])
         self.assert_original_untouched(video)

@@ -163,10 +163,13 @@ namespace CaughtOnDash.Worker.Services
         }
 
         /// <summary>Runs the script. Virtual so tests need no Python.</summary>
-        protected virtual Task<(int ExitCode, string Stderr)> RunPythonAsync(
-            string[] arguments, TimeSpan timeout, CancellationToken cancellationToken) =>
-            PythonScript.RunAsync(
+        protected virtual async Task<(int ExitCode, string Stderr)> RunPythonAsync(
+            string[] arguments, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            var (exitCode, _, stderr) = await PythonScript.RunAsync(
                 _config.BlurPython, PythonScript.Find(_config, ScriptName), arguments, timeout, cancellationToken,
                 belowNormalPriority: true);
+            return (exitCode, stderr);
+        }
     }
 }

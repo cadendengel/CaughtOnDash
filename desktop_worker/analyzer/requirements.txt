@@ -24,3 +24,7 @@ pillow-heif==1.8.0
 # ffmpeg 9.0.2 for the copy that visitors watch (visitor_copy.py). The package
 # is BSD-2-Clause; the ffmpeg in it is GPL v3 and runs as a separate program.
 imageio-ffmpeg==0.8.2
+# Finds where people talk, so that the visitors' copy is silent there
+# (voices.py). Code and model are MIT; the model is in the package. It needs
+# only torch and packaging.
+silero-vad==6.3

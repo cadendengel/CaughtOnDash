@@ -500,7 +500,7 @@ namespace CaughtOnDash.Worker.Services
         public async Task<CopyJob?> ClaimCopy(string workerId, CancellationToken cancellationToken = default)
         {
             var result = await SendRequest<CopyClaim>(
-                "POST", "/api/videos/worker/copies/claim/", new { worker_id = workerId }, cancellationToken);
+                "POST", "/api/videos/worker/copies/claim/", new { worker_id = workerId, mutes_voices = true }, cancellationToken);
             return result?.Copy;
         }
 
@@ -519,12 +519,13 @@ namespace CaughtOnDash.Worker.Services
         /// The file is streamed from disk and sent with its SHA-256, like an
         /// evidence image. sourceSha256 is the hash of the download the copy was
         /// made from, so the backend can tell that it is the uploaded file.
+        /// muted lists the parts that are silent in the copy, as JSON.
         /// areasVersion is the one the claim named, and foundAreas the list this
         /// worker found and blurred itself; the backend refuses it for a clip
         /// that already has one.
         /// </remarks>
         public async Task<string?> UploadCopy(
-            Guid videoId, string workerId, string copyPath, string stillPath, string sourceSha256,
+            Guid videoId, string workerId, string copyPath, string stillPath, string sourceSha256, string muted,
             long? areasVersion = null, string? foundAreas = null,
             CancellationToken cancellationToken = default)
         {
@@ -547,6 +548,7 @@ namespace CaughtOnDash.Worker.Services
                 form.Add(new StringContent(workerId), "worker_id");
                 form.Add(new StringContent(sha256), "sha256");
                 form.Add(new StringContent(sourceSha256), "source_sha256");
+                form.Add(new StringContent(muted), "muted");
                 if (areasVersion is long version)
                 {
                     form.Add(new StringContent(version.ToString(CultureInfo.InvariantCulture)), "areas_version");

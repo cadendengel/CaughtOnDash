@@ -215,6 +215,22 @@ and its owner approved it. **It keeps waiting while no worker is connected, or w
 gets its copy when it is made public or unlisted. When a copy is accepted, the clip's original moves to the private
 bucket and its old public files are deleted.
 
+### Muted voices
+
+The parts of a new clip where people talk are silent in the visitors' copy, and the clip's page lists their times.
+Some talk may still be heard. The owner can mute or unmute single parts, add one or turn it off on the clip's page;
+each save makes a new copy, and the old one is deleted when it is accepted. The original keeps its sound. Copies made
+before this keep theirs until they are made again or the owner turns muting on.
+
+With `REQUIRE_COPY_APPROVAL` on (see below), a new copy is a draft. Once it is made, the old one is removed and
+visitors do not see the clip until its owner approves the new one.
+
+**Update the PC first, then deploy:** install the packages
+(`pip install -r desktop_worker/analyzer/requirements.txt`), check that `python visitor_copy.py --check` ends with exit
+code 0, and start the new worker. The backend gives no copies to a worker that cannot mute voices, so new clips keep
+waiting until the PC is updated.
+
+
 ### Showing a clip only after its owner approved it
 
 `REQUIRE_COPY_APPROVAL` is on unless it is set to `false`. The worker looks for faces and plates, blurs them, and hands

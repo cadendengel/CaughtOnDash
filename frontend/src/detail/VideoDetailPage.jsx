@@ -7,6 +7,7 @@ import { CommentsLoadError } from '../comments/CommentsLoadError'
 import { AiSummary, AnalysisStatus, DashcamBadge, DetectionTimeline, SoundList, TagPills } from '../components/VideoInfo'
 import { COMMENT_MAX_LENGTH } from '../textLimits'
 import { VIDEO_PREPARING, getDisplayName, getHandle } from '../videoFormat'
+import { VoiceParts } from './VoiceParts'
 import {
   ACTION_ROW,
   ANALYSIS_ERROR,
@@ -50,6 +51,10 @@ export function VideoDetailPage({
   shareSoundsLoading,
   shareSoundsError,
   onShareSounds,
+  canMuteVoices,
+  voicesLoading,
+  voicesError,
+  onSaveVoices,
   tagsExpanded,
   onToggleTags,
 }) {
@@ -133,7 +138,9 @@ export function VideoDetailPage({
       <AnalysisStatus post={video} />
 
       {video.playback_url ? (
-        <video ref={playerRef} className="detail-video w-full max-h-[560px] rounded-card bg-black shadow-card max-[640px]:max-h-[360px]" controls preload="metadata">
+        // A new key loads the new file: a player that stays ignores a changed source,
+        // and would go on with the original after the copy was approved.
+        <video key={video.playing_original ? 'original' : 'copy'} ref={playerRef} className="detail-video w-full max-h-[560px] rounded-card bg-black shadow-card max-[640px]:max-h-[360px]" controls preload="metadata">
           <source src={video.playback_url} type="video/mp4" />
           Your browser does not support the video tag.
         </video>
@@ -151,6 +158,14 @@ export function VideoDetailPage({
         onShare={canShareSounds ? (share) => onShareSounds(video.id, share) : undefined}
         shareLoading={shareSoundsLoading}
         shareError={shareSoundsError}
+      />
+      <VoiceParts
+        key={`voices-${video.id}`}
+        video={video}
+        onSeek={seek}
+        onSave={canMuteVoices ? (voices) => onSaveVoices(video.id, voices) : undefined}
+        saving={voicesLoading}
+        error={voicesError}
       />
 
       <p className="mt-4 text-[1.02rem] leading-[1.65] wrap-anywhere text-body">{video.description}</p>
